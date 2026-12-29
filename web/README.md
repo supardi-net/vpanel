@@ -1,56 +1,16 @@
-# sv
+# vPanel WebUI (`web/`)
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+> See root documentation: [README.md](../README.md) (**English**) | [README.id.md](../README.id.md) (**Bahasa Indonesia**)
 
-## Creating a project
+SvelteKit + Svelte 5 (Runes) + Tailwind CSS v4 static SPA for **vPanel**. Built with `@sveltejs/adapter-static` into `web/build/` so `vpaneld` can embed the entire frontend inside a single Rust binary via `rust-embed`.
 
-If you're seeing this, you've probably already done this step. Congrats!
+## Commands
 
-```sh
-# create a new project
-npx sv create my-app
+```bash
+pnpm install     # Install dependencies
+pnpm dev         # Run standalone Mock Mode at http://localhost:5173
+pnpm check       # TypeScript & Svelte diagnostics (0 errors, 0 warnings)
+pnpm test        # Unit & component tests (Vitest + happy-dom)
+pnpm test:e2e    # Headless Chromium E2E tests (Playwright)
+pnpm build       # Build static SPA into web/build/
 ```
-
-To recreate this project with the same configuration:
-
-```sh
-# recreate this project
-npx sv@1.12.1 create --template minimal --types ts --no-add-ons --no-install .
-```
-
-## Adding features
-
-Add features to your project with `sv add`:
-
-```sh
-npx sv add
-```
-
-For example, to add Tailwind CSS:
-
-```sh
-npx sv add tailwindcss
-```
-
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
-
-## Building
-
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.

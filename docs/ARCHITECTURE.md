@@ -1,51 +1,71 @@
-# Arsitektur Sistem — vPanel
+# System Architecture — vPanel
 
-## 1. Prinsip Desain Utama
+> **English** | [Bahasa Indonesia](id/ARCHITECTURE.md)
+
+## 1. Core Design Principles
 
 1. **Tiny Core Footprint & Optional Headless Target Nodes**:
-   - **Control Plane (`vpaneld`)**: Binary utama yang meng-embed WebUI (`rust-embed`, bisa dimatikan lewat `--no-default-features` atau `--headless`), melayani Admin di `:8443` dan Customer Hosting Portal terisolasi di `:2083`.
-   - **Headless Target Agent (`vpanel-agent`)**: Binary khusus untuk VPS target dengan **0 KB WebUI** — tidak meng-embed aset frontend dan tidak membuka port browser publik; hanya menjalankan API/WebSocket internal (dilindungi Bearer token / mTLS / SSH Tunnel) pada `:9443`.
-2. **Modular Plugin Architecture**: Semua kapabilitas di luar manajemen OS dasar dimodelkan sebagai plugin (`.vpkg`) yang dapat diunduh dari Registry, diverifikasi (Ed25519 + SHA-256), dan dipasang secara on-demand.
-3. **API-First Frontend**: WebUI (SvelteKit SPA) berkomunikasi melalui kontrak API terdefinisi (`/api/v1/*` dan `/ws/v1/*`). Saat dijalankan langsung oleh `vpaneld`, WebUI otomatis beralih dari Mock ke **Live Rust Daemon** via `/api/v1/health`.
-4. **Zero-Runtime Frontend Deployment**: SvelteKit dikompilasi menjadi aset statis murni (`web/build/`) yang di-embed langsung ke `vpaneld`. User cukup menjalankan 1 binary Rust tanpa perlu menginstal Node.js di VPS.
+   - **Control Plane (`vpaneld`)**: Main Rust binary with embedded SvelteKit WebUI (`rust-embed`, toggleable via `--no-default-features` or `--headless`), serving the Admin/WHM Control Plane on `:8443` and an isolated Customer Hosting Portal on `:2083`, backed by bundled SQLite (`vpanel.db`).
+   - **Headless Target Agent (`vpanel-agent`)**: Dedicated target VPS binary with **0 KB WebUI** — embeds zero frontend assets and opens no public browser port; exposes only internal API/WebSocket endpoints on `:9443` protected by Bearer token / mTLS / SSH Tunnel / WireGuard.
+2. **Modular Signed Plugin Architecture (`.vpkg`)**:
+   - All heavy domain stacks (Nginx, Docker, Mail, PostgreSQL, MariaDB, Redis, PowerDNS, S3 Backup, PHP/WordPress, Fail2Ban, WHM Hosting) are distributed as cryptographically signed `.vpkg` archives (Ed25519 + SHA-256), installed on-demand, and executed as isolated sidecar processes over Unix Domain Sockets.
+3. **API-First Frontend**:
+   - The SvelteKit 5 SPA communicates strictly through typed API contracts (`/api/v1/*` and `/ws/v1/*`). When served by `vpaneld` (or configured via `VITE_VPANEL_API_URL`), the WebUI automatically detects `/api/v1/health` and switches from standalone Mock Mode to **Live Rust Daemon Mode**.
+4. **Zero-Runtime Frontend Deployment**:
+   - SvelteKit compiles to pure static assets (`web/build/`) embedded inside `vpaneld`. Operators deploy a single Rust binary with zero Node.js runtime on production VPS servers.
 
-## 2. Diagram Arsitektur Target (Control Plane + Headless Agents)
+---
+
+## 2. Target Architecture (Control Plane + Sidecars + Headless Agents)
 
 ```text
-+-------------------------------------------------------------------+
-|                        Browser (WebUI SPA)                        |
-|  Admin/WHM (:8443)  |  Isolated Customer Hosting Portal (:2083)   |
-+---------------------+---------------------+-----------------------+
-                      | HTTPS + WS          | HTTPS (Portal Only)
-+---------------------v---------------------v-----------------------+
-|             vpaneld (Control Plane Rust Binary)                   |
-|  +----------------------+  +-----------------------------------+  |
-|  | Embedded Static UI   |  | vpanel-core                       |  |
-|  | (optional embed-ui)  |  | Live Metrics (sysinfo) | Auth     |  |
-|  | --headless supported |  | PTY | systemd | Files | Firewall  |  |
-|  +----------------------+  +-----------------------------------+  |
-+------------------------------+------------------------------------+
-                               | Bearer / mTLS / Tailscale / SSH Tunnel
-          ┌────────────────────┴────────────────────┐
-          ▼                                         ▼
-+-----------------------------+     +-----------------------------+
-| vpanel-agent (:9443)        |     | vpanel-agent (:9443)        |
-| Target VPS — 0 KB WebUI     |     | Target VPS — 0 KB WebUI     |
-| sysinfo + Plugins (Mail/DB) |     | sysinfo + Plugins (Docker)  |
-+-----------------------------+     +-----------------------------+
++-----------------------------------------------------------------------+
+|                           Browser (WebUI SPA)                         |
+|    Admin/WHM (:8443)    |   Isolated Customer Hosting Portal (:2083)  |
++------------+------------+----------------------+----------------------+
+             | HTTPS + WS                        | HTTPS (Portal Only)
++------------v-----------------------------------v----------------------+
+|                vpaneld (Control Plane Rust Binary)                    |
+|  +-----------------------+  +--------------------------------------+  |
+|  | Embedded Static UI    |  | vpanel-core + SQLite (vpanel.db)     |  |
+|  | (optional embed-ui)   |  | sysinfo | Argon2id/TOTP | PTY | SafeFs|  |
+|  | --headless supported  |  | systemd | ufw | cron | Security Audit |  |
+|  +-----------------------+  | Alerts | SMTP Mailer | HMAC Webhooks |  |
+|                             +-------------------+------------------+  |
+|  +----------------------------------------------v------------------+  |
+|  | Signed .vpkg Plugin Engine & Unix Socket Sidecar Supervisor     |  |
+|  |   ├─ run/nginx-proxy.sock   -> vpanel-plugin-nginx              |  |
+|  |   └─ run/docker-engine.sock -> vpanel-plugin-docker             |  |
+|  +-----------------------------------------------------------------+  |
++----------------------------------+------------------------------------+
+                                   | Bearer / mTLS / WireGuard / SSH Tunnel
+          ┌────────────────────────┴────────────────────────┐
+          ▼                                                 ▼
++-------------------------------+         +-------------------------------+
+| vpanel-agent (:9443)          |         | vpanel-agent (:9443)          |
+| Target VPS — 0 KB WebUI       |         | Target VPS — 0 KB WebUI       |
+| sysinfo + Core APIs + Plugins |         | sysinfo + Core APIs + Plugins |
++-------------------------------+         +-------------------------------+
 ```
 
-## 2.1 Struktur Cargo Workspace (`crates/`)
+### 2.1 Cargo Workspace Structure (`crates/`)
 
 ```text
 Cargo.toml                    # Rust Workspace (profile.release: opt-level="z", LTO, strip)
 crates/
-├── vpanel-core/              # Shared engine: config, sysinfo MetricsCollector, JSON types, core Axum API + WS
-├── vpaneld/                  # Control Plane daemon: dual-port (:8443 Admin + :2083 Portal), rust-embed (feature embed-ui), --headless
-└── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer token auth, minimal RAM/binary footprint
+├── vpanel-core/              # Shared engine: config, sysinfo MetricsCollector, Argon2id/TOTP auth,
+│                             # PTY terminal, systemd, SafeFs, firewall, cron, Linux security audit,
+│                             # signed .vpkg plugin engine + Unix socket sidecar supervisor
+├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite state (fleet, audit,
+│                             # alerts, mailer, deploy webhooks), Fleet Proxy, rust-embed UI
+├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer token auth
+├── vpanel-plugin-nginx/      # Official Sidecar #1: Nginx vhosts, TLS 1.3/HSTS, WAF, nginx -t/reload
+└── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock + CIS Image Audit
 ```
 
-## 3. Arsitektur Frontend (`web/`)
+---
+
+## 3. Frontend Architecture (`web/`)
 
 ```text
 web/src/
@@ -53,60 +73,60 @@ web/src/
 ├── app.css                    # Tailwind v4 + semantic light-dark() design tokens
 ├── lib/
 │   ├── api/
-│   │   ├── types.ts           # Kontrak data penuh (System, Plugin, Service, File, Cron, Firewall, User)
-│   │   ├── mock-data.ts       # Dataset awal realistis (core server + katalog 8 plugin)
-│   │   └── client.ts          # API client facade (Phase 1: Mock; Phase 2: fetch/WS ke Rust)
+│   │   ├── types.ts           # Full TypeScript contracts (System, Plugins, Security, Ops, Hosting)
+│   │   ├── mock-data.ts       # Realistic multi-node initial dataset for standalone Mock Mode
+│   │   └── client.ts          # Live HTTP/WS client facade (local & Multi-Node Fleet Proxy aware)
 │   ├── i18n/
-│   │   ├── en.ts              # Kamus utama (default English) & sumber tipe TranslationKey
-│   │   ├── id.ts              # Kamus Bahasa Indonesia (type-checked terhadap en.ts)
-│   │   └── index.svelte.ts    # Reactive i18n store + persistensi localStorage & <html lang>
+│   │   ├── en.ts              # Primary dictionary (default English) & TranslationKey type source
+│   │   ├── id.ts              # Bahasa Indonesia dictionary (strictly type-checked against en.ts)
+│   │   └── index.svelte.ts    # Reactive Svelte 5 i18n store + localStorage & <html lang> sync
 │   ├── stores/
-│   │   ├── theme.svelte.ts    # Theme state (system/light/dark) + cross-tab storage sync
+│   │   ├── theme.svelte.ts    # Theme state (system/light/dark) + cross-tab sync
 │   │   ├── toast.svelte.ts    # Accessible toast queue + ariaNotify/live-region bridge
-│   │   └── panel.svelte.ts    # Multi-server reactive store (servers[], activeServerId, per-node state)
+│   │   └── panel.svelte.ts    # Multi-server reactive store (mock fallback + live Rust sync)
 │   └── components/
-│       ├── layout/            # Sidebar (Server Switcher + Core + Active Plugins), Topbar, Mobile Drawer
-│       └── ui/                # Modal (<dialog>), Badge, Sparkline, PluginIcon, ToastRegion
+│       ├── layout/            # Mini/Expanded Sidebar, Server Switcher, Topbar, Command Palette
+│       ├── plugins/           # Reusable PluginShell + dedicated enterprise plugin views
+│       └── ui/                # Native <dialog> Modal, Badge, Sparkline, Skeleton, ToastRegion
 └── routes/
-    ├── +layout.ts             # ssr = false (SPA mode untuk rust-embed)
-    ├── +layout.svelte         # App Shell + ToastRegion
-    ├── +page.svelte           # Dashboard & System Monitor + Plugin Widgets
-    ├── servers/+page.svelte   # Multi-Server Fleet Manager & Add Server Modal
-    ├── plugins/
-    │   ├── +page.svelte       # Plugin Marketplace & Installed Manager
-    │   └── [id]/+page.svelte  # Dynamic Plugin Host View
-    ├── terminal/+page.svelte  # Web Terminal (multi-server aware)
-    ├── services/+page.svelte  # Systemd Services Manager
-    ├── files/+page.svelte     # File Manager
-    ├── cron/+page.svelte      # Cron Jobs Manager
-    ├── users/+page.svelte     # Users & SSH Keys
-    ├── firewall/+page.svelte  # Firewall Rules
-    └── settings/
-        ├── +layout.svelte     # Left-side categorized settings navigation
-        ├── +page.svelte       # Redirect ke /settings/general
-        ├── general/+page.svelte
-        ├── appearance/+page.svelte  # Theme (System/Light/Dark) & Language (EN/ID)
-        ├── plugins/+page.svelte     # Plugin Registry & Signature Settings
-        └── advanced/+page.svelte    # Advanced & Demo Reset
+    ├── +layout.ts             # ssr = false (static SPA mode for rust-embed)
+    ├── +page.svelte           # Dashboard & Live Metrics + Plugin Widgets
+    ├── login/                 # Admin Login (Argon2id + 2FA TOTP)
+    ├── portal/                # Isolated Customer Hosting Portal (:2083)
+    ├── servers/               # Multi-Server Fleet Manager
+    ├── security/              # Security Center & Live Linux CIS/OWASP Audit
+    ├── audit/                 # Immutable Global Audit Logs (CSV/JSON Export)
+    ├── plugins/               # Signed .vpkg Plugin Store + 11 Enterprise Plugin Workspaces
+    ├── terminal/              # Live PTY WebSocket Terminal
+    ├── services/              # Systemd Services & OS CVE Updates
+    ├── files/                 # Safe File Manager & SFTP/FTPS Chroot Accounts
+    ├── cron/                  # Cron Jobs Manager
+    ├── users/                 # Users, SSH Keys, Active Sessions & API Tokens
+    ├── firewall/              # Firewall Rules + Anti-Lockout Guard
+    └── settings/              # Categorized Settings (General, Appearance, Plugins, Notifications, Webhooks, Advanced)
 ```
 
-## 4. Kontrak API yang Disiapkan untuk Rust Backend
+---
 
-| Endpoint | Metode | Deskripsi |
+## 4. Core & Enterprise Ops API Contracts
+
+| Endpoint | Method | Description |
 | --- | --- | --- |
-| `/api/v1/health` | `GET` | Healthcheck daemon, role (`control-plane` / `headless-agent`), status `uiEmbedded` |
-| `/api/v1/system/summary` | `GET` | Info host nyata (`sysinfo`), OS, kernel, uptime, ukuran binary & RSS core |
-| `/api/v1/system/metrics` | `GET` | Snapshot metrik CPU, RAM, Disk, Network, loadAvg, dan histori 24 titik |
-| `/ws/v1/system/metrics` | `WS` | Stream live metrik CPU, RAM, Disk, Network per interval ke Dashboard |
-| `/api/v1/plugins/registry` | `GET` | Daftar plugin tersedia dari registry + status instalasi lokal |
-| `/api/v1/plugins/{id}/install` | `POST` | Mulai unduh & pasang plugin (stream progres via SSE/WS) |
-| `/api/v1/plugins/{id}/toggle` | `PATCH` | Aktifkan atau nonaktifkan plugin terpasang |
-| `/api/v1/plugins/{id}` | `DELETE` | Copot plugin beserta layanan/konfig opsional |
-| `/api/v1/plugins/{id}/proxy/*` | `ANY` | Forward API request ke backend plugin lewat Unix Socket |
-| `/api/v1/services` | `GET` | Daftar systemd services & status |
-| `/api/v1/services/{name}/{action}` | `POST` | `start`, `stop`, `restart`, `enable`, `disable` |
-| `/api/v1/files` | `GET/POST/PUT/DELETE` | List direktori, baca/tulis/hapus file |
-| `/api/v1/cron` | `GET/POST/PATCH/DELETE` | Manajemen cron jobs |
-| `/api/v1/users` & `/api/v1/ssh-keys` | `CRUD` | Manajemen pengguna & SSH public keys |
-| `/api/v1/firewall/rules` | `CRUD` | Manajemen aturan firewall |
-| `/ws/v1/terminal` | `WS` | Sesi PTY interaktif |
+| `/api/v1/health` | `GET` | Daemon health, role (`control-plane` / `headless-agent`), `uiEmbedded` flag |
+| `/api/v1/auth/login`, `/logout`, `/me` | `POST`/`GET` | Argon2id + RFC 6238 TOTP login, signed `HttpOnly` cookie session |
+| `/api/v1/system/summary`, `/metrics` | `GET` | Real `sysinfo` host metadata & live CPU/RAM/Disk/Net snapshot |
+| `/ws/v1/system/metrics` | `WS` | Live streaming telemetry over WebSocket |
+| `/ws/v1/terminal` | `WS` | Real Linux `portable-pty` interactive shell session |
+| `/api/v1/services`, `/services/{name}/{action}` | `GET`/`POST` | `systemctl` listing, `journalctl` logs, start/stop/restart/reload |
+| `/api/v1/files`, `/files/content`, `/files/chmod` | `CRUD` | Sandboxed `SafeFs` operations with strict path-traversal protection |
+| `/api/v1/firewall`, `/api/v1/cron` | `CRUD` | `ufw`/`nftables` (+ Anti-Lockout Guard) & validated `crontab` management |
+| `/api/v1/security/audit`, `/policy`, `/baseline` | `GET`/`PUT`/`POST` | Real Linux host audit (`sshd_config`, `sysctl`, `unattended-upgrades`), persisted policy & 1-click CIS baseline |
+| `/api/v1/plugins`, `/{id}/install\|update\|rollback\|toggle\|restart` | `CRUD`/`POST` | Signed `.vpkg` lifecycle, Permission Diff Guard (`409`), atomic symlink switch |
+| `/api/v1/plugins/{id}/assets/{ver}/{*path}` | `GET` | Immutable versioned plugin UI ES module assets |
+| `/api/v1/plugins/{id}/proxy/{*rest}` | `ANY` | HTTP/1.1 reverse proxy over Unix Domain Socket to isolated plugin sidecar |
+| `/api/v1/fleet/nodes`, `/fleet/nodes/{id}/proxy/*` | `CRUD`/`ANY` | SQLite-persisted Multi-Node Fleet registry & authenticated proxy to `vpanel-agent` |
+| `/api/v1/audit` | `GET`/`POST` | SQLite-persisted immutable audit logs |
+| `/api/v1/alerts/channels`, `/{id}/test` | `CRUD`/`POST` | SQLite-persisted alert channels (Telegram/WhatsApp/Discord/Slack/Email/SIEM) + live HTTP/SMTP test dispatch |
+| `/api/v1/mailer`, `/mailer/test` | `GET`/`PUT`/`POST` | SQLite-persisted System Outbound SMTP Mailer + real TCP/SMTP `EHLO` handshake probe |
+| `/api/v1/webhooks/deploy`, `/{id}/test\|rotate` | `CRUD`/`POST` | SQLite-persisted CI/CD deploy webhook admin & cryptographic secret rotation |
+| `/api/v1/webhooks/deploy/{slug}` | `POST` | Public inbound receiver with constant-time **HMAC-SHA256 (`X-Hub-Signature-256`)** verification & sidecar trigger |

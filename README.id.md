@@ -1,0 +1,148 @@
+# vPanel
+
+> [English](README.md) | **Bahasa Indonesia**
+
+**vPanel** adalah panel manajemen VPS modern dan ultra-ringan berbasis **Rust** + **SvelteKit SPA** dengan filosofi arsitektur **Micro-Core + Downloadable Signed Plugins**.
+
+- **Micro-Core Ringan (`vpaneld` & `vpanel-agent`)**: Binary utama hanya memuat fondasi OS esensial (Monitoring Real-Time, Plugin Engine, Terminal PTY Linux, Systemd Services, Safe File Manager, Firewall + Anti-Lockout Guard, Cron, Users/SSH, Live Linux Security Center, SQLite Audit Logs, Alerts/SMTP Mailer, dan HMAC-SHA256 CI/CD Deploy Webhooks).
+- **Plugin Terisolasi yang Dapat Diunduh (`.vpkg`)**: Stack layanan berat — Web Server (Nginx + Auto-SSL/TLS 1.3), Docker & Compose (+ CIS Image Audit), Mail Server (Postfix/Dovecot/Rspamd), Database (PostgreSQL/MariaDB/Redis), PowerDNS, S3/R2 Backup, PHP/WordPress Toolkit, Multi-Tenant WHM Hosting, dan Fail2Ban — **tidak pernah membebani core**. Setiap plugin ditandatangani kriptografis (**Ed25519 + SHA-256**), dipasang on-demand, diperbarui secara atomic dengan **Permission Diff Guard** & **rollback 1-klik**, serta berjalan sebagai **sidecar Unix Domain Socket** terisolasi.
+- **Isolasi Dual-Port & Headless Agent 0 KB**: Admin Control Plane (`:8443`) terpisah tegas dari Customer Hosting Portal (`:2083`), sedangkan VPS target menjalankan `vpanel-agent` (`:9443`) dengan **0 KB WebUI** untuk konsumsi RAM dan disk seminimal mungkin.
+
+---
+
+## Stack Teknologi & Status Terkini
+
+| Layer | Teknologi | Status |
+| --- | --- | --- |
+| **WebUI (SPA)** | SvelteKit + Svelte 5 (Runes) + Tailwind CSS v4 + `@sveltejs/adapter-static` + `@lucide/svelte` + i18n EN/ID | Selesai (Phase 1 & 1.5) |
+| **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + `rust-embed` opsional, headless `vpanel-agent` 0 KB UI) | Selesai (`v0.2.0`) |
+| **Real Linux & Ops APIs** | Auth Argon2id + 2FA TOTP + cookie `HttpOnly` bertanda tangan, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Aktif |
+| **Signed `.vpkg` Plugin Engine** | Verifikasi Ed25519 + SHA-256, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, Rollback 1-Klik, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Selesai (`v0.3.0`) |
+| **Plugin Sidecar Resmi** | `vpanel-plugin-nginx` (vhost nyata, TLS 1.3/HSTS, WAF, `nginx -t` + auto-revert) & `vpanel-plugin-docker` (`/var/run/docker.sock` langsung, Self-Protection Guard, CIS Image Audit) | Berjalan (`v0.4.0` — 2/6 Aktif) |
+
+---
+
+## Struktur Repositori
+
+```text
+vpanel/
+├── README.md                     # Ringkasan proyek (English - Default)
+├── README.id.md                  # Ringkasan proyek (Bahasa Indonesia)
+├── AGENTS.md                     # Panduan konteks & konvensi untuk AI Coding Agents
+├── CHANGELOG.md                  # Riwayat rilis & perubahan (Keep a Changelog)
+├── .env.example                  # Contoh environment variable daemon & agent
+├── docker-compose.sandbox.yml    # Lab sandbox Docker 3-node multi-VPS lokal
+├── docs/
+│   ├── PLAN.md                   # Roadmap & milestone pengembangan (EN)
+│   ├── ARCHITECTURE.md           # Arsitektur sistem, dual-port & kontrak API (EN)
+│   ├── PLUGIN_SPEC.md            # Format .vpkg, signature Ed25519, permissions & UI slots (EN)
+│   ├── DOCKER_SANDBOX.md         # Panduan sandbox Docker 3-node + wildcard *.test TLS (EN)
+│   └── id/                       # Dokumentasi lengkap Bahasa Indonesia
+├── scripts/
+│   ├── demo-docker.sh            # Helper start/stop/status/test sandbox Docker 3-node
+│   ├── test-sandbox.sh           # Suite uji integrasi E2E otomatis 10-tahap
+│   └── setup-local-tld.sh        # Helper split-DNS wildcard *.test & sertifikat mkcert TLS 1.3
+├── web/                          # SvelteKit 5 Static SPA (di-embed ke vpaneld via rust-embed)
+└── crates/                       # Workspace Cargo Rust
+    ├── vpanel-core/              # Shared engine: sysinfo, auth, PTY, systemd, SafeFs, firewall, cron, audit keamanan, .vpkg engine
+    ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite, Fleet Proxy, Alerts/Mailer/HMAC Webhooks
+    ├── vpanel-agent/             # Headless Target VPS Agent (0 KB WebUI, Bearer auth di :9443)
+    ├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx nyata, TLS 1.3/HSTS, WAF & reload
+    └── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
+```
+
+---
+
+## Quick Start: Uji Coba Multi-VPS Lokal dengan Docker Sandbox (Tanpa Sewa VPS)
+
+Uji Control Plane (`vpaneld`) + 2 Headless Target VPS Agent (`vpanel-agent`, 0 KB WebUI) + sidecar Nginx & Docker secara lokal tanpa menyentuh OS laptop:
+
+```bash
+# 1. Jalankan lab sandbox 3-node (vpanel-control + vpanel-edge-sg + vpanel-edge-eu)
+./scripts/demo-docker.sh up
+
+# 2. Cek status container, pemakaian RAM, log, atau jalankan suite tes E2E 10-tahap
+./scripts/demo-docker.sh status
+./scripts/demo-docker.sh test
+./scripts/demo-docker.sh down
+```
+
+### Opsional: Wildcard Lokal `*.test` + HTTPS TLS 1.3 Terpercaya
+
+```bash
+# Aktifkan split-DNS persisten *.test -> 127.0.0.1 (tidak mengganggu DNS internet utama)
+sudo ./scripts/setup-local-tld.sh install
+
+# Buat sertifikat wildcard TLS 1.3 lokal via mkcert (*.test, *.vpanel.test)
+./scripts/setup-local-tld.sh tls
+
+# Reload Docker sandbox untuk mengaktifkan HTTPS port 443
+./scripts/demo-docker.sh up
+```
+
+Akses sandbox:
+- **Admin Control Plane**: `https://panel.vpanel.test` atau `http://127.0.0.1:8443` (`supardi` / `vpanel-sandbox`)
+- **Customer Hosting Portal**: `https://portal.vpanel.test` atau `http://127.0.0.1:2083` (terisolasi penuh dari Admin API)
+- **Headless Target Agents (jaringan privat `vpanel-fleet`, 0 KB WebUI)**: `http://vpanel-edge-sg:9443` & `http://vpanel-edge-eu:9443`
+
+Panduan lengkap tersedia di [docs/id/DOCKER_SANDBOX.md](docs/id/DOCKER_SANDBOX.md).
+
+---
+
+## Menjalankan dari Source (`vpaneld` & `vpanel-agent`)
+
+Prasyarat: **Rust 1.80+**, **Node.js 22+**, dan **pnpm**.
+
+```bash
+# 1. Build static SvelteKit SPA terlebih dahulu (untuk di-embed ke vpaneld)
+cd web && pnpm install && pnpm build && cd ..
+
+# 2. Jalankan Control Plane (Admin :8443 + Customer Portal :2083 dengan embedded WebUI)
+cargo run -p vpaneld
+
+# Atau jalankan Control Plane dalam mode headless (tanpa menyajikan WebUI):
+cargo run -p vpaneld -- --headless
+
+# 3. Jalankan Headless Node Agent di VPS Target (0 KB WebUI, port :9443)
+VPANEL_AGENT_TOKEN="ganti-dengan-token-kuat" cargo run -p vpanel-agent
+
+# 4. Build binary release optimal (opt-level="z", LTO, stripped)
+cargo build --release
+```
+
+---
+
+## Development & Testing WebUI
+
+```bash
+cd web
+pnpm install
+pnpm dev          # Mode Mock mandiri di http://localhost:5173 (tanpa backend)
+
+# Perintah validasi
+pnpm check        # Typecheck Svelte & TypeScript (0 errors, 0 warnings)
+pnpm test         # Unit & component tests cepat (Vitest + happy-dom)
+pnpm test:e2e     # E2E browser tests (Playwright headless Chromium)
+pnpm build        # Build static SPA -> web/build/
+```
+
+Pengujian workspace Rust:
+
+```bash
+cargo test
+cargo check --no-default-features -p vpaneld
+```
+
+---
+
+## Dokumentasi Lengkap
+
+| Dokumen | English (Default) | Bahasa Indonesia |
+| --- | --- | --- |
+| **Ringkasan** | [README.md](README.md) | [README.id.md](README.id.md) |
+| **Roadmap & Rencana** | [docs/PLAN.md](docs/PLAN.md) | [docs/id/PLAN.md](docs/id/PLAN.md) |
+| **Arsitektur Sistem** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/id/ARCHITECTURE.md](docs/id/ARCHITECTURE.md) |
+| **Spesifikasi Plugin (`.vpkg`)** | [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) | [docs/id/PLUGIN_SPEC.md](docs/id/PLUGIN_SPEC.md) |
+| **Panduan Docker Sandbox** | [docs/DOCKER_SANDBOX.md](docs/DOCKER_SANDBOX.md) | [docs/id/DOCKER_SANDBOX.md](docs/id/DOCKER_SANDBOX.md) |
+| **Changelog** | [CHANGELOG.md](CHANGELOG.md) | — |
+| **Panduan AI Coding Agent** | [AGENTS.md](AGENTS.md) | — |
