@@ -5,7 +5,7 @@
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Download, Power, RotateCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+	import { Download, Power, RotateCcw, RotateCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 	import type { Component, Snippet } from 'svelte';
 
 	export interface PluginNavItem {
@@ -121,6 +121,16 @@
 				</div>
 
 				<div class="flex flex-wrap items-center gap-2">
+					{#if plugin.previousVersion}
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary"
+							onclick={() => void panelStore.rollbackPlugin(plugin.id)}
+						>
+							<RotateCcw size={14} />
+							Rollback v{plugin.previousVersion}
+						</button>
+					{/if}
 					<button
 						type="button"
 						class="vp-btn vp-btn-secondary"

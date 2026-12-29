@@ -65,7 +65,26 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		description:
 			'Add production-ready email hosting to your VPS on demand. Includes SMTP/IMAP TLS, automatic DKIM key generation, SPF/DMARC DNS helper, Rspamd anti-spam filtering, and per-domain mailbox quotas.',
 		version: '1.4.2',
-		latestVersion: '1.4.2',
+		latestVersion: '1.5.0',
+		sdkApi: 1,
+		uiBundleKb: 48,
+		pendingUpdate: {
+			version: '1.5.0',
+			sdkApi: 1,
+			backendBinary: 'bin/vpanel-maild',
+			uiBundleKb: 52,
+			downloadSizeMb: 18.8,
+			sha256Short: '9c4e81f2a0d7...b31e',
+			changelog: [
+				'Added ManageSieve (port 4190) vacation & server-side filter rules in Mailbox UI.',
+				'Added live Rspamd Bayes learning stats inside Anti-Spam workspace.',
+				'Hardened DKIM key rotation with zero-downtime dual-selector overlap.'
+			],
+			addedPermissions: {
+				filesystem: ['/var/lib/rspamd'],
+				networkPorts: [4190]
+			}
+		},
 		author: 'vPanel Official',
 		verified: true,
 		category: 'mail',
@@ -204,6 +223,21 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			'Manage domains, reverse proxies to local services/containers, rate limiting, gzip/brotli, and automated ACME TLS certificate issuance and renewal without manually editing server blocks.',
 		version: '1.3.0',
 		latestVersion: '1.4.0',
+		sdkApi: 1,
+		uiBundleKb: 38,
+		pendingUpdate: {
+			version: '1.4.0',
+			sdkApi: 1,
+			backendBinary: 'bin/vpanel-nginxd',
+			uiBundleKb: 41,
+			downloadSizeMb: 7.1,
+			sha256Short: '4a7b29c1e5f0...7d82',
+			changelog: [
+				'Added HTTP/3 QUIC 0-RTT toggle per site inside Nginx SSL tab.',
+				'Improved automated ACME renewal retry backoff & DNS-01 diagnostics.',
+				'Reduced UI ES module bundle size by 14% with shared theme tokens.'
+			]
+		},
 		author: 'vPanel Official',
 		verified: true,
 		category: 'web',

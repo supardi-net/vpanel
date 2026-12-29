@@ -374,4 +374,51 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		expect(errors).toEqual([]);
 	});
+
+	test('enterprise atomic plugin update: Review Modal, Permission Diff Guard, and 1-click Rollback', async ({
+		page
+	}) => {
+		await page.goto('/plugins');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		// Switch to All-In-One Showcase node where both Nginx (0 new perms) and Mail Server (+perms) have updates
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await page.getByRole('tab', { name: /Updates/i }).click();
+
+		// 1. Nginx clean update (no new permissions) -> Atomic Update -> Rollback
+		const nginxCard = page.locator('article', { hasText: 'Nginx & Auto-SSL' });
+		await nginxCard.getByRole('button', { name: /Review & Update/i }).click();
+		const nginxUpdateDialog = page.locator('dialog[open]');
+		await expect(nginxUpdateDialog).toContainText('No new permissions requested');
+		await expect(nginxUpdateDialog).toContainText('OS Package Isolation');
+		await nginxUpdateDialog.getByRole('button', { name: /Run Atomic Update/i }).click();
+
+		// Wait for atomic update to complete and verify Rollback banner appears
+		await page.getByRole('tab', { name: /Installed/i }).click();
+		const updatedNginxCard = page.locator('article', { hasText: 'Nginx & Auto-SSL' });
+		await expect(updatedNginxCard).toContainText('v1.4.0', { timeout: 8000 });
+		await expect(updatedNginxCard).toContainText('Previous release v1.3.0 kept');
+		await updatedNginxCard.getByRole('button', { name: /Rollback/i }).click();
+		await expect(updatedNginxCard).toContainText('v1.3.0', { timeout: 6000 });
+
+		// 2. Mail Server update with Permission Diff Guard (+port 4190, +/var/lib/rspamd)
+		const mailCard = page.locator('article', { hasText: 'Mail Server Suite' });
+		await mailCard.getByRole('button', { name: /Review & Update/i }).click();
+		const mailUpdateDialog = page.locator('dialog[open]');
+		await expect(mailUpdateDialog).toContainText('Permission Diff Detected');
+		await expect(mailUpdateDialog).toContainText('4190');
+		await expect(mailUpdateDialog).toContainText('/var/lib/rspamd');
+
+		const approveBtn = mailUpdateDialog.getByRole('button', {
+			name: /Approve Permissions & Update/i
+		});
+		await expect(approveBtn).toBeDisabled();
+		await mailUpdateDialog.getByRole('checkbox').check();
+		await expect(approveBtn).toBeEnabled();
+		await approveBtn.click();
+
+		await expect(mailCard).toContainText('v1.5.0', { timeout: 8000 });
+		await expect(mailCard).toContainText('Previous release v1.4.2 kept');
+	});
 });

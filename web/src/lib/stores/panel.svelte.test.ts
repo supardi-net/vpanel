@@ -78,14 +78,23 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		expect(panelStore.firewallRules.some((r) => r.managedByPlugin === 'mail-suite')).toBe(false);
 	});
 
-	it('updates nginx-proxy to latest version and supports core CRUD operations', async () => {
+	it('updates nginx-proxy atomically, supports 1-click rollback, and supports core CRUD operations', async () => {
 		expect(panelStore.getPlugin('nginx-proxy')?.version).toBe('1.3.0');
 		const updatePromise = panelStore.updatePlugin('nginx-proxy');
 		await vi.runAllTimersAsync();
 		await updatePromise;
 
 		expect(panelStore.getPlugin('nginx-proxy')?.version).toBe('1.4.0');
+		expect(panelStore.getPlugin('nginx-proxy')?.previousVersion).toBe('1.3.0');
 		expect(panelStore.updatesAvailableCount).toBe(0);
+
+		const rollbackPromise = panelStore.rollbackPlugin('nginx-proxy');
+		await vi.runAllTimersAsync();
+		await rollbackPromise;
+
+		expect(panelStore.getPlugin('nginx-proxy')?.version).toBe('1.3.0');
+		expect(panelStore.getPlugin('nginx-proxy')?.previousVersion).toBeUndefined();
+		expect(panelStore.updatesAvailableCount).toBe(1);
 
 		const cronBefore = panelStore.cronJobs.length;
 		panelStore.addCronJob({

@@ -12,9 +12,12 @@
 		ExternalLink,
 		FolderLock,
 		HardDrive,
+		Info,
 		PackageCheck,
 		Power,
+		RotateCcw,
 		Search,
+		ShieldAlert,
 		ShieldCheck,
 		Trash2
 	} from '@lucide/svelte';
@@ -23,10 +26,41 @@
 	let statusFilter = $state<'all' | 'installed' | 'available' | 'updates'>('all');
 	let categoryFilter = $state<'all' | PluginCategory>('all');
 	let inspectingId = $state<string | null>(null);
+	let reviewingUpdateId = $state<string | null>(null);
+	let approvedPermDiff = $state(false);
 
 	const inspectingPlugin = $derived(
 		inspectingId ? panelStore.getPlugin(inspectingId) ?? null : null
 	);
+
+	const reviewingUpdatePlugin = $derived(
+		reviewingUpdateId ? panelStore.getPlugin(reviewingUpdateId) ?? null : null
+	);
+
+	const updateHasNewPerms = $derived.by(() => {
+		const added = reviewingUpdatePlugin?.pendingUpdate?.addedPermissions;
+		if (!added) return false;
+		return (
+			(added.filesystem?.length ?? 0) > 0 ||
+			(added.systemdUnits?.length ?? 0) > 0 ||
+			(added.networkPorts?.length ?? 0) > 0
+		);
+	});
+
+	function openUpdateReview(id: string) {
+		inspectingId = null;
+		approvedPermDiff = false;
+		reviewingUpdateId = id;
+	}
+
+	function confirmAtomicUpdate() {
+		if (!reviewingUpdatePlugin) return;
+		if (updateHasNewPerms && !approvedPermDiff) return;
+		const id = reviewingUpdatePlugin.id;
+		reviewingUpdateId = null;
+		approvedPermDiff = false;
+		void panelStore.updatePlugin(id);
+	}
 
 	const categories: Array<{ id: 'all' | PluginCategory; labelKey: TranslationKey }> = [
 		{ id: 'all', labelKey: 'plugins.cat.all' },
@@ -280,18 +314,37 @@
 
 						{#if plugin.status === 'installed' && plugin.version !== plugin.latestVersion}
 							<div
-								class="mt-3 flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
+								class="mt-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
 								style="background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);"
 							>
 								<span class="font-medium">
 									{t('plugins.updateAvailable', { version: plugin.latestVersion })}
+									{#if plugin.pendingUpdate?.addedPermissions}
+										<span class="ml-1 font-mono text-[10px] opacity-80">(+perms)</span>
+									{/if}
 								</span>
 								<button
 									type="button"
-									class="font-semibold underline"
-									onclick={() => void panelStore.updatePlugin(plugin.id)}
+									class="font-semibold underline shrink-0"
+									onclick={() => openUpdateReview(plugin.id)}
 								>
-									{t('plugins.updateNow')}
+									Review &amp; Update
+								</button>
+							</div>
+						{:else if plugin.status === 'installed' && plugin.previousVersion}
+							<div
+								class="mt-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-[11px]"
+								style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--text-secondary);"
+							>
+								<span class="font-mono">Previous release v{plugin.previousVersion} kept</span>
+								<button
+									type="button"
+									class="inline-flex items-center gap-1 font-semibold hover:underline"
+									style="color: var(--warn);"
+									onclick={() => void panelStore.rollbackPlugin(plugin.id)}
+								>
+									<RotateCcw size={11} />
+									Rollback
 								</button>
 							</div>
 						{/if}
@@ -478,11 +531,7 @@
 					<button
 						type="button"
 						class="vp-btn vp-btn-secondary"
-						onclick={() => {
-							const id = inspectingPlugin.id;
-							inspectingId = null;
-							void panelStore.updatePlugin(id);
-						}}
+						onclick={() => openUpdateReview(inspectingPlugin.id)}
 					>
 						<ArrowUpCircle size={14} />
 						{t('plugins.updateTo', { version: inspectingPlugin.latestVersion })}
@@ -508,5 +557,149 @@
 				{/if}
 			{/if}
 		{/if}
+	{/snippet}
+</Modal>
+
+<!-- Native <dialog> Modal: Enterprise Atomic Update Review & Permission Diff Guard -->
+<Modal
+	open={reviewingUpdatePlugin !== null}
+	title={reviewingUpdatePlugin ? `Review Update — ${reviewingUpdatePlugin.name}` : 'Review Update'}
+	subtitle={reviewingUpdatePlugin
+		? `Atomic .vpkg upgrade: v${reviewingUpdatePlugin.version} → v${reviewingUpdatePlugin.latestVersion} (SDK API v${reviewingUpdatePlugin.pendingUpdate?.sdkApi ?? reviewingUpdatePlugin.sdkApi ?? 1})`
+		: undefined}
+	size="lg"
+	onclose={() => (reviewingUpdateId = null)}
+>
+	{#if reviewingUpdatePlugin}
+		<div class="space-y-4">
+			<!-- Package Breakdown: Backend Binary + Frontend ES Module -->
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				<div class="vp-card-subtle p-3">
+					<p class="text-[11px]" style="color: var(--text-muted);">Backend Adapter</p>
+					<p class="mt-0.5 font-mono text-xs font-semibold">
+						{reviewingUpdatePlugin.pendingUpdate?.backendBinary ?? `bin/vpanel-${reviewingUpdatePlugin.id}d`}
+					</p>
+					<p class="mt-0.5 font-mono text-[10px]" style="color: var(--text-muted);">
+						{reviewingUpdatePlugin.pendingUpdate?.downloadSizeMb ?? reviewingUpdatePlugin.downloadSizeMb} MB (.tar.zst)
+					</p>
+				</div>
+				<div class="vp-card-subtle p-3">
+					<p class="text-[11px]" style="color: var(--text-muted);">Frontend UI Bundle</p>
+					<p class="mt-0.5 font-mono text-xs font-semibold">
+						ui/entry.js ({reviewingUpdatePlugin.pendingUpdate?.uiBundleKb ?? reviewingUpdatePlugin.uiBundleKb ?? 40} KB)
+					</p>
+					<p class="mt-0.5 text-[10px]" style="color: var(--text-muted);">
+						Hot-swapped ES Module
+					</p>
+				</div>
+				<div class="vp-card-subtle p-3">
+					<p class="text-[11px]" style="color: var(--text-muted);">Integrity &amp; Safety</p>
+					<p class="mt-0.5 inline-flex items-center gap-1 font-mono text-xs font-semibold" style="color: var(--ok);">
+						<CheckCircle2 size={13} /> Ed25519 + SHA-256
+					</p>
+					<p class="mt-0.5 font-mono text-[10px]" style="color: var(--text-muted);">
+						Auto-rollback enabled
+					</p>
+				</div>
+			</div>
+
+			<!-- Changelog -->
+			<div class="space-y-2">
+				<h3 class="text-xs font-semibold tracking-wider uppercase" style="color: var(--text-secondary);">
+					What’s New in v{reviewingUpdatePlugin.latestVersion}
+				</h3>
+				<ul class="vp-card-subtle list-disc space-y-1.5 py-3 pr-4 pl-7 text-xs" style="color: var(--text-secondary);">
+					{#each reviewingUpdatePlugin.pendingUpdate?.changelog ?? ['Security hardening & compatibility improvements for vPanel plugin SDK.'] as item (item)}
+						<li>{item}</li>
+					{/each}
+				</ul>
+			</div>
+
+			<!-- Permission Diff Guard -->
+			{#if updateHasNewPerms && reviewingUpdatePlugin.pendingUpdate?.addedPermissions}
+				<div
+					class="rounded-xl border p-4 space-y-3"
+					style="background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, transparent);"
+				>
+					<div class="flex items-start gap-2.5">
+						<ShieldAlert size={16} class="mt-0.5 shrink-0" style="color: var(--warn);" />
+						<div class="space-y-1">
+							<p class="text-xs font-semibold" style="color: var(--text-primary);">
+								Permission Diff Detected — Explicit Approval Required
+							</p>
+							<p class="text-[11px]" style="color: var(--text-secondary);">
+								v{reviewingUpdatePlugin.latestVersion} requests additional host permissions compared to v{reviewingUpdatePlugin.version}:
+							</p>
+						</div>
+					</div>
+
+					<div class="space-y-1.5 rounded-lg p-3 font-mono text-xs" style="background: var(--bg-surface);">
+						{#if (reviewingUpdatePlugin.pendingUpdate.addedPermissions.filesystem?.length ?? 0) > 0}
+							<div>
+								<span style="color: var(--warn);">+ Filesystem:</span>
+								{reviewingUpdatePlugin.pendingUpdate.addedPermissions.filesystem?.join(', ')}
+							</div>
+						{/if}
+						{#if (reviewingUpdatePlugin.pendingUpdate.addedPermissions.networkPorts?.length ?? 0) > 0}
+							<div>
+								<span style="color: var(--warn);">+ Network Ports:</span>
+								{reviewingUpdatePlugin.pendingUpdate.addedPermissions.networkPorts?.join(', ')}
+							</div>
+						{/if}
+						{#if (reviewingUpdatePlugin.pendingUpdate.addedPermissions.systemdUnits?.length ?? 0) > 0}
+							<div>
+								<span style="color: var(--warn);">+ Systemd Units:</span>
+								{reviewingUpdatePlugin.pendingUpdate.addedPermissions.systemdUnits?.join(', ')}
+							</div>
+						{/if}
+					</div>
+
+					<label class="flex items-center gap-2 text-xs font-medium cursor-pointer">
+						<input
+							type="checkbox"
+							class="size-4 accent-indigo-500"
+							bind:checked={approvedPermDiff}
+						/>
+						<span>I have reviewed and approve these newly requested permissions</span>
+					</label>
+				</div>
+			{:else}
+				<div
+					class="rounded-xl border px-4 py-3 flex items-center gap-2.5 text-xs"
+					style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+				>
+					<ShieldCheck size={16} class="shrink-0" style="color: var(--ok);" />
+					<span>
+						<strong>No new permissions requested</strong> — identical host permissions as v{reviewingUpdatePlugin.version}.
+					</span>
+				</div>
+			{/if}
+
+			<!-- OS Package Isolation Notice -->
+			<div
+				class="rounded-xl border px-4 py-3 flex items-start gap-2.5 text-[11px]"
+				style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--text-secondary);"
+			>
+				<Info size={14} class="mt-0.5 shrink-0" style="color: var(--accent);" />
+				<p>
+					<strong>OS Package Isolation:</strong> This atomic update upgrades only the vPanel plugin adapter &amp; UI bundle (<code class="font-mono">.vpkg</code>). Underlying OS packages (<code class="font-mono">{reviewingUpdatePlugin.permissions.osPackages.join(', ')}</code>) are never silently upgraded to avoid service breaking changes. Previous release <code class="font-mono">v{reviewingUpdatePlugin.version}</code> is retained for 1-click rollback.
+				</p>
+			</div>
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (reviewingUpdateId = null)}>
+			{t('common.cancel')}
+		</button>
+		<button
+			type="button"
+			class="vp-btn vp-btn-primary"
+			disabled={updateHasNewPerms && !approvedPermDiff}
+			onclick={confirmAtomicUpdate}
+		>
+			<ArrowUpCircle size={14} />
+			{updateHasNewPerms ? 'Approve Permissions & Update' : 'Run Atomic Update'}
+		</button>
 	{/snippet}
 </Modal>

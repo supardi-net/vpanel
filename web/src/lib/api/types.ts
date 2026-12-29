@@ -77,6 +77,21 @@ export interface PluginWorkspaceConfig {
 	quickConfig: Array<{ key: string; label: string; value: string; description: string }>;
 }
 
+export interface PluginReleaseInfo {
+	version: string;
+	sdkApi: number;
+	backendBinary: string;
+	uiBundleKb: number;
+	downloadSizeMb: number;
+	sha256Short: string;
+	changelog: string[];
+	addedPermissions?: {
+		filesystem?: string[];
+		systemdUnits?: string[];
+		networkPorts?: number[];
+	};
+}
+
 export interface PluginManifest {
 	id: string;
 	name: string;
@@ -85,6 +100,10 @@ export interface PluginManifest {
 	description: string;
 	version: string;
 	latestVersion: string;
+	previousVersion?: string;
+	sdkApi?: number;
+	uiBundleKb?: number;
+	pendingUpdate?: PluginReleaseInfo;
 	author: string;
 	verified: boolean;
 	category: PluginCategory;

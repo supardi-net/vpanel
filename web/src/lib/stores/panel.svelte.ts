@@ -47,7 +47,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v8';
+const STORAGE_KEY = 'vpanel:mock-state:v9';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -419,35 +419,125 @@ class PanelStore {
 		const target = this.getPlugin(id);
 		if (!target || target.status !== 'installed' || target.version === target.latestVersion) return;
 
-		this.patchPlugin(serverId, id, {
-			status: 'updating',
-			progress: 35,
-			statusText: `Downloading v${target.latestVersion}...`
-		});
-		await new Promise((r) => setTimeout(r, 450));
+		const prevVersion = target.version;
+		const nextVersion = target.latestVersion;
+		const release = target.pendingUpdate;
 
-		this.patchPlugin(serverId, id, {
-			progress: 80,
-			statusText: 'Applying zero-downtime update...'
-		});
-		await new Promise((r) => setTimeout(r, 450));
+		const stages = [
+			{
+				progress: 18,
+				text: `Downloading v${nextVersion} (.vpkg: bin + ui)...`,
+				delay: 240
+			},
+			{
+				progress: 38,
+				text: `Verifying Ed25519 signature & SHA-256 (${release?.sha256Short ?? 'verified'})...`,
+				delay: 240
+			},
+			{
+				progress: 58,
+				text: `Snapshotting config & extracting releases/v${nextVersion}...`,
+				delay: 220
+			},
+			{
+				progress: 80,
+				text: `Atomic symlink switch & IPC socket healthcheck...`,
+				delay: 240
+			},
+			{
+				progress: 94,
+				text: `Hot-swapping UI ES module (assets/${nextVersion}/entry.js)...`,
+				delay: 180
+			}
+		];
+
+		for (const step of stages) {
+			this.patchPlugin(serverId, id, {
+				status: 'updating',
+				progress: step.progress,
+				statusText: step.text
+			});
+			await new Promise((r) => setTimeout(r, step.delay));
+		}
+
+		// Merge any newly approved permissions into the plugin manifest
+		const added = release?.addedPermissions;
+		const mergedPermissions = added
+			? {
+					...target.permissions,
+					filesystem: Array.from(
+						new Set([...target.permissions.filesystem, ...(added.filesystem ?? [])])
+					),
+					systemdUnits: Array.from(
+						new Set([...target.permissions.systemdUnits, ...(added.systemdUnits ?? [])])
+					),
+					networkPorts: Array.from(
+						new Set([...target.permissions.networkPorts, ...(added.networkPorts ?? [])])
+					)
+				}
+			: target.permissions;
 
 		this.patchPlugin(serverId, id, {
 			status: 'installed',
-			version: target.latestVersion,
+			version: nextVersion,
+			previousVersion: prevVersion,
+			uiBundleKb: release?.uiBundleKb ?? target.uiBundleKb,
+			permissions: mergedPermissions,
 			progress: 100,
 			statusText: undefined
 		});
 		this.logActivity(
 			serverId,
 			'plugin',
-			`Plugin ${target.name} updated to v${target.latestVersion}`,
+			`Atomic update: ${target.name} v${prevVersion} → v${nextVersion} (bin + ui, IPC healthy)`,
 			'ok'
 		);
 		this.persist();
-		toastStore.push(`${target.name} updated`, {
-			description: `Upgraded cleanly to v${target.latestVersion}.`,
+		toastStore.push(`${target.name} updated to v${nextVersion}`, {
+			description: `Backend & UI hot-swapped. Rollback to v${prevVersion} available.`,
 			tone: 'ok'
+		});
+	}
+
+	async rollbackPlugin(id: string) {
+		const serverId = this.activeServerId;
+		const target = this.getPlugin(id);
+		if (!target || target.status !== 'installed' || !target.previousVersion) return;
+
+		const rolledBackFrom = target.version;
+		const restoreVersion = target.previousVersion;
+
+		this.patchPlugin(serverId, id, {
+			status: 'updating',
+			progress: 45,
+			statusText: `Switching current symlink → releases/v${restoreVersion}...`
+		});
+		await new Promise((r) => setTimeout(r, 320));
+
+		this.patchPlugin(serverId, id, {
+			status: 'updating',
+			progress: 85,
+			statusText: `Restoring snapshot & verifying IPC healthcheck...`
+		});
+		await new Promise((r) => setTimeout(r, 260));
+
+		this.patchPlugin(serverId, id, {
+			status: 'installed',
+			version: restoreVersion,
+			previousVersion: undefined,
+			progress: 100,
+			statusText: undefined
+		});
+		this.logActivity(
+			serverId,
+			'plugin',
+			`Rolled back ${target.name}: v${rolledBackFrom} → v${restoreVersion}`,
+			'warn'
+		);
+		this.persist();
+		toastStore.push(`${target.shortName} rolled back to v${restoreVersion}`, {
+			description: `Restored previous release & UI bundle cleanly.`,
+			tone: 'warn'
 		});
 	}
 
