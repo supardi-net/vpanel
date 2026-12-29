@@ -9,6 +9,7 @@ members = [
     "crates/vpanel-plugin-postgres",
     "crates/vpanel-plugin-backup",
     "crates/vpanel-plugin-mail",
+    "crates/vpanel-plugin-dns",
 ]
 
 [workspace.package]

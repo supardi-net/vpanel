@@ -425,4 +425,35 @@ echo "Live Postfix SMTP (:2587) -> OpenDKIM RSA-SHA256 Sign -> Header Privacy ->
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains/${MD_ID}" | grep -q '"ok":true'
 echo "Official Sidecar #5 (vpanel-plugin-mail Mail-Tester 10/10 Ready Stack) -> OK!"
 
-echo ">>> ALL 16-STEP 3-NODE DOCKER SANDBOX + 5 OFFICIAL SIDECARS + 100% CORE & PORTAL LIVE TESTS PASSED!"
+echo ">>> 17. Verifying Phase 4 Official Sidecar Plugin #6 (vpanel-plugin-dns via Unix Socket + Live BIND9 :5353 & DNSSEC ECDSA P-256)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/powerdns/install | grep -q '"verifiedEd25519":true'
+DNS_H=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/health)
+echo "DNS Sidecar Health: $DNS_H"
+echo "$DNS_H" | grep -q '"bindInstalled":true'
+echo "$DNS_H" | grep -q '"checkzoneInstalled":true'
+
+# Self-Protection Guard blocks reserved zones (localhost & in-addr.arpa) -> HTTP 403
+DG1=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"localhost"}' http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones)
+DG2=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"1.168.192.in-addr.arpa"}' http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones)
+echo "DNS Self-Protection Guard (localhost & in-addr.arpa) -> HTTP ${DG1} / ${DG2}"
+test "$DG1" = "403" && test "$DG2" = "403"
+
+# Create zone -> named-checkzone + real OpenSSL ECDSA P-256 DS -> live BIND9 dig @127.0.0.1 -p 5353 -> cleanup
+ZN_RES=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"dns-e2e.test","template":"web-mail","dnssec":true,"serverIp":"203.0.113.55"}' \
+  http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones)
+echo "$ZN_RES" | grep -q 'dns-e2e.test. IN DS '
+ZN_ID=$(echo "$ZN_RES" | sed -n 's/.*"id":"\(zn-[^"]*\)".*/\1/p')
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"type":"A","name":"api","content":"203.0.113.88","ttl":300}' \
+  "http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones/${ZN_ID}/records" | grep -q '"ok":true'
+sleep 0.5
+DIG_RES=$(curl -sf -b "$COOKIE_JAR" "http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/query?domain=api.dns-e2e.test&type=A")
+echo "Live BIND9 Authoritative dig @127.0.0.1:5353 -> $DIG_RES"
+echo "$DIG_RES" | grep -q '"203.0.113.88"'
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones/${ZN_ID}" | grep -q '"ok":true'
+echo "Official Sidecar #6 (vpanel-plugin-dns Live BIND9 + DNSSEC ECDSA P-256 + dig) -> OK!"
+
+echo ">>> ALL 17-STEP 3-NODE DOCKER SANDBOX + PHASE 4 COMPLETE (6/6 OFFICIAL SIDECARS + 100% CORE & PORTAL) TESTS PASSED!"

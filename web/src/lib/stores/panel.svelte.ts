@@ -1,5 +1,6 @@
 import {
 	addLiveCronJob,
+	addLiveDnsRecord,
 	addLiveFirewallRule,
 	addLivePgHbaRule,
 	addLiveSshKey,
@@ -14,6 +15,7 @@ import {
 	createLiveBackupPolicy,
 	createLiveBackupTarget,
 	createLiveDeployWebhook,
+	createLiveDnsZone,
 	createLiveDockerContainer,
 	createLiveHostingPackage,
 	createLiveHostingTenant,
@@ -32,6 +34,8 @@ import {
 	deleteLiveBackupTarget,
 	deleteLiveCronJob,
 	deleteLiveDeployWebhook,
+	deleteLiveDnsRecord,
+	deleteLiveDnsZone,
 	deleteLiveFirewallRule,
 	deleteLiveHostingPackage,
 	deleteLiveHostingTenant,
@@ -55,6 +59,7 @@ import {
 	fetchLiveBackupState,
 	fetchLiveCronJobs,
 	fetchLiveDeployWebhooks,
+	fetchLiveDnsState,
 	fetchLiveDockerState,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
@@ -101,6 +106,7 @@ import {
 	toggleLiveAlertChannel,
 	toggleLiveCronJob,
 	toggleLiveDeployWebhook,
+	toggleLiveDnsZoneSec,
 	toggleLiveFirewallGlobal,
 	toggleLiveHostingTenantSuspend,
 	toggleLiveMailMailbox,
@@ -110,6 +116,7 @@ import {
 	toggleLiveUserStatus,
 	toggleLiveUserTotp,
 	uninstallLivePlugin,
+	updateLiveDnsConfig,
 	updateLiveDockerSecurity,
 	updateLiveMailAntiSpam,
 	updateLiveMailDomainPolicy,
@@ -847,13 +854,18 @@ class PanelStore {
 				const localMailActive = mergedLocalPlugins.some(
 					(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
 				);
-				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail] = await Promise.all([
-					localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
-					localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
-					localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
-					localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null),
-					localMailActive ? fetchLiveMailState(base) : Promise.resolve(null)
-				]);
+				const localDnsActive = mergedLocalPlugins.some(
+					(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
+				);
+				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns] =
+					await Promise.all([
+						localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
+						localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
+						localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
+						localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null),
+						localMailActive ? fetchLiveMailState(base) : Promise.resolve(null),
+						localDnsActive ? fetchLiveDnsState(base) : Promise.resolve(null)
+					]);
 
 				const localNode: ServerNodeState = {
 					...template,
@@ -869,6 +881,7 @@ class PanelStore {
 					...(livePostgres ? { postgres: livePostgres } : {}),
 					...(liveBackup ? { backup: liveBackup } : {}),
 					...(liveMail ? { mail: liveMail } : {}),
+					...(liveDns ? { powerdns: liveDns } : {}),
 					...(liveSecurity ? { security: liveSecurity } : {}),
 					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 					...(liveMailer ? { mailer: liveMailer } : {}),
@@ -1035,21 +1048,26 @@ class PanelStore {
 		const mailActive = (plugins ?? []).some(
 			(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
 		);
-		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail] = await Promise.all([
+		const dnsActive = (plugins ?? []).some(
+			(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns] = await Promise.all([
 			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
 			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
 			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null),
 			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null),
-			mailActive ? fetchLiveMailState(base, nodeId) : Promise.resolve(null)
+			mailActive ? fetchLiveMailState(base, nodeId) : Promise.resolve(null),
+			dnsActive ? fetchLiveDnsState(base, nodeId) : Promise.resolve(null)
 		]);
-		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail) {
+		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail || liveDns) {
 			this.updateServer(serverId, (srv) => ({
 				...srv,
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
 				...(livePostgres ? { postgres: livePostgres } : {}),
 				...(liveBackup ? { backup: liveBackup } : {}),
-				...(liveMail ? { mail: liveMail } : {})
+				...(liveMail ? { mail: liveMail } : {}),
+				...(liveDns ? { powerdns: liveDns } : {})
 			}));
 		}
 	}
@@ -1410,6 +1428,12 @@ class PanelStore {
 			const liveMail = await fetchLiveMailState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveMail) {
 				this.updateServer(serverId, (srv) => ({ ...srv, mail: liveMail }));
+			}
+		}
+		if (id === 'powerdns' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveDns = await fetchLiveDnsState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveDns) {
+				this.updateServer(serverId, (srv) => ({ ...srv, powerdns: liveDns }));
 			}
 		}
 		this.logActivity(
@@ -3082,6 +3106,17 @@ class PanelStore {
 
 	// ==================== POWERDNS AUTHORITATIVE ====================
 
+	private syncLiveDns(serverId: string) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const base = this.liveApiBase;
+		const nodeId = this.liveNodeId(serverId);
+		void fetchLiveDnsState(base, nodeId).then((fresh) => {
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, powerdns: fresh }));
+			}
+		});
+	}
+
 	addDnsZone(input: { domain: string; template: 'web' | 'web-mail' | 'blank'; dnssec: boolean }) {
 		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 		if (!clean) return;
@@ -3089,6 +3124,7 @@ class PanelStore {
 			toastStore.push('DNS zone already exists', { description: clean, tone: 'warn' });
 			return;
 		}
+		const targetServerId = this.activeServerId;
 		const ip = this.system.ipv4;
 		const records: DnsRecord[] = [];
 		if (input.template === 'web' || input.template === 'web-mail') {
@@ -3117,20 +3153,48 @@ class PanelStore {
 			powerdns: { ...srv.powerdns, zones: [zone, ...srv.powerdns.zones] }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void createLiveDnsZone(
+				this.liveApiBase,
+				{ domain: clean, template: input.template, dnssec: input.dnssec, serverIp: ip },
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? `DNS zone ${clean} published` : 'DNS zone rejected', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveDns(targetServerId);
+			});
+			return zone;
+		}
 		toastStore.push(`DNS zone ${clean} created`, { tone: 'ok' });
 		return zone;
 	}
 
 	removeDnsZone(zoneId: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			powerdns: { ...srv.powerdns, zones: srv.powerdns.zones.filter((z) => z.id !== zoneId) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveDnsZone(this.liveApiBase, zoneId, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push('DNS zone removed', {
+						description: res.message,
+						tone: res.ok ? 'warn' : 'danger'
+					});
+					this.syncLiveDns(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push('DNS zone removed', { tone: 'warn' });
 	}
 
 	toggleDnsZoneSec(zoneId: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			powerdns: {
@@ -3141,10 +3205,16 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLiveDnsZoneSec(this.liveApiBase, zoneId, this.liveNodeId(targetServerId)).then(
+				() => this.syncLiveDns(targetServerId)
+			);
+		}
 		toastStore.push('DNSSEC state updated', { tone: 'ok' });
 	}
 
 	addDnsRecord(zoneId: string, record: Omit<DnsRecord, 'id'>) {
+		const targetServerId = this.activeServerId;
 		const next: DnsRecord = { ...record, id: `rec-${Date.now()}` };
 		this.updateActive((srv) => ({
 			...srv,
@@ -3158,10 +3228,27 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void addLiveDnsRecord(
+				this.liveApiBase,
+				zoneId,
+				record,
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				if (!res.ok) {
+					toastStore.push('DNS record rejected', { description: res.message, tone: 'danger' });
+				} else {
+					toastStore.push(`Added ${record.type} record (${record.name})`, { tone: 'ok' });
+				}
+				this.syncLiveDns(targetServerId);
+			});
+			return;
+		}
 		toastStore.push(`Added ${record.type} record (${record.name})`, { tone: 'ok' });
 	}
 
 	removeDnsRecord(zoneId: string, recordId: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			powerdns: {
@@ -3172,15 +3259,36 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveDnsRecord(
+				this.liveApiBase,
+				zoneId,
+				recordId,
+				this.liveNodeId(targetServerId)
+			).then(() => this.syncLiveDns(targetServerId));
+		}
 		toastStore.push('DNS record deleted', { tone: 'info' });
 	}
 
 	updatePowerDnsConfig(patch: Partial<PowerDnsConfig>) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			powerdns: { ...srv.powerdns, config: { ...srv.powerdns.config, ...patch } }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveDnsConfig(this.liveApiBase, patch, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? 'PowerDNS global settings saved' : 'Invalid DNS config', {
+						description: res.ok ? undefined : res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					});
+					this.syncLiveDns(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push('PowerDNS global settings saved', { tone: 'ok' });
 	}
 

@@ -14,7 +14,8 @@ for pair in \
   "docker-engine:vpanel-plugin-docker" \
   "postgres-db:vpanel-plugin-postgres" \
   "s3-backup:vpanel-plugin-backup" \
-  "mail-suite:vpanel-plugin-mail"; do
+  "mail-suite:vpanel-plugin-mail" \
+  "powerdns:vpanel-plugin-dns"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"
@@ -258,6 +259,46 @@ EOF
   chown postfix:postfix /var/spool/postfix/private 2>/dev/null || true
   dovecot >/dev/null 2>&1 || true
   postfix start >/dev/null 2>&1 || true
+fi
+
+# Configure & start real BIND9 Authoritative DNS (`named`) on port 5353 wired directly
+# to vpanel-plugin-dns RFC 1035 zone files (`named.conf.vpanel`)!
+if command -v named >/dev/null 2>&1; then
+  DNS_DATA_DIR="${PLUGINS_DIR}/installed/powerdns/data"
+  DNS_PORT="${VPANEL_DNS_PORT:-5353}"
+  mkdir -p "${DNS_DATA_DIR}/zones" "${DNS_DATA_DIR}/dnssec" /run/named /var/cache/bind
+  chmod 755 "${PLUGINS_DIR}" "${PLUGINS_DIR}/installed" "${PLUGINS_DIR}/installed/powerdns" \
+            "${DNS_DATA_DIR}" "${DNS_DATA_DIR}/zones" 2>/dev/null || true
+  touch "${DNS_DATA_DIR}/named.conf.vpanel"
+  chmod 644 "${DNS_DATA_DIR}/named.conf.vpanel"
+  chown -R bind:bind /run/named /var/cache/bind 2>/dev/null || true
+
+  if command -v rndc-confgen >/dev/null 2>&1 && [[ ! -f /etc/bind/rndc.key ]]; then
+    rndc-confgen -a -b 256 >/dev/null 2>&1 || true
+    chown root:bind /etc/bind/rndc.key 2>/dev/null || true
+    chmod 640 /etc/bind/rndc.key 2>/dev/null || true
+  fi
+
+  cat > /etc/bind/named.conf <<EOF
+include "/etc/bind/rndc.key";
+
+controls {
+    inet 127.0.0.1 port 953 allow { 127.0.0.1; } keys { "rndc-key"; };
+};
+
+options {
+    directory "/var/cache/bind";
+    listen-on port ${DNS_PORT} { any; };
+    listen-on-v6 { none; };
+    recursion no;
+    allow-transfer { none; };
+    dnssec-validation no;
+    version "vPanel Authoritative DNS";
+};
+
+include "${DNS_DATA_DIR}/named.conf.vpanel";
+EOF
+  named -u bind -c /etc/bind/named.conf >/dev/null 2>&1 || true
 fi
 
 exec /usr/local/bin/vpaneld "$@"

@@ -7,6 +7,8 @@ import type {
 	BackupTarget,
 	CronJob,
 	DeployWebhook,
+	DnsRecord,
+	DnsZone,
 	DockerData,
 	DockerSecurityConfig,
 	FileEntry,
@@ -32,6 +34,8 @@ import type {
 	PgRole,
 	PgTuningConfig,
 	PostgresData,
+	PowerDnsConfig,
+	PowerDnsData,
 	S3BackupData,
 	SshKey,
 	SystemMailerConfig,
@@ -3310,5 +3314,168 @@ export async function updateLiveMailSmtp(
 		return res.ok;
 	} catch {
 		return false;
+	}
+}
+
+// ---------- Phase 4: Official Sidecar Plugin #6 (`vpanel-plugin-dns` / Authoritative DNS) ----------
+
+export async function fetchLiveDnsState(
+	base: string,
+	nodeId?: string
+): Promise<PowerDnsData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PowerDnsData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveDnsZone(
+	base: string,
+	payload: {
+		domain: string;
+		template: 'web' | 'web-mail' | 'blank';
+		dnssec: boolean;
+		serverIp?: string;
+	},
+	nodeId?: string
+): Promise<{ ok: boolean; zone?: DnsZone; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			zone?: DnsZone;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			zone: data.zone,
+			message: data.message ?? (res.ok ? 'DNS zone created' : `Create failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-dns sidecar' };
+	}
+}
+
+export async function deleteLiveDnsZone(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'DNS zone removed' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing DNS zone' };
+	}
+}
+
+export async function toggleLiveDnsZoneSec(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(id)}/dnssec`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function addLiveDnsRecord(
+	base: string,
+	zoneId: string,
+	record: Omit<DnsRecord, 'id'>,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(zoneId)}/records`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(record)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Record added' : `Add failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding DNS record' };
+	}
+}
+
+export async function deleteLiveDnsRecord(
+	base: string,
+	zoneId: string,
+	recordId: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(zoneId)}/records/${encodeURIComponent(recordId)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function updateLiveDnsConfig(
+	base: string,
+	patch: Partial<PowerDnsConfig>,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/config`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'DNS config saved' : `Save failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving DNS config' };
 	}
 }

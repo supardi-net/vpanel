@@ -1162,6 +1162,7 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "postgres-db" => "vpanel-plugin-postgres",
         "s3-backup" => "vpanel-plugin-backup",
         "mail-suite" => "vpanel-plugin-mail",
+        "powerdns" => "vpanel-plugin-dns",
         _ => return None,
     };
 
