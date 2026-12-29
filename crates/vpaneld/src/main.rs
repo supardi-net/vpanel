@@ -1,6 +1,7 @@
 mod db;
 mod embed;
 mod fleet;
+mod ops;
 mod routes;
 
 use tokio::net::TcpListener;

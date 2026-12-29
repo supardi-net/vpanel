@@ -24,3 +24,12 @@ target/
 deploy/docker/certs/*.crt
 deploy/docker/certs/*.key
 deploy/docker/certs/*.pem
+
+# Local runtime state & databases (never commit live SQLite DBs or signing keys)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.vpkg
+.vpanel-data/

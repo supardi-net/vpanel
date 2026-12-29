@@ -2,23 +2,32 @@ import {
 	addLiveCronJob,
 	addLiveFirewallRule,
 	appendLiveAuditLog,
+	applyLiveSecurityBaseline,
 	connectLiveMetricsWs,
 	controlLiveDockerContainer,
+	createLiveAlertChannel,
+	createLiveDeployWebhook,
 	createLiveDockerContainer,
 	createLiveNginxSite,
+	deleteLiveAlertChannel,
 	deleteLiveCronJob,
+	deleteLiveDeployWebhook,
 	deleteLiveFirewallRule,
 	deleteLiveNginxSite,
+	fetchLiveAlertChannels,
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveCronJobs,
+	fetchLiveDeployWebhooks,
 	fetchLiveDockerState,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
 	fetchLiveNginxState,
 	fetchLivePlugins,
+	fetchLiveSecurityAudit,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
+	fetchLiveSystemMailer,
 	fetchLiveSystemMetrics,
 	fetchLiveSystemSummary,
 	installLivePlugin,
@@ -30,14 +39,22 @@ import {
 	resolveLiveApiBase,
 	restartLivePlugin,
 	rollbackLivePlugin,
+	rotateLiveDeployWebhookSecret,
 	runLiveServiceAction,
+	saveLiveSystemMailer,
 	scanLiveDockerImages,
+	testLiveAlertChannel,
+	testLiveDeployWebhook,
+	testLiveSystemMailer,
+	toggleLiveAlertChannel,
+	toggleLiveDeployWebhook,
 	toggleLivePlugin,
 	uninstallLivePlugin,
 	updateLiveDockerSecurity,
 	updateLiveNginxGlobalSecurity,
 	updateLiveNginxSite,
 	updateLivePlugin,
+	updateLiveSecurityPolicy,
 	type LivePluginStatus
 } from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
@@ -656,16 +673,31 @@ class PanelStore {
 	}
 
 	private async hydrateLiveDaemon(base: string, version: string) {
-		const [summary, liveServices, liveFirewall, liveCron, livePlugins, fleetNodes, auditLogs] =
-			await Promise.all([
-				fetchLiveSystemSummary(base),
-				fetchLiveServices(base, 40),
-				fetchLiveFirewall(base),
-				fetchLiveCronJobs(base),
-				fetchLivePlugins(base),
-				fetchLiveFleetNodes(base),
-				fetchLiveAuditLogs(base, 100)
-			]);
+		const [
+			summary,
+			liveServices,
+			liveFirewall,
+			liveCron,
+			livePlugins,
+			fleetNodes,
+			auditLogs,
+			liveSecurity,
+			liveAlerts,
+			liveMailer,
+			liveWebhooks
+		] = await Promise.all([
+			fetchLiveSystemSummary(base),
+			fetchLiveServices(base, 40),
+			fetchLiveFirewall(base),
+			fetchLiveCronJobs(base),
+			fetchLivePlugins(base),
+			fetchLiveFleetNodes(base),
+			fetchLiveAuditLogs(base, 100),
+			fetchLiveSecurityAudit(base),
+			fetchLiveAlertChannels(base),
+			fetchLiveSystemMailer(base),
+			fetchLiveDeployWebhooks(base)
+		]);
 
 		if (summary) {
 			const template = this.servers[0] ?? createInitialPersistedState().servers[0];
@@ -692,6 +724,10 @@ class PanelStore {
 				plugins: mergedLocalPlugins,
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
+				...(liveSecurity ? { security: liveSecurity } : {}),
+				...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+				...(liveMailer ? { mailer: liveMailer } : {}),
+				...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
 				settings: {
 					...template.settings,
 					hostname: summary.hostname,
@@ -706,10 +742,11 @@ class PanelStore {
 			// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
 			const remoteList = await Promise.all(
 				(fleetNodes ?? []).map(async (fn) => {
-					const [rSum, rMet, rPlug] = await Promise.all([
+					const [rSum, rMet, rPlug, rSec] = await Promise.all([
 						fetchLiveSystemSummary(base, fn.id),
 						fetchLiveSystemMetrics(base, fn.id),
-						fetchLivePlugins(base, fn.id)
+						fetchLivePlugins(base, fn.id),
+						fetchLiveSecurityAudit(base, fn.id)
 					]);
 					const baseRemote = createBlankServerNode({
 						id: fn.id,
@@ -727,6 +764,10 @@ class PanelStore {
 						agentVersion: fn.version ?? version,
 						...(rSum ? { system: rSum } : {}),
 						...(rMet ? { metrics: rMet } : {}),
+						...(rSec ? { security: rSec } : {}),
+						...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+						...(liveMailer ? { mailer: liveMailer } : {}),
+						...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
 						plugins: this.mergeLivePlugins(baseRemote.plugins, rPlug),
 						auditLogs: auditLogs ?? []
 					};
@@ -759,14 +800,30 @@ class PanelStore {
 		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
 		const base = this.liveApiBase;
 		const nodeId = this.liveNodeId(serverId);
-		const [summary, metrics, services, firewall, cron, plugins, auditLogs] = await Promise.all([
+		const [
+			summary,
+			metrics,
+			services,
+			firewall,
+			cron,
+			plugins,
+			auditLogs,
+			liveSecurity,
+			liveAlerts,
+			liveMailer,
+			liveWebhooks
+		] = await Promise.all([
 			fetchLiveSystemSummary(base, nodeId),
 			fetchLiveSystemMetrics(base, nodeId),
 			fetchLiveServices(base, 40, nodeId),
 			fetchLiveFirewall(base, nodeId),
 			fetchLiveCronJobs(base, nodeId),
 			fetchLivePlugins(base, nodeId),
-			fetchLiveAuditLogs(base, 100)
+			fetchLiveAuditLogs(base, 100),
+			fetchLiveSecurityAudit(base, nodeId),
+			fetchLiveAlertChannels(base),
+			fetchLiveSystemMailer(base),
+			fetchLiveDeployWebhooks(base)
 		]);
 
 		this.updateServer(serverId, (srv) => ({
@@ -776,6 +833,10 @@ class PanelStore {
 			...(services && services.length > 0 ? { services } : {}),
 			...(firewall ? { firewallRules: firewall.rules } : {}),
 			...(cron ? { cronJobs: cron } : {}),
+			...(liveSecurity ? { security: liveSecurity } : {}),
+			...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+			...(liveMailer ? { mailer: liveMailer } : {}),
+			...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
 			plugins: this.mergeLivePlugins(srv.plugins, plugins),
 			...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
 		}));
@@ -3286,10 +3347,43 @@ class PanelStore {
 		}));
 		this.logActivity(this.activeServerId, 'security', 'Updated host security hardening settings', 'ok');
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void updateLiveSecurityPolicy(base, patch, nodeId).then((saved) => {
+				if (saved) {
+					this.updateServer(serverId, (srv) => ({ ...srv, security: saved }));
+					toastStore.push('Host security policy persisted on node', { tone: 'ok' });
+				} else {
+					toastStore.push('Failed to persist security policy (check CIDR/values)', { tone: 'danger' });
+				}
+			});
+			return;
+		}
 		toastStore.push('Security hardening updated', { tone: 'ok' });
 	}
 
 	runSecurityAuditScan() {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void fetchLiveSecurityAudit(base, nodeId).then((liveSec) => {
+				if (liveSec) {
+					this.updateServer(serverId, (srv) => ({ ...srv, security: liveSec }));
+				}
+				const { score, grade, failedCount } = this.securityAudit;
+				toastStore.push(`Live Linux audit complete: ${score}/100 (Grade ${grade})`, {
+					description:
+						failedCount === 0
+							? 'All CIS & OWASP baseline checks passed on host.'
+							: `${failedCount} item(s) need hardening attention.`,
+					tone: failedCount === 0 ? 'ok' : 'warn'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			security: { ...srv.security, lastAuditAt: `Today, ${nowHHMM()}` }
@@ -3498,6 +3592,26 @@ class PanelStore {
 			'ok'
 		);
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void applyLiveSecurityBaseline(base, nodeId).then((res) => {
+				if (res?.ok && res.config) {
+					this.updateServer(serverId, (srv) => ({ ...srv, security: res.config }));
+					toastStore.push('Enterprise security baseline persisted on Linux host', {
+						description: `${res.message} · New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push('Enterprise security baseline applied', {
+						description: `Hardened ${fixable.length} control(s). New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
+						tone: 'ok'
+					});
+				}
+			});
+			return;
+		}
 		toastStore.push('Enterprise security baseline applied', {
 			description: `Hardened ${fixable.length} control(s). New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
 			tone: 'ok'
@@ -4052,17 +4166,38 @@ class PanelStore {
 	}
 
 	updateSystemMailer(patch: Partial<SystemMailerConfig>) {
+		const merged: SystemMailerConfig = { ...this.mailer, ...patch };
 		this.updateActive((srv) => ({
 			...srv,
-			mailer: { ...srv.mailer, ...patch }
+			mailer: merged
 		}));
 		this.logActivity(
 			this.activeServerId,
 			'system',
-			`Updated System Outbound Mailer (mode: ${this.mailer.mode})`,
+			`Updated System Outbound Mailer (mode: ${merged.mode})`,
 			'ok'
 		);
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void saveLiveSystemMailer(base, merged).then((saved) => {
+				if (saved) {
+					this.servers = this.servers.map((srv) => ({ ...srv, mailer: saved }));
+					toastStore.push('System Outbound Mailer saved to SQLite', {
+						description:
+							saved.mode === 'disabled'
+								? 'Manual reset links will be generated instead of emails.'
+								: saved.mode === 'local-mail-plugin'
+									? 'Using local Mail Server Suite (127.0.0.1:587).'
+									: `Using external SMTP ${saved.host}:${saved.port}.`,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push('Failed to save System Outbound Mailer', { tone: 'danger' });
+				}
+			});
+			return;
+		}
 		toastStore.push('System Outbound Mailer saved', {
 			description:
 				this.mailer.mode === 'disabled'
@@ -4083,6 +4218,21 @@ class PanelStore {
 			return;
 		}
 		const target = recipient.trim() || 'admin@vpanel.dev';
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			toastStore.push(`Probing SMTP relay for ${target}...`, { tone: 'info' });
+			void testLiveSystemMailer(base, target).then(async (res) => {
+				const fresh = await fetchLiveSystemMailer(base);
+				if (fresh) {
+					this.servers = this.servers.map((srv) => ({ ...srv, mailer: fresh }));
+				}
+				toastStore.push(res.ok ? `SMTP handshake verified (${target})` : 'SMTP test failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mailer: { ...srv.mailer, lastTested: `Today, ${nowHHMM()}` }
@@ -4323,6 +4473,27 @@ class PanelStore {
 		events: string[];
 	}) {
 		if (!input.name.trim() || !input.target.trim()) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void createLiveAlertChannel(base, {
+				name: input.name.trim(),
+				type: input.type,
+				gateway: input.type === 'whatsapp' ? input.gateway ?? 'waha' : undefined,
+				target: input.target.trim(),
+				events: input.events.length > 0 ? input.events : ['server.offline', 'security.critical_cve']
+			}).then((created) => {
+				if (created) {
+					this.servers = this.servers.map((srv) => ({
+						...srv,
+						alertChannels: [created, ...srv.alertChannels.filter((c) => c.id !== created.id)]
+					}));
+					toastStore.push(`Alert channel "${created.name}" saved to SQLite`, { tone: 'ok' });
+				} else {
+					toastStore.push('Failed to create alert channel', { tone: 'danger' });
+				}
+			});
+			return;
+		}
 		const next: AlertChannel = {
 			id: `alrt-${Date.now()}`,
 			name: input.name.trim(),
@@ -4402,6 +4573,39 @@ class PanelStore {
 
 	// ==================== INBOUND DEPLOY WEBHOOKS (GITHUB ACTIONS / CI) ====================
 
+	async createDeployWebhook(input: {
+		name: string;
+		source: DeployWebhook['source'];
+		targetType: DeployWebhook['targetType'];
+		targetName: string;
+		branch: string;
+	}): Promise<{ webhook: DeployWebhook; secret: string } | null> {
+		if (!input.name.trim() || !input.targetName.trim()) return null;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const res = await createLiveDeployWebhook(this.liveApiBase, {
+				name: input.name.trim(),
+				source: input.source,
+				targetType: input.targetType,
+				targetName: input.targetName.trim(),
+				branch: input.branch.trim() || 'main'
+			});
+			if (res) {
+				this.servers = this.servers.map((srv) => ({
+					...srv,
+					deployWebhooks: [
+						res.webhook,
+						...srv.deployWebhooks.filter((w) => w.id !== res.webhook.id)
+					]
+				}));
+				toastStore.push(`Signed HMAC webhook "${res.webhook.name}" persisted`, { tone: 'ok' });
+				return res;
+			}
+			toastStore.push('Failed to create deploy webhook', { tone: 'danger' });
+			return null;
+		}
+		return this.addDeployWebhook(input);
+	}
+
 	addDeployWebhook(input: {
 		name: string;
 		source: DeployWebhook['source'];
@@ -4451,11 +4655,44 @@ class PanelStore {
 			)
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void toggleLiveDeployWebhook(base, id).then(async (ok) => {
+				if (ok) {
+					const fresh = await fetchLiveDeployWebhooks(base);
+					if (fresh) {
+						this.servers = this.servers.map((srv) => ({ ...srv, deployWebhooks: fresh }));
+					}
+				}
+			});
+		}
 	}
 
 	triggerDeployWebhookTest(id: string) {
 		const target = this.deployWebhooks.find((w) => w.id === id);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			toastStore.push(`Executing live signed deploy test for "${target.name}"...`, { tone: 'info' });
+			void testLiveDeployWebhook(base, id).then(async (res) => {
+				const fresh = await fetchLiveDeployWebhooks(base);
+				if (fresh) {
+					this.servers = this.servers.map((srv) => ({ ...srv, deployWebhooks: fresh }));
+				}
+				if (res.ok && res.delivery) {
+					toastStore.push(`Webhook "${target.name}" executed (HTTP ${res.delivery.httpStatus})`, {
+						description: `${res.delivery.message} (${res.delivery.durationMs}ms)`,
+						tone: res.delivery.httpStatus < 400 ? 'ok' : 'warn'
+					});
+				} else {
+					toastStore.push(`Webhook test failed for "${target.name}"`, {
+						description: res.message,
+						tone: 'danger'
+					});
+				}
+			});
+			return;
+		}
 		const sha = Math.random().toString(16).slice(2, 9);
 		const durationMs = 1200 + Math.floor(Math.random() * 2400);
 		const delivery = {
@@ -4494,8 +4731,26 @@ class PanelStore {
 		});
 	}
 
-	rotateDeployWebhookSecret(id: string) {
+	async rotateDeployWebhookSecret(id: string): Promise<string | null> {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const res = await rotateLiveDeployWebhookSecret(base, id);
+			if (res?.ok && res.secret) {
+				const fresh = await fetchLiveDeployWebhooks(base);
+				if (fresh) {
+					this.servers = this.servers.map((srv) => ({ ...srv, deployWebhooks: fresh }));
+				}
+				toastStore.push('HMAC signing secret rotated', {
+					description: `New secret prefix: ${res.secretPrefix ?? res.secret.slice(0, 12)}`,
+					tone: 'ok'
+				});
+				return res.secret;
+			}
+			toastStore.push('Failed to rotate HMAC signing secret', { tone: 'danger' });
+			return null;
+		}
 		const rand = Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10);
+		const secret = `whsec_${rand}`;
 		this.updateActive((srv) => ({
 			...srv,
 			deployWebhooks: srv.deployWebhooks.map((w) =>
@@ -4508,6 +4763,7 @@ class PanelStore {
 			description: `New secret prefix: whsec_${rand.slice(0, 4)}...${rand.slice(-4)}`,
 			tone: 'ok'
 		});
+		return secret;
 	}
 
 	removeDeployWebhook(id: string) {
@@ -4516,20 +4772,64 @@ class PanelStore {
 			deployWebhooks: srv.deployWebhooks.filter((w) => w.id !== id)
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void deleteLiveDeployWebhook(base, id).then((ok) => {
+				if (ok) {
+					this.servers = this.servers.map((srv) => ({
+						...srv,
+						deployWebhooks: srv.deployWebhooks.filter((w) => w.id !== id)
+					}));
+					toastStore.push('Deploy webhook removed from SQLite', { tone: 'info' });
+				}
+			});
+			return;
+		}
 		toastStore.push('Deploy webhook removed', { tone: 'info' });
 	}
 
 	toggleAlertChannel(id: string) {
+		const target = this.alertChannels.find((c) => c.id === id);
+		const nextEnabled = target ? !target.enabled : true;
 		this.updateActive((srv) => ({
 			...srv,
 			alertChannels: srv.alertChannels.map((c) => (c.id === id ? { ...c, enabled: !c.enabled } : c))
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void toggleLiveAlertChannel(base, id, nextEnabled).then((updated) => {
+				if (updated) {
+					this.servers = this.servers.map((srv) => ({
+						...srv,
+						alertChannels: srv.alertChannels.map((c) => (c.id === id ? updated : c))
+					}));
+				}
+			});
+		}
 	}
 
 	testAlertChannel(id: string) {
 		const target = this.alertChannels.find((c) => c.id === id);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			toastStore.push(`Dispatching live test alert to ${target.name}...`, { tone: 'info' });
+			void testLiveAlertChannel(base, id).then(async (res) => {
+				const fresh = await fetchLiveAlertChannels(base);
+				if (fresh) {
+					this.servers = this.servers.map((srv) => ({ ...srv, alertChannels: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `Test alert delivered to ${target.name}` : `Alert test failed (${target.name})`,
+					{
+						description: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					}
+				);
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			alertChannels: srv.alertChannels.map((c) =>
@@ -4549,6 +4849,19 @@ class PanelStore {
 			alertChannels: srv.alertChannels.filter((c) => c.id !== id)
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void deleteLiveAlertChannel(base, id).then((ok) => {
+				if (ok) {
+					this.servers = this.servers.map((srv) => ({
+						...srv,
+						alertChannels: srv.alertChannels.filter((c) => c.id !== id)
+					}));
+					toastStore.push('Alert channel removed from SQLite', { tone: 'info' });
+				}
+			});
+			return;
+		}
 		toastStore.push('Alert channel removed', { tone: 'info' });
 	}
 

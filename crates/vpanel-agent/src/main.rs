@@ -7,6 +7,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 use vpanel_core::{
     build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, PluginEngine, SafeFs,
+    SecurityAuditor,
 };
 
 pub fn build_agent_router(
@@ -15,10 +16,12 @@ pub fn build_agent_router(
     plugins_dir: PathBuf,
     auth_token: Option<String>,
 ) -> Router {
+    let security = SecurityAuditor::new(&plugins_dir, false);
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
         plugins: PluginEngine::init(plugins_dir),
+        security,
         auth: None,
         server_name: "vpanel-agent".to_string(),
         role: "headless-agent".to_string(),

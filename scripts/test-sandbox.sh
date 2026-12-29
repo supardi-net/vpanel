@@ -155,4 +155,55 @@ test "$SELF_GUARD" = "403"
 SCAN_OUT=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8443/api/v1/plugins/docker-engine/proxy/images/scan)
 echo "$SCAN_OUT" | grep -q '"scannedAt"'
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER SIDECARS) TESTS PASSED!"
+echo ">>> 10. Verifying Enterprise Ops (Real Linux Security Audit, SQLite Alerts/Mailer, & Signed HMAC Deploy Webhooks)..."
+# 10a. Real Linux Security Audit (local + remote headless agent) + 1-click Baseline
+SEC_LOCAL=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/security/audit)
+echo "$SEC_LOCAL" | grep -q '"sshPort"'
+SEC_REMOTE=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/fleet/nodes/sg-edge/proxy/security/audit)
+echo "$SEC_REMOTE" | grep -q '"sshPort"'
+SEC_BASE=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/security/baseline)
+echo "$SEC_BASE" | grep -q '"ok":true'
+
+# 10b. SQLite System Mailer + Alert Channel CRUD
+MAILER_SAVE=$(curl -sf -b "$COOKIE_JAR" -X PUT -H "Content-Type: application/json" \
+  -d '{"mode":"external-smtp","providerPreset":"resend","host":"smtp.resend.com","port":587,"encryption":"starttls","username":"resend","passwordSet":true,"fromName":"vPanel Sandbox","fromAddress":"noreply@vpanel.test"}' \
+  http://127.0.0.1:8443/api/v1/mailer)
+echo "$MAILER_SAVE" | grep -q '"host":"smtp.resend.com"'
+
+ALRT_CREATE=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"name":"Sandbox SIEM","type":"webhook","target":"http://127.0.0.1:8443/api/v1/health","events":["server.offline"]}' \
+  http://127.0.0.1:8443/api/v1/alerts/channels)
+ALRT_ID=$(echo "$ALRT_CREATE" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+test -n "$ALRT_ID"
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/alerts/channels/$ALRT_ID" >/dev/null
+
+# 10c. Real Public Inbound Deploy Webhook + Constant-Time HMAC-SHA256 Verification!
+WH_CREATE=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"name":"GitHub Nginx Auto-Reload","source":"github","targetType":"nginx","targetName":"tokobagus.test","branch":"main"}' \
+  http://127.0.0.1:8443/api/v1/webhooks/deploy)
+WH_ID=$(echo "$WH_CREATE" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+WH_PATH=$(echo "$WH_CREATE" | sed -n 's/.*"endpointPath":"\([^"]*\)".*/\1/p')
+WH_SECRET=$(echo "$WH_CREATE" | sed -n 's/.*"secret":"\([^"]*\)".*/\1/p')
+test -n "$WH_ID" && test -n "$WH_PATH" && test -n "$WH_SECRET"
+
+WH_BODY='{"branch":"main","commit":"deadbeef1234"}'
+# Forged/unsigned request WITHOUT cookie MUST be rejected with HTTP 401
+BAD_SIG_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+  -H "Content-Type: application/json" \
+  -H "X-Hub-Signature-256: sha256=0000000000000000000000000000000000000000000000000000000000000000" \
+  -d "$WH_BODY" "http://127.0.0.1:8443${WH_PATH}")
+echo "Inbound Webhook Forged HMAC -> HTTP $BAD_SIG_CODE"
+test "$BAD_SIG_CODE" = "401"
+
+# Valid HMAC-SHA256 signed request WITHOUT cookie MUST pass with HTTP 200 and record delivery!
+GOOD_SIG="sha256=$(printf '%s' "$WH_BODY" | openssl dgst -sha256 -hmac "$WH_SECRET" | awk '{print $NF}')"
+GOOD_SIG_RES=$(curl -sf -X POST \
+  -H "Content-Type: application/json" \
+  -H "X-Hub-Signature-256: ${GOOD_SIG}" \
+  -d "$WH_BODY" "http://127.0.0.1:8443${WH_PATH}")
+echo "Inbound Webhook Valid HMAC -> $GOOD_SIG_RES"
+echo "$GOOD_SIG_RES" | grep -q '"httpStatus":200'
+curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/webhooks/deploy | grep -q 'deadbee'
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/webhooks/deploy/$WH_ID" >/dev/null
+
+echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER) + ENTERPRISE OPS TESTS PASSED!"

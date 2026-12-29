@@ -4,12 +4,13 @@ use axum::{routing::get, Json, Router};
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 use vpanel_core::{
     build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
-    PluginEngine, SafeFs,
+    PluginEngine, SafeFs, SecurityAuditor,
 };
 
 use crate::db::ControlPlaneDb;
 use crate::embed::{admin_spa_fallback, customer_portal_fallback, ui_is_compiled};
 use crate::fleet::{build_fleet_router, FleetState};
+use crate::ops::{build_ops_router, OpsState};
 
 pub fn build_admin_router(
     collector: MetricsCollector,
@@ -20,10 +21,13 @@ pub fn build_admin_router(
     headless: bool,
 ) -> Router {
     let ui_active = ui_is_compiled() && !headless;
+    let security = SecurityAuditor::new(&plugins_dir, auth.totp_enabled());
+    let plugins = PluginEngine::init(plugins_dir);
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
-        plugins: PluginEngine::init(plugins_dir),
+        plugins: plugins.clone(),
+        security,
         auth: Some(auth.clone()),
         server_name: "vpaneld".to_string(),
         role: if ui_active {
@@ -36,9 +40,12 @@ pub fn build_admin_router(
         bearer_token: None,
     };
 
-    let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db));
+    let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
+    let ops_router = build_ops_router(OpsState::new(db, auth.clone(), plugins));
 
-    let mut router = build_core_api_router(state).merge(fleet_router);
+    let mut router = build_core_api_router(state)
+        .merge(fleet_router)
+        .merge(ops_router);
     if ui_active {
         let fallback_auth = auth.clone();
         router = router.fallback(move |headers, uri| {
@@ -182,6 +189,10 @@ mod tests {
             "/api/v1/firewall",
             "/api/v1/cron",
             "/api/v1/plugins",
+            "/api/v1/security/audit",
+            "/api/v1/alerts/channels",
+            "/api/v1/mailer",
+            "/api/v1/webhooks/deploy",
             "/api/v1/fleet/nodes",
             "/api/v1/audit",
         ] {

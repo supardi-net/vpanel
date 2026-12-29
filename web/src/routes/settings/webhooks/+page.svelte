@@ -34,6 +34,9 @@
 	);
 
 	function fullUrl(wh: DeployWebhook): string {
+		if (panelStore.backendMode === 'live' && typeof window !== 'undefined') {
+			return `${window.location.origin}${wh.endpointPath}`;
+		}
 		return `https://${panelStore.system.hostname}:${panelStore.settings.panelPort}${wh.endpointPath}`;
 	}
 
@@ -70,9 +73,9 @@ jobs:
 		toastStore.push(`${label} copied to clipboard`, { tone: 'ok' });
 	}
 
-	function handleCreate(e: SubmitEvent) {
+	async function handleCreate(e: SubmitEvent) {
 		e.preventDefault();
-		const res = panelStore.addDeployWebhook({
+		const res = await panelStore.createDeployWebhook({
 			name,
 			source,
 			targetType,
@@ -83,6 +86,14 @@ jobs:
 			createdSecret = res.secret;
 			name = '';
 			targetName = '';
+		}
+	}
+
+	async function handleRotate(id: string) {
+		const newSecret = await panelStore.rotateDeployWebhookSecret(id);
+		if (newSecret) {
+			createdSecret = newSecret;
+			addOpen = true;
 		}
 	}
 </script>
@@ -174,7 +185,7 @@ jobs:
 							class="vp-btn vp-btn-ghost p-1.5"
 							title="Rotate HMAC Secret"
 							aria-label={`Rotate secret for ${wh.name}`}
-							onclick={() => panelStore.rotateDeployWebhookSecret(wh.id)}
+							onclick={() => void handleRotate(wh.id)}
 						>
 							<RefreshCw size={13} />
 						</button>

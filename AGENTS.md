@@ -45,7 +45,7 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
 ## 4. Perintah Validasi Wajib
 Sebelum menyelesaikan tugas apa pun yang mengubah kode di `web/`, jalankan:
 ```bash
-cd /home/supardi/Projects/vpanel/web
+cd web
 pnpm check       # TypeScript & Svelte diagnostics (0 errors, 0 warnings)
 pnpm test        # Vitest + @testing-library/svelte + happy-dom (cepat, ~1-2 detik)
 pnpm test:e2e    # Playwright headless Chromium E2E & smoke test semua rute
@@ -55,7 +55,6 @@ Atau jalankan `pnpm test:all && pnpm build`. Semua harus sukses dengan exit code
 
 Untuk perubahan kode Rust di `crates/`:
 ```bash
-cd /home/supardi/Projects/vpanel
 cargo test                          # Unit & Axum router integration tests seluruh workspace
 cargo check --no-default-features -p vpaneld  # Pastikan mode headless tanpa WebUI tetap compile
 cargo build --release               # Build binary vpaneld & vpanel-agent optimal

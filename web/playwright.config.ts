@@ -1,9 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 const chromeCandidates = [
 	process.env.PLAYWRIGHT_CHROME_PATH,
-	'/home/supardi/.local/bin/google-chrome',
+	join(homedir(), '.local/bin/google-chrome'),
 	'/usr/bin/google-chrome',
 	'/usr/bin/chromium',
 	'/usr/bin/chromium-browser'

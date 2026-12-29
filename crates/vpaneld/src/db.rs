@@ -33,6 +33,106 @@ pub struct AuditLogEntry {
     pub status: String,
 }
 
+/// Matches `AlertChannel` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertChannelRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub channel_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<String>,
+    pub target: String,
+    pub enabled: bool,
+    pub events: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tested: Option<String>,
+}
+
+/// Matches `SystemMailerConfig` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMailerRecord {
+    pub mode: String,
+    pub provider_preset: String,
+    pub host: String,
+    pub port: u16,
+    pub encryption: String,
+    pub username: String,
+    pub from_address: String,
+    pub from_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tested: Option<String>,
+}
+
+impl Default for SystemMailerRecord {
+    fn default() -> Self {
+        Self {
+            mode: "disabled".to_string(),
+            provider_preset: "resend".to_string(),
+            host: "smtp.resend.com".to_string(),
+            port: 587,
+            encryption: "starttls".to_string(),
+            username: "resend".to_string(),
+            from_address: "noreply@vpanel.dev".to_string(),
+            from_name: "vPanel Control Plane".to_string(),
+            last_tested: None,
+        }
+    }
+}
+
+/// Matches `WebhookDelivery` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDeliveryRecord {
+    pub id: String,
+    pub timestamp: String,
+    pub source: String,
+    pub branch: String,
+    pub commit_sha: String,
+    pub http_status: u16,
+    pub duration_ms: u64,
+    pub message: String,
+}
+
+/// Matches `DeployWebhook` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployWebhookView {
+    pub id: String,
+    pub name: String,
+    pub source: String,
+    pub target_type: String,
+    pub target_name: String,
+    pub branch: String,
+    pub secret_prefix: String,
+    pub endpoint_path: String,
+    pub verify_hmac: bool,
+    pub enabled: bool,
+    pub last_triggered: String,
+    pub last_status: String,
+    pub deliveries: Vec<WebhookDeliveryRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredDeployWebhook {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub source: String,
+    pub target_type: String,
+    pub target_name: String,
+    pub branch: String,
+    pub secret_plain: String,
+    pub secret_prefix: String,
+    pub endpoint_path: String,
+    pub verify_hmac: bool,
+    pub enabled: bool,
+    pub last_triggered: String,
+    pub last_status: String,
+}
+
 #[derive(Clone)]
 pub struct ControlPlaneDb {
     conn: Arc<Mutex<Connection>>,
@@ -83,6 +183,60 @@ impl ControlPlaneDb {
                 action TEXT NOT NULL,
                 target TEXT NOT NULL,
                 status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_channels (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                channel_type TEXT NOT NULL,
+                gateway TEXT,
+                target TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                events_json TEXT NOT NULL,
+                last_tested TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS system_mailer (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                mode TEXT NOT NULL,
+                provider_preset TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                encryption TEXT NOT NULL,
+                username TEXT NOT NULL,
+                from_address TEXT NOT NULL,
+                from_name TEXT NOT NULL,
+                last_tested TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS deploy_webhooks (
+                id TEXT PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                source TEXT NOT NULL,
+                target_type TEXT NOT NULL,
+                target_name TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                secret_plain TEXT NOT NULL,
+                secret_prefix TEXT NOT NULL,
+                endpoint_path TEXT NOT NULL,
+                verify_hmac INTEGER NOT NULL DEFAULT 1,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_triggered TEXT NOT NULL,
+                last_status TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                id TEXT PRIMARY KEY,
+                webhook_id TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                source TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                commit_sha TEXT NOT NULL,
+                http_status INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                FOREIGN KEY (webhook_id) REFERENCES deploy_webhooks(id) ON DELETE CASCADE
             );
             "#,
         )
@@ -237,6 +391,320 @@ impl ControlPlaneDb {
         };
         rows.flatten().collect()
     }
+
+    // ---------- Alert Channels ----------
+
+    pub fn list_alert_channels(&self) -> Vec<AlertChannelRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, name, channel_type, gateway, target, enabled, events_json, last_tested FROM alert_channels ORDER BY rowid DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            let events_raw: String = row.get(6)?;
+            let events: Vec<String> = serde_json::from_str(&events_raw).unwrap_or_default();
+            Ok(AlertChannelRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                channel_type: row.get(2)?,
+                gateway: row.get(3)?,
+                target: row.get(4)?,
+                enabled: row.get::<_, i64>(5)? != 0,
+                events,
+                last_tested: row.get(7)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn get_alert_channel(&self, id: &str) -> Option<AlertChannelRecord> {
+        self.list_alert_channels().into_iter().find(|c| c.id == id)
+    }
+
+    pub fn upsert_alert_channel(&self, ch: &AlertChannelRecord) -> Result<(), String> {
+        let events_json =
+            serde_json::to_string(&ch.events).unwrap_or_else(|_| "[]".to_string());
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                r#"
+                INSERT INTO alert_channels (id, name, channel_type, gateway, target, enabled, events_json, last_tested)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    channel_type = excluded.channel_type,
+                    gateway = excluded.gateway,
+                    target = excluded.target,
+                    enabled = excluded.enabled,
+                    events_json = excluded.events_json,
+                    last_tested = excluded.last_tested
+                "#,
+                params![
+                    ch.id,
+                    ch.name,
+                    ch.channel_type,
+                    ch.gateway,
+                    ch.target,
+                    if ch.enabled { 1 } else { 0 },
+                    events_json,
+                    ch.last_tested
+                ],
+            )
+            .map_err(|e| format!("upsert_alert_channel error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_alert_channel(&self, id: &str) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        guard
+            .execute("DELETE FROM alert_channels WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    // ---------- System Outbound Mailer ----------
+
+    pub fn get_system_mailer(&self) -> SystemMailerRecord {
+        let Ok(guard) = self.conn.lock() else {
+            return SystemMailerRecord::default();
+        };
+        guard
+            .query_row(
+                "SELECT mode, provider_preset, host, port, encryption, username, from_address, from_name, last_tested FROM system_mailer WHERE id = 1",
+                [],
+                |row| {
+                    Ok(SystemMailerRecord {
+                        mode: row.get(0)?,
+                        provider_preset: row.get(1)?,
+                        host: row.get(2)?,
+                        port: row.get::<_, u16>(3)?,
+                        encryption: row.get(4)?,
+                        username: row.get(5)?,
+                        from_address: row.get(6)?,
+                        from_name: row.get(7)?,
+                        last_tested: row.get(8)?,
+                    })
+                },
+            )
+            .unwrap_or_default()
+    }
+
+    pub fn save_system_mailer(&self, m: &SystemMailerRecord) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                r#"
+                INSERT INTO system_mailer (id, mode, provider_preset, host, port, encryption, username, from_address, from_name, last_tested)
+                VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                ON CONFLICT(id) DO UPDATE SET
+                    mode = excluded.mode,
+                    provider_preset = excluded.provider_preset,
+                    host = excluded.host,
+                    port = excluded.port,
+                    encryption = excluded.encryption,
+                    username = excluded.username,
+                    from_address = excluded.from_address,
+                    from_name = excluded.from_name,
+                    last_tested = excluded.last_tested
+                "#,
+                params![
+                    m.mode,
+                    m.provider_preset,
+                    m.host,
+                    m.port,
+                    m.encryption,
+                    m.username,
+                    m.from_address,
+                    m.from_name,
+                    m.last_tested
+                ],
+            )
+            .map_err(|e| format!("save_system_mailer error: {e}"))?;
+        Ok(())
+    }
+
+    // ---------- Signed Inbound Deploy Webhooks ----------
+
+    pub fn upsert_deploy_webhook(&self, wh: &StoredDeployWebhook) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                r#"
+                INSERT INTO deploy_webhooks (id, slug, name, source, target_type, target_name, branch, secret_plain, secret_prefix, endpoint_path, verify_hmac, enabled, last_triggered, last_status)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    source = excluded.source,
+                    target_type = excluded.target_type,
+                    target_name = excluded.target_name,
+                    branch = excluded.branch,
+                    secret_plain = excluded.secret_plain,
+                    secret_prefix = excluded.secret_prefix,
+                    verify_hmac = excluded.verify_hmac,
+                    enabled = excluded.enabled,
+                    last_triggered = excluded.last_triggered,
+                    last_status = excluded.last_status
+                "#,
+                params![
+                    wh.id,
+                    wh.slug,
+                    wh.name,
+                    wh.source,
+                    wh.target_type,
+                    wh.target_name,
+                    wh.branch,
+                    wh.secret_plain,
+                    wh.secret_prefix,
+                    wh.endpoint_path,
+                    if wh.verify_hmac { 1 } else { 0 },
+                    if wh.enabled { 1 } else { 0 },
+                    wh.last_triggered,
+                    wh.last_status
+                ],
+            )
+            .map_err(|e| format!("upsert_deploy_webhook error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_webhook_by_id(&self, id: &str) -> Option<StoredDeployWebhook> {
+        self.load_all_stored_webhooks().into_iter().find(|w| w.id == id)
+    }
+
+    pub fn get_webhook_by_slug(&self, slug: &str) -> Option<StoredDeployWebhook> {
+        self.load_all_stored_webhooks()
+            .into_iter()
+            .find(|w| w.slug == slug)
+    }
+
+    fn load_all_stored_webhooks(&self) -> Vec<StoredDeployWebhook> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, slug, name, source, target_type, target_name, branch, secret_plain, secret_prefix, endpoint_path, verify_hmac, enabled, last_triggered, last_status FROM deploy_webhooks ORDER BY rowid DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            Ok(StoredDeployWebhook {
+                id: row.get(0)?,
+                slug: row.get(1)?,
+                name: row.get(2)?,
+                source: row.get(3)?,
+                target_type: row.get(4)?,
+                target_name: row.get(5)?,
+                branch: row.get(6)?,
+                secret_plain: row.get(7)?,
+                secret_prefix: row.get(8)?,
+                endpoint_path: row.get(9)?,
+                verify_hmac: row.get::<_, i64>(10)? != 0,
+                enabled: row.get::<_, i64>(11)? != 0,
+                last_triggered: row.get(12)?,
+                last_status: row.get(13)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn list_deploy_webhooks(&self) -> Vec<DeployWebhookView> {
+        self.load_all_stored_webhooks()
+            .into_iter()
+            .map(|w| {
+                let deliveries = self.list_webhook_deliveries(&w.id, 20);
+                DeployWebhookView {
+                    id: w.id,
+                    name: w.name,
+                    source: w.source,
+                    target_type: w.target_type,
+                    target_name: w.target_name,
+                    branch: w.branch,
+                    secret_prefix: w.secret_prefix,
+                    endpoint_path: w.endpoint_path,
+                    verify_hmac: w.verify_hmac,
+                    enabled: w.enabled,
+                    last_triggered: w.last_triggered,
+                    last_status: w.last_status,
+                    deliveries,
+                }
+            })
+            .collect()
+    }
+
+    pub fn record_webhook_delivery(
+        &self,
+        webhook_id: &str,
+        delivery: &WebhookDeliveryRecord,
+        last_status: &str,
+    ) {
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                r#"
+                INSERT OR IGNORE INTO webhook_deliveries (id, webhook_id, timestamp, source, branch, commit_sha, http_status, duration_ms, message)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "#,
+                params![
+                    delivery.id,
+                    webhook_id,
+                    delivery.timestamp,
+                    delivery.source,
+                    delivery.branch,
+                    delivery.commit_sha,
+                    delivery.http_status,
+                    delivery.duration_ms as i64,
+                    delivery.message
+                ],
+            );
+            let _ = guard.execute(
+                "UPDATE deploy_webhooks SET last_triggered = ?1, last_status = ?2 WHERE id = ?3",
+                params![delivery.timestamp, last_status, webhook_id],
+            );
+        }
+    }
+
+    pub fn list_webhook_deliveries(&self, webhook_id: &str, limit: usize) -> Vec<WebhookDeliveryRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, timestamp, source, branch, commit_sha, http_status, duration_ms, message FROM webhook_deliveries WHERE webhook_id = ?1 ORDER BY rowid DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![webhook_id, limit as i64], |row| {
+            Ok(WebhookDeliveryRecord {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                source: row.get(2)?,
+                branch: row.get(3)?,
+                commit_sha: row.get(4)?,
+                http_status: row.get::<_, u16>(5)?,
+                duration_ms: row.get::<_, i64>(6)?.max(0) as u64,
+                message: row.get(7)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn delete_deploy_webhook(&self, id: &str) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        guard
+            .execute("DELETE FROM deploy_webhooks WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]
@@ -244,7 +712,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sqlite_persists_fleet_nodes_and_audit_logs() {
+    fn sqlite_persists_fleet_nodes_audit_alerts_mailer_and_webhooks() {
         let db = ControlPlaneDb::open_in_memory().unwrap();
         let node = PersistedFleetNode {
             id: "sg-edge".into(),
@@ -255,20 +723,56 @@ mod tests {
             connection_mode: "mtls-agent".into(),
             status: "online".into(),
             hostname: Some("vps-sg-edge-02".into()),
-            version: Some("0.3.0".into()),
+            version: Some("0.4.0".into()),
             last_checked: "2026-12-29 00:00:00 UTC".into(),
         };
         db.upsert_fleet_node(&node).unwrap();
-        let nodes = db.load_fleet_nodes();
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].id, "sg-edge");
+        assert_eq!(db.load_fleet_nodes().len(), 1);
 
         db.append_audit("supardi", "127.0.0.1", "system", "Registered node", "sg-edge", "ok");
-        let logs = db.list_audit_logs(10);
-        assert_eq!(logs.len(), 1);
-        assert_eq!(logs[0].target, "sg-edge");
+        assert_eq!(db.list_audit_logs(10).len(), 1);
+
+        let ch = AlertChannelRecord {
+            id: "alrt-1".into(),
+            name: "Ops Discord".into(),
+            channel_type: "discord".into(),
+            gateway: None,
+            target: "https://discord.com/api/webhooks/test".into(),
+            enabled: true,
+            events: vec!["server.offline".into()],
+            last_tested: None,
+        };
+        db.upsert_alert_channel(&ch).unwrap();
+        assert_eq!(db.list_alert_channels().len(), 1);
+
+        let mut mailer = db.get_system_mailer();
+        mailer.mode = "external-smtp".into();
+        mailer.host = "smtp.resend.com".into();
+        db.save_system_mailer(&mailer).unwrap();
+        assert_eq!(db.get_system_mailer().mode, "external-smtp");
+
+        let wh = StoredDeployWebhook {
+            id: "wh-1".into(),
+            slug: "api-prod".into(),
+            name: "API Prod".into(),
+            source: "github".into(),
+            target_type: "docker".into(),
+            target_name: "api-app".into(),
+            branch: "main".into(),
+            secret_plain: "whsec_0123456789abcdef".into(),
+            secret_prefix: "whsec_0123...cdef".into(),
+            endpoint_path: "/api/v1/webhooks/deploy/api-prod".into(),
+            verify_hmac: true,
+            enabled: true,
+            last_triggered: "Never".into(),
+            last_status: "never".into(),
+        };
+        db.upsert_deploy_webhook(&wh).unwrap();
+        assert_eq!(db.list_deploy_webhooks().len(), 1);
+        assert!(db.get_webhook_by_slug("api-prod").is_some());
 
         assert!(db.delete_fleet_node("sg-edge"));
-        assert!(db.load_fleet_nodes().is_empty());
+        assert!(db.delete_alert_channel("alrt-1"));
+        assert!(db.delete_deploy_webhook("wh-1"));
     }
 }

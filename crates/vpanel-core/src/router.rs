@@ -6,7 +6,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -21,6 +21,7 @@ use crate::{
     },
     metrics::MetricsCollector,
     plugins::{PluginActionResponse, PluginEngine, PluginError, PluginStatusView},
+    security::{HostSecurityConfig, SecurityAuditor, UpdateHostSecurityRequest},
     systemd::{list_services, service_action, service_logs},
     terminal::handle_terminal_socket,
     types::{
@@ -35,6 +36,7 @@ pub struct CoreApiState {
     pub collector: MetricsCollector,
     pub safe_fs: SafeFs,
     pub plugins: PluginEngine,
+    pub security: SecurityAuditor,
     pub auth: Option<AuthManager>,
     pub server_name: String,
     pub role: String,
@@ -113,6 +115,10 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
             get(cron_list_handler).post(cron_add_handler),
         )
         .route("/api/v1/cron/{id}", delete(cron_delete_handler))
+        // Security Center & Live CIS Audit
+        .route("/api/v1/security/audit", get(security_audit_handler))
+        .route("/api/v1/security/policy", put(security_policy_handler))
+        .route("/api/v1/security/baseline", post(security_baseline_handler))
         // Phase 3: Signed .vpkg Plugin Engine & Versioned UI Asset Server
         .route("/api/v1/plugins", get(plugins_list_handler))
         .route("/api/v1/plugins/{id}", delete(plugins_uninstall_handler))
@@ -779,5 +785,44 @@ async fn plugins_sidecar_proxy_handler(
             Ok(res)
         }
         Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+// ---------- Live Linux Security Center & CIS Audit ----------
+
+async fn security_audit_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<HostSecurityConfig>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.security.audit_host()))
+}
+
+async fn security_policy_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateHostSecurityRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.security.update_policy(body) {
+        Ok(cfg) => Ok(Json(cfg).into_response()),
+        Err(message) => {
+            Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message })).into_response())
+        }
+    }
+}
+
+async fn security_baseline_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.security.apply_enterprise_baseline() {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(message) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
     }
 }

@@ -1,16 +1,21 @@
 import type {
+	AlertChannel,
 	AuditLogEntry,
 	CronJob,
+	DeployWebhook,
 	DockerData,
 	DockerSecurityConfig,
 	FileEntry,
 	FirewallRule,
+	HostSecurityConfig,
 	LiveMetrics,
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
+	SystemMailerConfig,
 	SystemService,
-	SystemSummary
+	SystemSummary,
+	WebhookDelivery
 } from './types';
 
 export interface BackendHealth {
@@ -1081,6 +1086,306 @@ export async function updateLiveDockerSecurity(
 				body: JSON.stringify(sec)
 			}
 		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+// ---------- Enterprise Ops: Live Linux Security Audit, Alerts, SMTP Mailer & HMAC Webhooks ----------
+
+export async function fetchLiveSecurityAudit(
+	base: string,
+	nodeId?: string
+): Promise<HostSecurityConfig | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/security/audit`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as HostSecurityConfig;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveSecurityPolicy(
+	base: string,
+	patch: Partial<HostSecurityConfig>,
+	nodeId?: string
+): Promise<HostSecurityConfig | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/security/policy`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as HostSecurityConfig;
+	} catch {
+		return null;
+	}
+}
+
+export async function applyLiveSecurityBaseline(
+	base: string,
+	nodeId?: string
+): Promise<{ ok: boolean; config: HostSecurityConfig; appliedControls: string[]; message: string } | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/security/baseline`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as {
+			ok: boolean;
+			config: HostSecurityConfig;
+			appliedControls: string[];
+			message: string;
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveAlertChannels(base: string): Promise<AlertChannel[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/channels`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AlertChannel[];
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveAlertChannel(
+	base: string,
+	payload: {
+		name: string;
+		type: AlertChannel['type'];
+		gateway?: AlertChannel['gateway'];
+		target: string;
+		events: string[];
+	}
+): Promise<AlertChannel | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/channels`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AlertChannel;
+	} catch {
+		return null;
+	}
+}
+
+export async function toggleLiveAlertChannel(
+	base: string,
+	id: string,
+	enabled?: boolean
+): Promise<AlertChannel | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/channels/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(enabled === undefined ? {} : { enabled })
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AlertChannel;
+	} catch {
+		return null;
+	}
+}
+
+export async function testLiveAlertChannel(base: string, id: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/channels/${encodeURIComponent(id)}/test`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Alert delivered' : `Test failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error testing alert channel' };
+	}
+}
+
+export async function deleteLiveAlertChannel(base: string, id: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/channels/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function fetchLiveSystemMailer(base: string): Promise<SystemMailerConfig | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/mailer`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SystemMailerConfig;
+	} catch {
+		return null;
+	}
+}
+
+export async function saveLiveSystemMailer(
+	base: string,
+	cfg: SystemMailerConfig
+): Promise<SystemMailerConfig | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/mailer`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(cfg)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SystemMailerConfig;
+	} catch {
+		return null;
+	}
+}
+
+export async function testLiveSystemMailer(
+	base: string,
+	recipient: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/v1/mailer/test`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ recipient })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'SMTP verified' : `SMTP test failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error testing SMTP mailer' };
+	}
+}
+
+export async function fetchLiveDeployWebhooks(base: string): Promise<DeployWebhook[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as DeployWebhook[];
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveDeployWebhook(
+	base: string,
+	payload: {
+		name: string;
+		source: DeployWebhook['source'];
+		targetType: DeployWebhook['targetType'];
+		targetName: string;
+		branch: string;
+	}
+): Promise<{ webhook: DeployWebhook; secret: string } | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as { webhook: DeployWebhook; secret: string };
+	} catch {
+		return null;
+	}
+}
+
+export async function toggleLiveDeployWebhook(base: string, id: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy/${encodeURIComponent(id)}`, {
+			method: 'PATCH',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({})
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function testLiveDeployWebhook(
+	base: string,
+	id: string
+): Promise<{ ok: boolean; delivery?: WebhookDelivery; message?: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy/${encodeURIComponent(id)}/test`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<WebhookDelivery> & {
+			message?: string;
+		};
+		if (res.ok && data.id) {
+			return { ok: true, delivery: data as WebhookDelivery };
+		}
+		return { ok: false, message: data.message ?? `Test dispatch failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error testing deploy webhook' };
+	}
+}
+
+export async function rotateLiveDeployWebhookSecret(
+	base: string,
+	id: string
+): Promise<{ ok: boolean; secret?: string; secretPrefix?: string } | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy/${encodeURIComponent(id)}/rotate`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as { ok: boolean; secret?: string; secretPrefix?: string };
+	} catch {
+		return null;
+	}
+}
+
+export async function deleteLiveDeployWebhook(base: string, id: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/v1/webhooks/deploy/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
 		return res.ok;
 	} catch {
 		return false;
