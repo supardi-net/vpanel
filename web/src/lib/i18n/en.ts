@@ -43,6 +43,7 @@ export const en = {
 	'nav.coreBinary': 'Core Binary',
 	'nav.pluginsInstalled': 'Plugins ({count} installed)',
 	'nav.coreFootprintNote': 'Core RAM {ram} MB · Mock API Mode',
+	'nav.coreFootprintLive': 'Core RAM {ram} MB · Live Rust Daemon',
 	'nav.openMenu': 'Open navigation menu',
 	'nav.closeMenu': 'Close navigation menu',
 	'nav.toggleSidebar': 'Toggle sidebar',

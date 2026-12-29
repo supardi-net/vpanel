@@ -45,6 +45,7 @@ export const id: Record<TranslationKey, string> = {
 	'nav.coreBinary': 'Binary Core',
 	'nav.pluginsInstalled': 'Plugin ({count} terpasang)',
 	'nav.coreFootprintNote': 'RAM Core {ram} MB · Mode Mock API',
+	'nav.coreFootprintLive': 'RAM Core {ram} MB · Rust Daemon Aktif',
 	'nav.openMenu': 'Buka menu navigasi',
 	'nav.closeMenu': 'Tutup menu navigasi',
 	'nav.toggleSidebar': 'Tampilkan/sembunyikan sidebar',

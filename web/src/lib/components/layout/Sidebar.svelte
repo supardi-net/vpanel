@@ -458,7 +458,9 @@
 					></div>
 				</div>
 				<p class="mt-1.5 text-[11px]" style="color: var(--text-muted);">
-					{t('nav.coreFootprintNote', { ram: panelStore.system.coreMemoryMb })}
+					{panelStore.backendMode === 'live'
+						? t('nav.coreFootprintLive', { ram: panelStore.system.coreMemoryMb })
+						: t('nav.coreFootprintNote', { ram: panelStore.system.coreMemoryMb })}
 				</p>
 			{/if}
 		</div>

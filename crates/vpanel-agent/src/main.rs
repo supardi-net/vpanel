@@ -1,0 +1,113 @@
+use axum::Router;
+use tokio::net::TcpListener;
+use tower_http::{compression::CompressionLayer, trace::TraceLayer};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+use vpanel_core::{build_core_api_router, AgentConfig, CoreApiState, MetricsCollector};
+
+pub fn build_agent_router(collector: MetricsCollector, auth_token: Option<String>) -> Router {
+    let state = CoreApiState {
+        collector,
+        server_name: "vpanel-agent".to_string(),
+        role: "headless-agent".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        ui_embedded: false,
+        bearer_token: auth_token,
+    };
+
+    build_core_api_router(state)
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let cfg = AgentConfig::from_env();
+    let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
+    collector.spawn_background_ticker(cfg.metrics_interval_secs);
+
+    let app = build_agent_router(collector, cfg.auth_token.clone());
+    let listener = TcpListener::bind(cfg.bind_addr)
+        .await
+        .unwrap_or_else(|e| panic!("failed to bind vpanel-agent on {}: {e}", cfg.bind_addr));
+
+    info!(
+        addr = %cfg.bind_addr,
+        auth_token_required = cfg.auth_token.is_some(),
+        ui_embedded = false,
+        version = env!("CARGO_PKG_VERSION"),
+        "vpanel-agent (headless target VPS daemon, 0 KB WebUI) listening"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("received Ctrl+C, shutting down vpanel-agent...");
+        })
+        .await
+        .expect("vpanel-agent server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{header, Request, StatusCode},
+    };
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn agent_enforces_bearer_token_and_never_serves_webui() {
+        let collector = MetricsCollector::new("Edge Node", "0.2.0-agent");
+        let app = build_agent_router(collector, Some("super-secret-node-token".to_string()));
+
+        // Health endpoint stays readable for readiness probe
+        let health = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+
+        // Unauthenticated summary request must be rejected (401)
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/system/summary")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticated summary request succeeds (200)
+        let auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/system/summary")
+                    .header(header::AUTHORIZATION, "Bearer super-secret-node-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth.status(), StatusCode::OK);
+
+        // Root `/` returns 404 because agent has 0 KB WebUI
+        let root = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(root.status(), StatusCode::NOT_FOUND);
+    }
+}

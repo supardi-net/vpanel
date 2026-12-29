@@ -1,0 +1,78 @@
+mod embed;
+mod routes;
+
+use tokio::net::TcpListener;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+use vpanel_core::{ControlPlaneConfig, MetricsCollector};
+
+use crate::embed::ui_is_compiled;
+use crate::routes::{build_admin_router, build_customer_portal_router};
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let cfg = ControlPlaneConfig::from_env();
+    let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
+    collector.spawn_background_ticker(cfg.metrics_interval_secs);
+
+    let admin_app = build_admin_router(collector.clone(), cfg.headless);
+    let admin_listener = TcpListener::bind(cfg.admin_addr)
+        .await
+        .unwrap_or_else(|e| panic!("failed to bind admin listener on {}: {e}", cfg.admin_addr));
+
+    info!(
+        addr = %cfg.admin_addr,
+        ui_embedded = ui_is_compiled() && !cfg.headless,
+        headless = cfg.headless,
+        version = env!("CARGO_PKG_VERSION"),
+        "vpaneld Admin Control Plane listening"
+    );
+
+    let portal_handle = if !cfg.headless {
+        if let Some(portal_addr) = cfg.portal_addr {
+            if portal_addr != cfg.admin_addr {
+                let portal_app = build_customer_portal_router(collector.clone());
+                let portal_listener = TcpListener::bind(portal_addr).await.unwrap_or_else(|e| {
+                    panic!("failed to bind customer portal listener on {portal_addr}: {e}")
+                });
+                info!(
+                    addr = %portal_addr,
+                    "vpaneld Customer Hosting Portal listening (isolated from Admin APIs)"
+                );
+                Some(tokio::spawn(async move {
+                    if let Err(err) = axum::serve(portal_listener, portal_app).await {
+                        tracing::error!(error = %err, "customer portal server exited with error");
+                    }
+                }))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        info!("running in --headless mode (WebUI & Customer Portal listeners disabled)");
+        None
+    };
+
+    axum::serve(admin_listener, admin_app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("vpaneld admin server error");
+
+    if let Some(handle) = portal_handle {
+        handle.abort();
+    }
+    info!("vpaneld shutdown complete");
+}
+
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+    info!("received Ctrl+C, shutting down vpaneld gracefully...");
+}

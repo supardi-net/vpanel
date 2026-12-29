@@ -1,3 +1,9 @@
+import {
+	connectLiveMetricsWs,
+	fetchLiveSystemSummary,
+	probeLiveBackend,
+	resolveLiveApiBase
+} from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
 	ActivityEvent,
@@ -123,10 +129,13 @@ class PanelStore {
 	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
 	isLoadingNode = $state(false);
 	restartingPluginId = $state<string | null>(null);
+	backendMode = $state<'mock' | 'live'>('mock');
+	liveBackendVersion = $state<string | null>(null);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
 	private switchTimer: ReturnType<typeof setTimeout> | null = null;
+	private liveWs: WebSocket | null = null;
 
 	activeServer = $derived<ServerNodeState>(
 		this.servers.find((s) => s.id === this.activeServerId) ?? this.servers[0]
@@ -518,6 +527,42 @@ class PanelStore {
 		this.activeServerId = initial.activeServerId;
 
 		this.startMetricsTicker();
+		void this.connectLiveDaemonIfAvailable();
+	}
+
+	private async connectLiveDaemonIfAvailable() {
+		const base = resolveLiveApiBase();
+		if (base === null) return;
+
+		const health = await probeLiveBackend(base);
+		if (!health) return;
+
+		this.backendMode = 'live';
+		this.liveBackendVersion = health.version;
+
+		const summary = await fetchLiveSystemSummary(base);
+		if (summary) {
+			this.updateServer('srv-jkt-01', (srv) => ({
+				...srv,
+				agentVersion: health.version,
+				system: summary,
+				settings: { ...srv.settings, hostname: summary.hostname }
+			}));
+		}
+
+		this.liveWs?.close();
+		this.liveWs = connectLiveMetricsWs(
+			base,
+			(liveMetrics) => {
+				this.updateServer('srv-jkt-01', (srv) => ({
+					...srv,
+					metrics: liveMetrics
+				}));
+			},
+			() => {
+				this.liveWs = null;
+			}
+		);
 	}
 
 	private persist() {

@@ -9,11 +9,11 @@
 
 | Layer | Teknologi | Status |
 | --- | --- | --- |
-| **WebUI** | SvelteKit 3 + Svelte 5 (Runes) + Tailwind CSS v4 + `@sveltejs/adapter-static` | Phase 1 (Aktif) |
-| **Icons** | `@lucide/svelte` | Phase 1 (Aktif) |
-| **Data Layer (Phase 1)** | Typed Mock API Client + LocalStorage Persistence (`web/src/lib/api/`) | Phase 1 (Aktif) |
-| **Backend Core (Phase 2)** | Rust (`axum`, `tokio`, `sysinfo`, `rust-embed`, `sqlx`/SQLite) | Direncanakan |
-| **Plugin Runtime (Phase 3)** | Signed Plugin Bundles (`plugin.toml` + binary/WASM + UI bundle) | Direncanakan |
+| **WebUI** | SvelteKit 3 + Svelte 5 (Runes) + Tailwind CSS v4 + `@sveltejs/adapter-static` | Phase 1 & 1.5 (Selesai) |
+| **Icons** | `@lucide/svelte` | Aktif |
+| **Backend Core (Phase 2A)** | Rust Workspace (`vpanel-core`, `vpaneld` + `rust-embed`, `vpanel-agent` headless 0 KB UI) | Phase 2A (Aktif) |
+| **Real Linux APIs (Phase 2B)** | Auth Argon2id/2FA, PTY Terminal, Systemd, Safe Files, Firewall, Cron | Berikutnya |
+| **Plugin Runtime (Phase 3)** | Signed Plugin Bundles (`.vpkg`: `plugin.toml` + `bin/` + `ui/entry.js`) | Direncanakan |
 
 ## Struktur Repositori
 
@@ -34,7 +34,29 @@ vpanel/
 │   │   │   └── components/   # Layout shell, UI primitives, plugin UI host
 │   │   └── routes/           # Halaman core + dynamic route /plugins/[id]
 │   └── build/                # Output static build (target embed ke binary Rust)
-└── crates/                   # (Phase 2) Workspace Rust daemon & plugin SDK
+└── crates/                   # Workspace Rust (Phase 2A)
+    ├── vpanel-core/          # Shared sysinfo metrics, config, JSON types, Axum API + WS
+    ├── vpaneld/              # Control Plane (dual-port :8443/:2083, rust-embed opsional, --headless)
+    └── vpanel-agent/         # Headless Target VPS Agent (0 KB WebUI, Bearer token auth)
+```
+
+## Menjalankan Control Plane (`vpaneld`) & Headless Agent (`vpanel-agent`)
+
+```bash
+# 1. Build WebUI static SPA terlebih dahulu (untuk di-embed ke vpaneld)
+cd web && pnpm build && cd ..
+
+# 2. Jalankan Control Plane (Admin :8443 + Customer Portal :2083 dengan embedded WebUI)
+cargo run -p vpaneld
+# Atau mode headless tanpa menyajikan WebUI:
+cargo run -p vpaneld -- --headless
+
+# 3. Jalankan Headless Node Agent di VPS Target (0 KB WebUI, port :9443)
+VPANEL_AGENT_TOKEN="rahasia-node" cargo run -p vpanel-agent
+
+# 4. Build Release Optimal (stripped + LTO)
+cargo build --release
+# Output: target/release/vpaneld & target/release/vpanel-agent
 ```
 
 ## Menjalankan WebUI (Development)

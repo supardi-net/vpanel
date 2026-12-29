@@ -2,36 +2,47 @@
 
 ## 1. Prinsip Desain Utama
 
-1. **Tiny Core Footprint**: Binary `vpaneld` + embedded SvelteKit SPA harus sangat kecil dan minim konsumsi memori. Tidak ada server mail, database engine, atau web server tambahan yang ikut terpasang secara default.
-2. **Modular Plugin Architecture**: Semua kapabilitas di luar manajemen OS dasar dimodelkan sebagai plugin yang dapat diunduh dari Registry, diverifikasi, dan dipasang secara on-demand.
-3. **API-First Frontend**: WebUI (SvelteKit SPA) berkomunikasi secara eksklusif melalui kontrak API terdefinisi (`/api/v1/*` dan `/ws/v1/*`). Pada Phase 1, kontrak ini dilayani oleh Mock Engine di sisi klien.
-4. **Zero-Runtime Frontend Deployment**: SvelteKit dikompilasi menjadi aset statis murni (`web/build/`) yang pada Phase 2 di-embed langsung ke binary Rust. User cukup menjalankan 1 binary tanpa perlu menginstal Node.js di VPS target.
+1. **Tiny Core Footprint & Optional Headless Target Nodes**:
+   - **Control Plane (`vpaneld`)**: Binary utama yang meng-embed WebUI (`rust-embed`, bisa dimatikan lewat `--no-default-features` atau `--headless`), melayani Admin di `:8443` dan Customer Hosting Portal terisolasi di `:2083`.
+   - **Headless Target Agent (`vpanel-agent`)**: Binary khusus untuk VPS target dengan **0 KB WebUI** — tidak meng-embed aset frontend dan tidak membuka port browser publik; hanya menjalankan API/WebSocket internal (dilindungi Bearer token / mTLS / SSH Tunnel) pada `:9443`.
+2. **Modular Plugin Architecture**: Semua kapabilitas di luar manajemen OS dasar dimodelkan sebagai plugin (`.vpkg`) yang dapat diunduh dari Registry, diverifikasi (Ed25519 + SHA-256), dan dipasang secara on-demand.
+3. **API-First Frontend**: WebUI (SvelteKit SPA) berkomunikasi melalui kontrak API terdefinisi (`/api/v1/*` dan `/ws/v1/*`). Saat dijalankan langsung oleh `vpaneld`, WebUI otomatis beralih dari Mock ke **Live Rust Daemon** via `/api/v1/health`.
+4. **Zero-Runtime Frontend Deployment**: SvelteKit dikompilasi menjadi aset statis murni (`web/build/`) yang di-embed langsung ke `vpaneld`. User cukup menjalankan 1 binary Rust tanpa perlu menginstal Node.js di VPS.
 
-## 2. Diagram Arsitektur Target
+## 2. Diagram Arsitektur Target (Control Plane + Headless Agents)
 
 ```text
 +-------------------------------------------------------------------+
 |                        Browser (WebUI SPA)                        |
-|  SvelteKit 5 + Tailwind v4 + Dynamic Plugin Slots & Workspace     |
-+-------------------------------+-----------------------------------+
-                                | HTTPS (REST /api/v1/* & WS /ws/*)
-+-------------------------------v-----------------------------------+
-|                   vpaneld (Single Rust Binary)                    |
+|  Admin/WHM (:8443)  |  Isolated Customer Hosting Portal (:2083)   |
++---------------------+---------------------+-----------------------+
+                      | HTTPS + WS          | HTTPS (Portal Only)
++---------------------v---------------------v-----------------------+
+|             vpaneld (Control Plane Rust Binary)                   |
 |  +----------------------+  +-----------------------------------+  |
-|  | Embedded Static UI   |  | Core Modules                      |  |
-|  | (rust-embed)         |  | Auth | Metrics | PTY | systemd    |  |
-|  +----------------------+  | Files | Cron | Users | Firewall   |  |
-|                            +-----------------------------------+  |
-|  +-------------------------------------------------------------+  |
-|  | Plugin Manager & Reverse Proxy / IPC Router                 |  |
-|  | Registry Client | Ed25519 Verifier | Unix Socket IPC Proxy  |  |
-|  +--------------+--------------------------+-------------------+  |
-+-----------------|--------------------------|----------------------+
-                  | Unix Socket / IPC        | Unix Socket / IPC
-        +---------v----------+     +---------v----------+
-        | Plugin: Mail Stack |     | Plugin: Nginx/SSL  |   ... (installed on demand)
-        | (bin + ui bundle)  |     | (bin + ui bundle)  |
-        +--------------------+     +--------------------+
+|  | Embedded Static UI   |  | vpanel-core                       |  |
+|  | (optional embed-ui)  |  | Live Metrics (sysinfo) | Auth     |  |
+|  | --headless supported |  | PTY | systemd | Files | Firewall  |  |
+|  +----------------------+  +-----------------------------------+  |
++------------------------------+------------------------------------+
+                               | Bearer / mTLS / Tailscale / SSH Tunnel
+          ┌────────────────────┴────────────────────┐
+          ▼                                         ▼
++-----------------------------+     +-----------------------------+
+| vpanel-agent (:9443)        |     | vpanel-agent (:9443)        |
+| Target VPS — 0 KB WebUI     |     | Target VPS — 0 KB WebUI     |
+| sysinfo + Plugins (Mail/DB) |     | sysinfo + Plugins (Docker)  |
++-----------------------------+     +-----------------------------+
+```
+
+## 2.1 Struktur Cargo Workspace (`crates/`)
+
+```text
+Cargo.toml                    # Rust Workspace (profile.release: opt-level="z", LTO, strip)
+crates/
+├── vpanel-core/              # Shared engine: config, sysinfo MetricsCollector, JSON types, core Axum API + WS
+├── vpaneld/                  # Control Plane daemon: dual-port (:8443 Admin + :2083 Portal), rust-embed (feature embed-ui), --headless
+└── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer token auth, minimal RAM/binary footprint
 ```
 
 ## 3. Arsitektur Frontend (`web/`)
@@ -83,8 +94,10 @@ web/src/
 
 | Endpoint | Metode | Deskripsi |
 | --- | --- | --- |
-| `/api/v1/system/summary` | `GET` | Info host, OS, kernel, uptime, ukuran core vs plugin |
-| `/ws/v1/system/metrics` | `WS` | Stream metrik CPU, RAM, Disk, Network per detik |
+| `/api/v1/health` | `GET` | Healthcheck daemon, role (`control-plane` / `headless-agent`), status `uiEmbedded` |
+| `/api/v1/system/summary` | `GET` | Info host nyata (`sysinfo`), OS, kernel, uptime, ukuran binary & RSS core |
+| `/api/v1/system/metrics` | `GET` | Snapshot metrik CPU, RAM, Disk, Network, loadAvg, dan histori 24 titik |
+| `/ws/v1/system/metrics` | `WS` | Stream live metrik CPU, RAM, Disk, Network per interval ke Dashboard |
 | `/api/v1/plugins/registry` | `GET` | Daftar plugin tersedia dari registry + status instalasi lokal |
 | `/api/v1/plugins/{id}/install` | `POST` | Mulai unduh & pasang plugin (stream progres via SSE/WS) |
 | `/api/v1/plugins/{id}/toggle` | `PATCH` | Aktifkan atau nonaktifkan plugin terpasang |

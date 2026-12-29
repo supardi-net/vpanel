@@ -8,8 +8,9 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI standalone hingga
 
 | Fase | Fokus Utama | Target Versi | Status |
 | --- | --- | --- | --- |
-| **Phase 1** | WebUI Lengkap (SvelteKit SPA) + Mock API + Simulasi Plugin | `v0.1.0` | Selesai |
-| **Phase 2** | Rust Core Daemon (`vpaneld`) + Real System APIs + Embedded UI | `v0.2.0` | Direncanakan |
+| **Phase 1 & 1.5** | WebUI Enterprise Lengkap (Core + 11 Plugin + Security Center + Customer Portal) | `v0.1.x` | Selesai |
+| **Phase 2A** | Cargo Workspace (`vpanel-core`, `vpaneld` Dual-Port + `rust-embed`, `vpanel-agent` Headless 0 KB UI) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
+| **Phase 2B** | Real Linux Core APIs (Auth Argon2id/2FA, PTY Terminal, Systemd, Safe Files, Firewall, Cron) | `v0.2.0` | Berikutnya |
 | **Phase 3** | Plugin Engine, Downloader, Registry & Sandbox/Permissions | `v0.3.0` | Direncanakan |
 | **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Direncanakan |
 | **Phase 5** | Hardening Keamanan, Multi-Node, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
@@ -45,21 +46,27 @@ Tujuan: Menyelesaikan antarmuka pengguna modern, responsif, dan terstruktur penu
 
 ---
 
-## Phase 2: Rust Core Daemon (`v0.2.0`)
+## Phase 2: Rust Core Daemon & Headless Node Agent (`v0.2.0`)
 
-Tujuan: Membangun binary tunggal `vpaneld` (~8–15 MB) yang ringan, hemat RAM (< 20 MB idle), dan langsung menyajikan WebUI dari Phase 1.
+Tujuan: Membangun **2 binary Rust ultra-ringan**:
+- **`vpaneld`** (Control Plane, dengan `web/build/` ter-embed via feature `embed-ui` & flag `--headless`, serta isolasi dual-port `:8443` Admin & `:2083` Customer Portal).
+- **`vpanel-agent`** (Headless Target VPS Agent, **0 KB WebUI**, Bearer/mTLS auth, khusus untuk VPS target agar konsumsi RAM & disk seminimal mungkin).
 
-### Rencana Modul Rust (`crates/`)
-- `crates/vpaneld`: Binary utama dengan `axum` + `tokio` + `rust-embed` (embed `web/build`).
-- `crates/vpanel-core`:
-  - **Auth & Session**: JWT / Argon2id / Passkey/TOTP + PAM/OS user verification.
-  - **Metrics**: Pembacaan CPU/RAM/Disk/Net via `sysinfo` + streaming WebSocket/SSE ke Dashboard.
-  - **Terminal**: PTY (`portable-pty`) di-bridge ke WebSocket untuk Web Terminal asli.
-  - **Systemd**: Integrasi `zbus` (D-Bus) atau wrapper `systemctl` & `journalctl`.
-  - **Files**: Safe filesystem API dengan proteksi path traversal & permission checks.
-  - **Firewall**: Integrasi `nftables` / `ufw`.
-  - **Cron**: Pembacaan & penulisan crontab tervalidasi.
-- Penggantian adapter `web/src/lib/api/client.ts` dari Mock ke REST/WS Rust tanpa mengubah komponen UI.
+### Checklist Phase 2A (Selesai)
+- [x] Cargo Workspace (`Cargo.toml`, `crates/vpanel-core`, `crates/vpaneld`, `crates/vpanel-agent`) dengan `profile.release` optimal (`opt-level = "z"`, LTO, `strip = true`)
+- [x] `vpanel-core`: `MetricsCollector` berbasis `sysinfo` (CPU, RAM, Disk, Network Mbps, Load Avg, binary size & RSS memory, histori 24 titik + `broadcast` channel)
+- [x] Endpoint nyata `GET /api/v1/health`, `GET /api/v1/system/summary`, `GET /api/v1/system/metrics`, dan `GET /ws/v1/system/metrics`
+- [x] `vpaneld`: Dual-port listener (`:8443` Admin + `:2083` Customer Portal terisolasi tanpa API Admin), `rust-embed` opsional (`embed-ui` feature), dan flag `--headless`
+- [x] `vpanel-agent`: Headless binary murni (0 KB UI) dengan proteksi `VPANEL_AGENT_TOKEN` Bearer auth
+- [x] Auto-detect koneksi WebUI (`web/src/lib/api/client.ts`) ke live Rust daemon + fallback halus ke Mock Mode
+
+### Checklist Phase 2B (Berikutnya)
+- [ ] **Auth & Session**: Argon2id + HttpOnly Cookie / JWT + WebAuthn Passkey & 2FA TOTP
+- [ ] **Terminal**: PTY asli (`portable-pty`) di-bridge ke WebSocket `/ws/v1/terminal`
+- [ ] **Systemd**: Integrasi `systemctl` & `journalctl` nyata
+- [ ] **Files**: Safe filesystem API dengan proteksi path traversal & `chmod`/`chown`
+- [ ] **Firewall & Cron**: Integrasi `nftables`/`ufw` & crontab tervalidasi
+- [ ] **Multi-Node Proxy**: `vpaneld` meneruskan panggilan ke remote `vpanel-agent` preko mTLS / SSH Tunnel
 
 ---
 

@@ -6,13 +6,16 @@ File ini menjadi sumber kebenaran utama (context & rules) bagi AI coding agent y
 vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit SPA (WebUI)** dengan filosofi **Micro-Core + Downloadable Plugins**:
 - Core panel harus tetap kecil, cepat, dan minim dependensi runtime.
 - Semua layanan domain besar (Mail Server, Web Server, Database, Docker, DNS, Backup, Monitoring Lanjutan) adalah **plugin terpisah** yang dapat diunduh, dipasang, diaktifkan/nonaktifkan, diperbarui, dan dicopot.
-- Tahap saat ini (**Phase 1 — v0.1.x**) berfokus menyelesaikan **WebUI lengkap + Mock API Layer** yang mencerminkan kontrak API Rust nantinya.
+- Tahap saat ini (**Phase 2A — v0.2.0-alpha.1**): WebUI Enterprise + 11 Plugin sudah lengkap, dan Cargo Workspace Rust (`vpanel-core`, `vpaneld` Control Plane + `rust-embed`, serta `vpanel-agent` Headless 0 KB UI untuk VPS target) sudah aktif melayani Live Metrics (`sysinfo`).
 
 ## 2. Struktur Direktori
 - `web/` — Proyek SvelteKit (Svelte 5 Runes, TypeScript, Tailwind CSS v4, `@sveltejs/adapter-static`).
+- `crates/` — Workspace Rust:
+  - `crates/vpanel-core` — Shared engine (`sysinfo` metrics, config, tipe JSON, Axum core API/WS router).
+  - `crates/vpaneld` — Control Plane daemon (dual-port `:8443` Admin & `:2083` Customer Portal, opsional `embed-ui` via `rust-embed` + flag `--headless`).
+  - `crates/vpanel-agent` — Headless Target VPS Agent (**0 KB WebUI**, Bearer token auth, ultra-ringan untuk node target).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).
 - `CHANGELOG.md` — Selalu perbarui bagian `[Unreleased]` atau versi rilis saat menambah/mengubah fitur signifikan.
-- `crates/` — *(Belum dibuat di Phase 1)* Workspace Rust untuk daemon `vpaneld` dan `vpanel-plugin-sdk`.
 
 ## 3. Konvensi Teknis WebUI (`web/`)
 
@@ -47,6 +50,14 @@ pnpm test:e2e    # Playwright headless Chromium E2E & smoke test semua rute
 pnpm build       # Static SPA build ke web/build/
 ```
 Atau jalankan `pnpm test:all && pnpm build`. Semua harus sukses dengan exit code `0`.
+
+Untuk perubahan kode Rust di `crates/`:
+```bash
+cd /home/supardi/Projects/vpanel
+cargo test                          # Unit & Axum router integration tests seluruh workspace
+cargo check --no-default-features -p vpaneld  # Pastikan mode headless tanpa WebUI tetap compile
+cargo build --release               # Build binary vpaneld & vpanel-agent optimal
+```
 
 ## 5. Aturan Dokumentasi & Versioning
 - Setiap perubahan arsitektur atau milestone: update `docs/PLAN.md` dan `docs/ARCHITECTURE.md`.
