@@ -386,6 +386,8 @@ export interface MailDomain {
 	};
 	status: 'active' | 'pending-dns';
 	createdAt: string;
+	mtaStsMode?: 'enforce' | 'testing' | 'none';
+	mtaStsId?: string;
 }
 
 export interface MailMailbox {
@@ -397,6 +399,8 @@ export interface MailMailbox {
 	quotaGb: number;
 	status: 'active' | 'suspended';
 	createdAt: string;
+	encrypted?: boolean;
+	totpEnabled?: boolean;
 }
 
 export interface MailAlias {
@@ -434,6 +438,7 @@ export interface MailSmtpConfig {
 	smtpsPort465: boolean;
 	imapsPort993: boolean;
 	mtaStsEnabled: boolean;
+	postscreenEnabled?: boolean;
 	maxMessageSizeMb: number;
 	globalRateLimitPerHour: number;
 	relayEnabled: boolean;
@@ -450,6 +455,15 @@ export interface MailLogEntry {
 	message: string;
 }
 
+export interface RspamdLiveStats {
+	connected: boolean;
+	scanned: number;
+	spam: number;
+	ham: number;
+	greylisted: number;
+	rejected: number;
+}
+
 export interface MailServerData {
 	domains: MailDomain[];
 	mailboxes: MailMailbox[];
@@ -460,6 +474,7 @@ export interface MailServerData {
 	logs: MailLogEntry[];
 	spamBlockedPercent: number;
 	sent24h: number;
+	rspamdStats?: RspamdLiveStats;
 }
 
 export interface NginxSite {

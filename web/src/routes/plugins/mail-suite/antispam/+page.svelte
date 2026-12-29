@@ -63,15 +63,47 @@
 <div class="space-y-5">
 	<!-- Beginner-Friendly Security Presets -->
 	<form onsubmit={handleSave} class="vp-card space-y-5 p-5">
-		<div class="flex items-center gap-2">
-			<Shield size={16} style="color: var(--accent);" />
-			<div>
-				<h3 class="text-sm font-semibold">Rspamd Anti-Spam & Malware Protection</h3>
-				<p class="text-xs" style="color: var(--text-secondary);">
-					Pick a recommended security profile or fine-tune enterprise thresholds below.
-				</p>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<div class="flex items-center gap-2">
+				<Shield size={16} style="color: var(--accent);" />
+				<div>
+					<h3 class="text-sm font-semibold">Rspamd Anti-Spam & Malware Protection</h3>
+					<p class="text-xs" style="color: var(--text-secondary);">
+						Pick a recommended security profile or fine-tune enterprise thresholds below.
+					</p>
+				</div>
 			</div>
+			{#if panelStore.mail.rspamdStats?.connected}
+				<Badge tone="ok" dot>Rspamd Milter Live (:11332)</Badge>
+			{:else}
+				<Badge tone="neutral">Rspamd Policy Ready</Badge>
+			{/if}
 		</div>
+
+		{#if panelStore.mail.rspamdStats?.connected}
+			<div class="grid grid-cols-2 gap-2.5 sm:grid-cols-5 text-xs">
+				<div class="vp-card-subtle p-2.5">
+					<span class="block text-[10px]" style="color: var(--text-muted);">Scanned</span>
+					<strong class="font-mono text-sm">{panelStore.mail.rspamdStats.scanned}</strong>
+				</div>
+				<div class="vp-card-subtle p-2.5">
+					<span class="block text-[10px]" style="color: var(--text-muted);">Clean (Ham)</span>
+					<strong class="font-mono text-sm" style="color: var(--ok);">{panelStore.mail.rspamdStats.ham}</strong>
+				</div>
+				<div class="vp-card-subtle p-2.5">
+					<span class="block text-[10px]" style="color: var(--text-muted);">Flagged Spam</span>
+					<strong class="font-mono text-sm" style="color: var(--warn);">{panelStore.mail.rspamdStats.spam}</strong>
+				</div>
+				<div class="vp-card-subtle p-2.5">
+					<span class="block text-[10px]" style="color: var(--text-muted);">Greylisted</span>
+					<strong class="font-mono text-sm">{panelStore.mail.rspamdStats.greylisted}</strong>
+				</div>
+				<div class="vp-card-subtle p-2.5">
+					<span class="block text-[10px]" style="color: var(--text-muted);">Rejected</span>
+					<strong class="font-mono text-sm" style="color: var(--danger);">{panelStore.mail.rspamdStats.rejected}</strong>
+				</div>
+			</div>
+		{/if}
 
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 			{#each [

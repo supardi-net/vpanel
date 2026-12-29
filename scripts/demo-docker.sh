@@ -29,6 +29,7 @@ Perintah:
   logs     Tampilkan log container (opsional: logs vpanel-control|vpanel-edge-sg|vpanel-edge-eu)
   test     Jalankan skrip uji integrasi end-to-end 3-node (test-sandbox.sh)
   reset    Hapus & bangun ulang seluruh demo server dari awal (bersih)
+  prune    Bersihkan Docker BuildKit cache, dangling images, target/ Rust & pnpm store
   down     Matikan & hapus semua container demo (0 sisa di host)
 EOF
 }
@@ -83,6 +84,9 @@ cmd_up() {
   require_docker
   echo ">>> Membangun & menyalakan 3-node vPanel Docker Demo Server..."
   docker compose -f "$COMPOSE_FILE" up -d --build
+  # Prevent BuildKit cache & dangling images from bloating host disk across rebuilds
+  docker image prune -f >/dev/null 2>&1 || true
+  docker builder prune --keep-storage 4GB -f >/dev/null 2>&1 || true
   wait_healthy
   echo ">>> Mendaftarkan 2 headless agent (sg-edge & eu-db) ke Control Plane..."
   register_demo_agents
@@ -144,6 +148,17 @@ cmd_reset() {
   cmd_up
 }
 
+cmd_prune() {
+  require_docker
+  echo ">>> Membersihkan Docker BuildKit cache, dangling images, target/ Rust & pnpm store..."
+  docker image prune -f
+  docker builder prune -af
+  (cd "$ROOT_DIR" && cargo clean >/dev/null 2>&1 || true)
+  pnpm store prune >/dev/null 2>&1 || true
+  echo ">>> Sisa disk host saat ini:"
+  df -h / | tail -n 1
+}
+
 cmd_test() {
   require_docker
   cd "$ROOT_DIR"
@@ -159,6 +174,7 @@ case "$ACTION" in
   logs) cmd_logs "$@" ;;
   test) cmd_test ;;
   reset) cmd_reset ;;
+  prune) cmd_prune ;;
   down) cmd_down ;;
   *) usage ;;
 esac

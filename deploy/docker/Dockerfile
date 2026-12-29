@@ -70,6 +70,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     postgresql-contrib \
     procps \
     restic \
+    rspamd \
     ufw \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default \
@@ -113,6 +114,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssl \
     procps \
     restic \
+    rspamd \
     ufw \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default \

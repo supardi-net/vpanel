@@ -33,10 +33,10 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use crate::{
-    generate_recovery_key, hash_mailbox_password, lookup_vmail_uid_gid,
+    generate_recovery_key, generate_totp_secret_base32, hash_mailbox_password, lookup_vmail_uid_gid,
     rotate_dovecot_cryptokey_password, unwrap_secret_with_recovery_key, verify_mailbox_password,
-    wrap_secret_with_recovery_key, write_mailbox_sieve_file, AppState, MailAutoResponder,
-    MailMailbox, MailSieveRule,
+    verify_totp_code, wrap_secret_with_recovery_key, write_mailbox_sieve_file, AppState,
+    MailAutoResponder, MailMailbox, MailSieveRule,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -246,6 +246,8 @@ pub struct WebmailFolderCounts {
     pub inbox: usize,
     pub inbox_unread: usize,
     pub sent: usize,
+    pub drafts: usize,
+    pub junk: usize,
     pub trash: usize,
 }
 
@@ -321,6 +323,29 @@ pub struct WebmailMessageDetail {
 pub struct WebmailLoginRequest {
     pub email: String,
     pub password: String,
+    pub totp_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebmailTotpVerifyRequest {
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebmailTotpDisableRequest {
+    pub password: String,
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveDraftRequest {
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub subject: Option<String>,
+    pub body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -382,10 +407,12 @@ fn normalize_folder(raw: Option<&str>) -> Result<&'static str, (StatusCode, Stri
     match raw.unwrap_or("inbox").trim().to_lowercase().as_str() {
         "inbox" => Ok("inbox"),
         "sent" => Ok("sent"),
+        "drafts" => Ok("drafts"),
+        "junk" | "spam" => Ok("junk"),
         "trash" => Ok("trash"),
         other => Err((
             StatusCode::BAD_REQUEST,
-            format!("Unsupported folder '{other}'. Use inbox, sent, or trash."),
+            format!("Unsupported folder '{other}'. Use inbox, sent, drafts, junk, or trash."),
         )),
     }
 }
@@ -393,6 +420,8 @@ fn normalize_folder(raw: Option<&str>) -> Result<&'static str, (StatusCode, Stri
 fn imap_folder_name(folder: &str) -> &'static str {
     match folder {
         "sent" => "Sent",
+        "drafts" => "Drafts",
+        "junk" => "Junk",
         "trash" => "Trash",
         _ => "INBOX",
     }
@@ -549,7 +578,7 @@ impl ImapClient {
     }
 
     fn ensure_folders(&mut self) {
-        for f in ["Sent", "Trash"] {
+        for f in ["Sent", "Drafts", "Junk", "Trash"] {
             let _ = self.command(&format!("CREATE {f}"));
             let _ = self.command(&format!("SUBSCRIBE {f}"));
         }
@@ -584,11 +613,15 @@ impl ImapClient {
         self.ensure_folders();
         let (inbox, inbox_unread) = self.status_counts("INBOX");
         let (sent, _) = self.status_counts("Sent");
+        let (drafts, _) = self.status_counts("Drafts");
+        let (junk, _) = self.status_counts("Junk");
         let (trash, _) = self.status_counts("Trash");
         WebmailFolderCounts {
             inbox,
             inbox_unread,
             sent,
+            drafts,
+            junk,
             trash,
         }
     }
@@ -657,11 +690,15 @@ impl ImapClient {
         }
     }
 
-    fn append_sent(&mut self, raw: &str) -> Result<(), String> {
+    fn append_folder(&mut self, folder_imap: &str, flags: &str, raw: &str) -> Result<(), String> {
         self.ensure_folders();
         let tag = self.next_tag();
-        write!(self.writer, "{tag} APPEND Sent (\\Seen) {{{}}}\r\n", raw.len())
-            .map_err(|e| e.to_string())?;
+        write!(
+            self.writer,
+            "{tag} APPEND {folder_imap} ({flags}) {{{}}}\r\n",
+            raw.len()
+        )
+        .map_err(|e| e.to_string())?;
         self.writer.flush().map_err(|e| e.to_string())?;
         let mut cont = String::new();
         self.reader
@@ -676,6 +713,29 @@ impl ImapClient {
         write!(self.writer, "\r\n").map_err(|e| e.to_string())?;
         self.writer.flush().map_err(|e| e.to_string())?;
         self.read_until_tag(&tag)?;
+        Ok(())
+    }
+
+    fn append_sent(&mut self, raw: &str) -> Result<(), String> {
+        self.append_folder("Sent", "\\Seen", raw)
+    }
+
+    fn append_draft(&mut self, raw: &str) -> Result<(), String> {
+        self.append_folder("Drafts", "\\Draft \\Seen", raw)
+    }
+
+    fn mark_all_read(&mut self, folder_imap: &str) -> Result<(), String> {
+        self.ensure_folders();
+        self.command(&format!("SELECT {folder_imap}"))?;
+        let _ = self.command("STORE 1:* +FLAGS.SILENT (\\Seen)");
+        Ok(())
+    }
+
+    fn empty_folder(&mut self, folder_imap: &str) -> Result<(), String> {
+        self.ensure_folders();
+        self.command(&format!("SELECT {folder_imap}"))?;
+        let _ = self.command("STORE 1:* +FLAGS.SILENT (\\Deleted)");
+        let _ = self.command("EXPUNGE");
         Ok(())
     }
 
@@ -697,6 +757,8 @@ fn maildir_root_for(data_dir: &Path, mb: &MailMailbox) -> PathBuf {
 fn folder_dir_for(maildir_root: &Path, folder: &str) -> PathBuf {
     match folder {
         "sent" => maildir_root.join(".Sent"),
+        "drafts" => maildir_root.join(".Drafts"),
+        "junk" => maildir_root.join(".Junk"),
         "trash" => maildir_root.join(".Trash"),
         _ => maildir_root.to_path_buf(),
     }
@@ -704,7 +766,7 @@ fn folder_dir_for(maildir_root: &Path, folder: &str) -> PathBuf {
 
 fn ensure_maildir_structure(maildir_root: &Path) {
     let vmail_ids = lookup_vmail_uid_gid();
-    for folder in ["inbox", "sent", "trash"] {
+    for folder in ["inbox", "sent", "drafts", "junk", "trash"] {
         let base = folder_dir_for(maildir_root, folder);
         for sub in ["cur", "new", "tmp"] {
             let p = base.join(sub);
@@ -784,11 +846,15 @@ fn count_folder_messages(folder_dir: &Path) -> (usize, usize) {
 fn compute_folder_counts(maildir_root: &Path) -> WebmailFolderCounts {
     let (inbox, inbox_unread) = count_folder_messages(&folder_dir_for(maildir_root, "inbox"));
     let (sent, _) = count_folder_messages(&folder_dir_for(maildir_root, "sent"));
+    let (drafts, _) = count_folder_messages(&folder_dir_for(maildir_root, "drafts"));
+    let (junk, _) = count_folder_messages(&folder_dir_for(maildir_root, "junk"));
     let (trash, _) = count_folder_messages(&folder_dir_for(maildir_root, "trash"));
     WebmailFolderCounts {
         inbox,
         inbox_unread,
         sent,
+        drafts,
+        junk,
         trash,
     }
 }
@@ -1482,6 +1548,42 @@ pub async fn webmail_login_handler(
             .into_response();
     }
 
+    // Enforce RFC 6238 TOTP 2FA when enabled for this mailbox
+    if mb.totp_enabled {
+        let secret_opt = state
+            .secrets
+            .read()
+            .ok()
+            .and_then(|s| s.totp_secrets.get(&mb.address).cloned());
+        if let Some(secret) = secret_opt {
+            let supplied = req.totp_code.as_deref().unwrap_or("").trim();
+            if supplied.is_empty() {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "ok": false,
+                        "authenticated": false,
+                        "totpRequired": true,
+                        "message": "Enter the 6-digit code from your authenticator app."
+                    })),
+                )
+                    .into_response();
+            }
+            if !verify_totp_code(&secret, supplied) {
+                state.webmail_sessions.record_failed_login(&email);
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "ok": false,
+                        "totpRequired": true,
+                        "message": "Invalid 6-digit authenticator code."
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+
     state.webmail_sessions.clear_failed_logins(&email);
     let cookie_val = state
         .webmail_sessions
@@ -1505,6 +1607,7 @@ pub async fn webmail_login_handler(
             "mailbox": mb.address,
             "domain": mb.domain,
             "encrypted": mb.encrypted,
+            "totpEnabled": mb.totp_enabled,
             "message": format!("Signed in to {} (Zero-Access Encrypted Vault)", mb.address)
         })),
     )
@@ -1533,6 +1636,7 @@ pub async fn webmail_me_handler(State(state): State<AppState>, headers: HeaderMa
         "mailbox": mb.address,
         "domain": mb.domain,
         "encrypted": mb.encrypted,
+        "totpEnabled": mb.totp_enabled,
         "quotaGb": mb.quota_gb,
         "usedMb": mb.used_mb
     }))
@@ -2613,5 +2717,277 @@ pub async fn send_message_handler(
                 format!("Delivered locally to {}", all_rcpts.join(", "))
             }
         })),
+    )
+}
+
+// ---------- Per-Mailbox 2FA TOTP (RFC 6238), Drafts & Bulk Folder Operations ----------
+
+pub async fn webmail_totp_setup_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    let (_sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let secret = generate_totp_secret_base32();
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.totp_pending.insert(mb.address.clone(), secret.clone());
+        let _ = state.persist_secrets(&sec);
+    }
+    let otpauth_uri = format!(
+        "otpauth://totp/vPanel%20Webmail:{}?secret={secret}&issuer=vPanel%20Webmail&digits=6&period=30",
+        mb.address
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "secret": secret,
+            "otpauthUri": otpauth_uri,
+            "message": "Add this secret to Google Authenticator / 1Password / Bitwarden and verify with a 6-digit code."
+        })),
+    )
+}
+
+pub async fn webmail_totp_verify_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<WebmailTotpVerifyRequest>,
+) -> (StatusCode, Json<Value>) {
+    let (_sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let pending = state
+        .secrets
+        .read()
+        .ok()
+        .and_then(|s| s.totp_pending.get(&mb.address).cloned());
+    let Some(secret) = pending else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "No pending 2FA setup found. Click Setup 2FA first." })),
+        );
+    };
+    if !verify_totp_code(&secret, &req.code) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "message": "Invalid 6-digit authenticator code." })),
+        );
+    }
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.totp_pending.remove(&mb.address);
+        sec.totp_secrets.insert(mb.address.clone(), secret);
+        let _ = state.persist_secrets(&sec);
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        if let Some(m) = guard.mailboxes.iter_mut().find(|m| m.address == mb.address) {
+            m.totp_enabled = true;
+        }
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Enabled RFC 6238 TOTP 2FA on Webmail account {}", mb.address),
+        );
+        let _ = state.persist_state(&guard);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "totpEnabled": true, "message": "2FA Authenticator enabled for your mailbox." })),
+    )
+}
+
+pub async fn webmail_totp_disable_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<WebmailTotpDisableRequest>,
+) -> (StatusCode, Json<Value>) {
+    let (_sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let (pw_ok, totp_ok) = state
+        .secrets
+        .read()
+        .ok()
+        .map(|s| {
+            let p = s
+                .hashes
+                .get(&mb.address)
+                .is_some_and(|h| verify_mailbox_password(&req.password, h));
+            let t = s
+                .totp_secrets
+                .get(&mb.address)
+                .is_some_and(|sec| verify_totp_code(sec, &req.code));
+            (p, t)
+        })
+        .unwrap_or((false, false));
+    if !pw_ok || !totp_ok {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "message": "Invalid mailbox password or 6-digit 2FA code." })),
+        );
+    }
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.totp_secrets.remove(&mb.address);
+        sec.totp_pending.remove(&mb.address);
+        let _ = state.persist_secrets(&sec);
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        if let Some(m) = guard.mailboxes.iter_mut().find(|m| m.address == mb.address) {
+            m.totp_enabled = false;
+        }
+        let _ = state.persist_state(&guard);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "totpEnabled": false, "message": "2FA Authenticator disabled for this mailbox." })),
+    )
+}
+
+pub async fn webmail_save_draft_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SaveDraftRequest>,
+) -> (StatusCode, Json<Value>) {
+    let (sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let to = req.to.unwrap_or_default().replace(['\r', '\n'], "").trim().to_string();
+    let cc = req.cc.unwrap_or_default().replace(['\r', '\n'], "").trim().to_string();
+    let subject = req.subject.unwrap_or_default().replace(['\r', '\n'], "").trim().to_string();
+    let body = req.body.unwrap_or_default();
+    let date_hdr = Utc::now().to_rfc2822();
+    let rnd: u64 = OsRng.next_u64();
+    let msg_id = format!("<draft.{}.{rnd:016x}@{}>", Utc::now().timestamp_millis(), mb.domain);
+    let mut raw = format!(
+        "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {date_hdr}\r\nMessage-ID: {msg_id}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n",
+        mb.address,
+        if to.is_empty() { "(no recipient)" } else { &to },
+        if subject.is_empty() { "(Draft)" } else { &subject }
+    );
+    if !cc.is_empty() {
+        raw.push_str(&format!("Cc: {cc}\r\n"));
+    }
+    raw.push_str("\r\n");
+    for line in body.split('\n') {
+        raw.push_str(line.trim_end_matches('\r'));
+        raw.push_str("\r\n");
+    }
+
+    let counts = if let Ok(mut imap) = ImapClient::connect_and_login(&sess.mailbox, &sess.imap_password) {
+        let _ = imap.append_draft(&raw);
+        let c = imap.folder_counts();
+        imap.logout();
+        c
+    } else {
+        let root = maildir_root_for(&state.data_dir, &mb);
+        ensure_maildir_structure(&root);
+        let _ = write_maildir_file(&folder_dir_for(&root, "drafts").join("cur"), ":2,DS", &raw);
+        compute_folder_counts(&root)
+    };
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "counts": counts,
+            "message": "Draft saved (encrypted at rest in Drafts)"
+        })),
+    )
+}
+
+pub async fn webmail_mark_all_read_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(folder_raw): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let (sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let folder = match normalize_folder(Some(&folder_raw)) {
+        Ok(f) => f,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+
+    let counts = if let Ok(mut imap) = ImapClient::connect_and_login(&sess.mailbox, &sess.imap_password) {
+        let _ = imap.mark_all_read(imap_folder_name(folder));
+        let c = imap.folder_counts();
+        imap.logout();
+        c
+    } else {
+        let root = maildir_root_for(&state.data_dir, &mb);
+        ensure_maildir_structure(&root);
+        let dir = folder_dir_for(&root, folder);
+        for (sub, in_new) in [("new", true), ("cur", false)] {
+            if let Ok(entries) = fs::read_dir(dir.join(sub)) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if let Some(name) = entry.file_name().to_str() {
+                        if path.is_file() && is_unread_entry(in_new, name) {
+                            let _ = set_message_seen_state(&dir, &path, in_new, name, true);
+                        }
+                    }
+                }
+            }
+        }
+        compute_folder_counts(&root)
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "counts": counts, "message": format!("Marked all messages in {folder} as read") })),
+    )
+}
+
+pub async fn webmail_empty_folder_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AxumPath(folder_raw): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let (sess, mb) = match require_webmail_session(&state, &headers) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let folder = match normalize_folder(Some(&folder_raw)) {
+        Ok(f) => f,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+    if !matches!(folder, "trash" | "junk") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "message": "Bulk empty is only permitted for Trash and Junk folders." })),
+        );
+    }
+
+    let counts = if let Ok(mut imap) = ImapClient::connect_and_login(&sess.mailbox, &sess.imap_password) {
+        let _ = imap.empty_folder(imap_folder_name(folder));
+        let c = imap.folder_counts();
+        imap.logout();
+        c
+    } else {
+        let root = maildir_root_for(&state.data_dir, &mb);
+        ensure_maildir_structure(&root);
+        let dir = folder_dir_for(&root, folder);
+        for sub in ["new", "cur"] {
+            if let Ok(entries) = fs::read_dir(dir.join(sub)) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+        }
+        compute_folder_counts(&root)
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "counts": counts, "message": format!("Emptied {folder} folder permanently") })),
     )
 }

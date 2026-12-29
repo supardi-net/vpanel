@@ -3327,12 +3327,14 @@ export async function updateLiveMailSmtp(
 	}
 }
 
-export type WebmailFolder = 'inbox' | 'sent' | 'trash';
+export type WebmailFolder = 'inbox' | 'sent' | 'drafts' | 'junk' | 'trash';
 
 export interface WebmailFolderCounts {
 	inbox: number;
 	inboxUnread: number;
 	sent: number;
+	drafts: number;
+	junk: number;
 	trash: number;
 }
 
@@ -3394,6 +3396,7 @@ export interface WebmailSessionMe {
 	mailbox?: string;
 	domain?: string;
 	encrypted?: boolean;
+	totpEnabled?: boolean;
 	quotaGb?: number;
 	usedMb?: number;
 }
@@ -3413,9 +3416,11 @@ export async function fetchLiveWebmailMe(base: string): Promise<WebmailSessionMe
 
 export async function loginLiveWebmail(
 	base: string,
-	payload: { email: string; password: string }
+	payload: { email: string; password: string; totpCode?: string }
 ): Promise<{
 	ok: boolean;
+	totpRequired?: boolean;
+	totpEnabled?: boolean;
 	mailbox?: string;
 	domain?: string;
 	encrypted?: boolean;
@@ -3430,6 +3435,8 @@ export async function loginLiveWebmail(
 		});
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
+			totpRequired?: boolean;
+			totpEnabled?: boolean;
 			mailbox?: string;
 			domain?: string;
 			encrypted?: boolean;
@@ -3437,6 +3444,8 @@ export async function loginLiveWebmail(
 		};
 		return {
 			ok: res.ok && data.ok === true,
+			totpRequired: data.totpRequired === true,
+			totpEnabled: data.totpEnabled === true,
 			mailbox: data.mailbox,
 			domain: data.domain,
 			encrypted: data.encrypted,
@@ -3444,6 +3453,150 @@ export async function loginLiveWebmail(
 		};
 	} catch {
 		return { ok: false, message: 'Could not reach standalone Webmail service' };
+	}
+}
+
+export async function setupLiveWebmailTotp(
+	base: string
+): Promise<{ ok: boolean; secret?: string; otpauthUri?: string; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/totp/setup`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			secret?: string;
+			otpauthUri?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			secret: data.secret,
+			otpauthUri: data.otpauthUri,
+			message: data.message ?? (res.ok ? '2FA secret generated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error setting up 2FA' };
+	}
+}
+
+export async function verifyLiveWebmailTotp(
+	base: string,
+	code: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/totp/verify`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ code })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? '2FA enabled' : `Verification failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error verifying 2FA code' };
+	}
+}
+
+export async function disableLiveWebmailTotp(
+	base: string,
+	payload: { password: string; code: string }
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/totp/disable`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? '2FA disabled' : `Disable failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error disabling 2FA' };
+	}
+}
+
+export async function saveLiveWebmailDraft(
+	base: string,
+	payload: { to?: string; cc?: string; subject?: string; body?: string }
+): Promise<{ ok: boolean; counts?: WebmailFolderCounts; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/drafts`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			counts: data.counts,
+			message: data.message ?? (res.ok ? 'Draft saved' : `Save failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving draft' };
+	}
+}
+
+export async function markAllLiveWebmailRead(
+	base: string,
+	folder: WebmailFolder
+): Promise<{ ok: boolean; counts?: WebmailFolderCounts; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/folders/${encodeURIComponent(folder)}/mark-all-read`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			counts: data.counts,
+			message: data.message ?? (res.ok ? 'Marked all read' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error marking messages read' };
+	}
+}
+
+export async function emptyLiveWebmailFolder(
+	base: string,
+	folder: 'trash' | 'junk'
+): Promise<{ ok: boolean; counts?: WebmailFolderCounts; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/folders/${encodeURIComponent(folder)}/empty`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			counts: data.counts,
+			message: data.message ?? (res.ok ? `Emptied ${folder}` : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: `Network error emptying ${folder}` };
 	}
 }
 

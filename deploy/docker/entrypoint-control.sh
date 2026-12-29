@@ -127,10 +127,12 @@ fi
 if command -v postfix >/dev/null 2>&1 && command -v dovecot >/dev/null 2>&1; then
   MAIL_DATA_DIR="${PLUGINS_DIR}/installed/mail-suite/data"
   mkdir -p "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/opendkim" \
-           "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs"
+           "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs" "${MAIL_DATA_DIR}/mta-sts" \
+           "${MAIL_DATA_DIR}/rspamd"
   chmod 755 "${PLUGINS_DIR}" "${PLUGINS_DIR}/installed" "${PLUGINS_DIR}/installed/mail-suite" \
             "${MAIL_DATA_DIR}" "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" \
-            "${MAIL_DATA_DIR}/opendkim" "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
+            "${MAIL_DATA_DIR}/opendkim" "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs" \
+            "${MAIL_DATA_DIR}/mta-sts" "${MAIL_DATA_DIR}/rspamd" 2>/dev/null || true
   chown -R vmail:vmail "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
 
   touch "${MAIL_DATA_DIR}/postfix/virtual_mailbox_domains" \
@@ -170,11 +172,10 @@ EOF
   postconf -e "smtpd_sasl_auth_enable = yes"
   postconf -e "smtpd_recipient_restrictions = permit_sasl_authenticated, permit_mynetworks, reject_unauth_destination"
   postconf -e "maillog_file = /var/log/mail.log"
+  # Configure real Rspamd live milter (:11332) + controller API (:11334)
+  MILTERS=""
   if command -v opendkim >/dev/null 2>&1; then
-    postconf -e "milter_protocol = 6"
-    postconf -e "milter_default_action = accept"
-    postconf -e "smtpd_milters = inet:127.0.0.1:8891"
-    postconf -e "non_smtpd_milters = inet:127.0.0.1:8891"
+    MILTERS="inet:127.0.0.1:8891"
     cat > /etc/opendkim.conf <<EOF
 Syslog                  no
 LogWhy                  yes
@@ -196,6 +197,81 @@ EOF
     mkdir -p /run/opendkim
     chown opendkim:opendkim /run/opendkim 2>/dev/null || true
     opendkim -x /etc/opendkim.conf >/dev/null 2>&1 || true
+  fi
+
+  if command -v rspamd >/dev/null 2>&1; then
+    mkdir -p /etc/rspamd/local.d /run/rspamd /var/lib/rspamd
+    chown -R _rspamd:_rspamd /run/rspamd /var/lib/rspamd 2>/dev/null || true
+    cat > /etc/rspamd/local.d/worker-proxy.inc <<'EOF'
+bind_socket = "127.0.0.1:11332";
+milter = yes;
+timeout = 120s;
+upstream "local" {
+  default = yes;
+  self_scan = yes;
+}
+EOF
+    cat > /etc/rspamd/local.d/worker-controller.inc <<'EOF'
+bind_socket = "127.0.0.1:11334";
+secure_ip = "127.0.0.1";
+EOF
+    cat > /etc/rspamd/local.d/milter_headers.conf <<'EOF'
+extended_spam_headers = true;
+EOF
+    if [[ ! -f /etc/rspamd/local.d/actions.conf ]]; then
+      cat > /etc/rspamd/local.d/actions.conf <<'EOF'
+reject = 15.0;
+add_header = 6.0;
+greylist = 4.0;
+EOF
+    fi
+    rspamd -u _rspamd -g _rspamd -c /etc/rspamd/rspamd.conf >/dev/null 2>&1 || true
+    if [[ -n "$MILTERS" ]]; then
+      MILTERS="${MILTERS}, inet:127.0.0.1:11332"
+    else
+      MILTERS="inet:127.0.0.1:11332"
+    fi
+  fi
+
+  if [[ -n "$MILTERS" ]]; then
+    postconf -e "milter_protocol = 6"
+    postconf -e "milter_default_action = accept"
+    postconf -e "smtpd_milters = ${MILTERS}"
+    postconf -e "non_smtpd_milters = ${MILTERS}"
+  fi
+
+  # Enable Postfix postscreen anti-botnet shield on port 25 (RFC 5321 pre-greeting & pipelining checks)
+  postconf -e "postscreen_access_list = permit_mynetworks"
+  postconf -e "postscreen_greet_action = enforce"
+  postconf -e "postscreen_pipelining_enable = yes"
+  postconf -e "postscreen_non_smtp_command_enable = yes"
+  postconf -e "postscreen_bare_newline_enable = yes"
+  postconf -M smtp/inet="smtp inet n - n - 1 postscreen"
+  postconf -M smtpd/pass="smtpd pass - - n - - smtpd"
+  postconf -M dnsblog/unix="dnsblog unix - - n - 0 dnsblog"
+  postconf -M tlsproxy/unix="tlsproxy unix - - n - 0 tlsproxy"
+
+  # Serve RFC 8461 MTA-STS policies over HTTPS at https://mta-sts.<domain>/.well-known/mta-sts.txt
+  if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
+    cat > "${CONF_DIR}/02-vpanel-mta-sts.conf" <<EOF
+# Managed by vPanel — RFC 8461 MTA-STS Policy Endpoint for all Mail Domains
+server {
+    listen 443 ssl http2;
+    server_name ~^mta-sts\.(?<mta_sts_domain>[a-z0-9.-]+)\$;
+    ssl_certificate ${CERTS_DIR}/wildcard.crt;
+    ssl_certificate_key ${CERTS_DIR}/wildcard.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    location = /.well-known/mta-sts.txt {
+        default_type text/plain;
+        alias ${MAIL_DATA_DIR}/mta-sts/\$mta_sts_domain/mta-sts.txt;
+    }
+    location / {
+        return 404;
+    }
+}
+EOF
+    nginx -s reload >/dev/null 2>&1 || true
   fi
   if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
     postconf -e "smtpd_tls_cert_file = ${CERTS_DIR}/wildcard.crt"

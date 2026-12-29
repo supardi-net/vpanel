@@ -6,17 +6,23 @@
 		createLiveWebmailSieveRule,
 		deleteLiveWebmailMessage,
 		deleteLiveWebmailSieveRule,
+		disableLiveWebmailTotp,
+		emptyLiveWebmailFolder,
 		fetchLiveWebmailMe,
 		fetchLiveWebmailMessage,
 		fetchLiveWebmailMessages,
 		fetchLiveWebmailSieve,
 		loginLiveWebmail,
 		logoutLiveWebmail,
+		markAllLiveWebmailRead,
 		markLiveWebmailRead,
 		recoverLiveWebmailWithKey,
 		resolveLiveApiBase,
 		saveLiveWebmailAutoResponder,
+		saveLiveWebmailDraft,
 		sendLiveWebmailMessage,
+		setupLiveWebmailTotp,
+		verifyLiveWebmailTotp,
 		webmailAttachmentDownloadUrl,
 		type LiveMailSieveRule,
 		type WebmailFolder,
@@ -30,9 +36,12 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		AlertTriangle,
+		CheckCheck,
 		Code2,
 		Copy,
 		Download,
+		FileEdit,
 		Filter,
 		Inbox,
 		KeyRound,
@@ -51,6 +60,7 @@
 		Send,
 		Settings,
 		ShieldCheck,
+		Smartphone,
 		Sun,
 		Trash2,
 		X
@@ -147,6 +157,7 @@
 	let authenticated = $state(false);
 	let signedInMailbox = $state('');
 	let mailboxEncrypted = $state(true);
+	let mailboxTotpEnabled = $state(false);
 	let quotaGb = $state(5);
 	let usedMb = $state(0);
 
@@ -154,8 +165,19 @@
 	let authTab = $state<'login' | 'recover'>('login');
 	let loginEmail = $state('');
 	let loginPassword = $state('');
+	let loginTotpCode = $state('');
+	let loginTotpRequired = $state(false);
 	let loginError = $state('');
 	let loggingIn = $state(false);
+
+	// Per-mailbox 2FA TOTP self-service state
+	let totpSetupSecret = $state<string | null>(null);
+	let totpSetupUri = $state<string | null>(null);
+	let totpVerifyCode = $state('');
+	let totpDisablePw = $state('');
+	let totpDisableCode = $state('');
+	let totpBusy = $state(false);
+	let savingDraft = $state(false);
 
 	// Recovery form state
 	let recoverEmail = $state('');
@@ -171,7 +193,14 @@
 	let loadingList = $state(false);
 	let loadingMessage = $state(false);
 	let sending = $state(false);
-	let counts = $state<WebmailFolderCounts>({ inbox: 0, inboxUnread: 0, sent: 0, trash: 0 });
+	let counts = $state<WebmailFolderCounts>({
+		inbox: 0,
+		inboxUnread: 0,
+		sent: 0,
+		drafts: 0,
+		junk: 0,
+		trash: 0
+	});
 	let messages = $state<WebmailMessageSummary[]>([]);
 	let selectedId = $state<string | null>(null);
 	let activeDetail = $state<WebmailMessageDetail | null>(null);
@@ -270,6 +299,8 @@
 			inbox: inboxList.length,
 			inboxUnread: inboxList.filter((m) => m.unread).length,
 			sent: list.filter((m) => m.folder === 'sent').length,
+			drafts: list.filter((m) => m.folder === 'drafts').length,
+			junk: list.filter((m) => m.folder === 'junk').length,
 			trash: list.filter((m) => m.folder === 'trash').length
 		};
 	}
@@ -297,6 +328,7 @@
 					authenticated = true;
 					signedInMailbox = me.mailbox;
 					mailboxEncrypted = me.encrypted !== false;
+					mailboxTotpEnabled = me.totpEnabled === true;
 					quotaGb = me.quotaGb ?? 5;
 					usedMb = me.usedMb ?? 0;
 				}
@@ -390,8 +422,17 @@
 
 		if (liveMode && apiBase !== null) {
 			loggingIn = true;
-			const res = await loginLiveWebmail(apiBase, { email, password: loginPassword });
+			const res = await loginLiveWebmail(apiBase, {
+				email,
+				password: loginPassword,
+				totpCode: loginTotpRequired ? loginTotpCode.trim() : undefined
+			});
 			loggingIn = false;
+			if (res.totpRequired && !res.ok) {
+				loginTotpRequired = true;
+				loginError = res.message;
+				return;
+			}
 			if (!res.ok || !res.mailbox) {
 				loginError = res.message;
 				return;
@@ -399,7 +440,10 @@
 			authenticated = true;
 			signedInMailbox = res.mailbox;
 			mailboxEncrypted = res.encrypted !== false;
+			mailboxTotpEnabled = res.totpEnabled === true;
 			loginPassword = '';
+			loginTotpCode = '';
+			loginTotpRequired = false;
 			toastStore.push(`Signed in to ${res.mailbox}`, {
 				description: 'Zero-Access encrypted mailbox unlocked in RAM.',
 				tone: 'ok'
@@ -712,6 +756,182 @@
 		await loadMessages(activeFolder, searchQuery);
 	}
 
+	async function handleSaveDraft() {
+		if (!composeTo.trim() && !composeSubject.trim() && !composeBody.trim()) {
+			composeError = 'Write a recipient, subject, or message before saving a draft.';
+			return;
+		}
+		if (liveMode && apiBase !== null) {
+			savingDraft = true;
+			const res = await saveLiveWebmailDraft(apiBase, {
+				to: composeTo.trim(),
+				cc: composeCc.trim(),
+				subject: composeSubject.trim(),
+				body: composeBody
+			});
+			savingDraft = false;
+			if (!res.ok) {
+				composeError = res.message;
+				return;
+			}
+			if (res.counts) counts = res.counts;
+			composeOpen = false;
+			toastStore.push('Draft saved (encrypted in Drafts)', { tone: 'ok' });
+			if (activeFolder === 'drafts') await loadMessages('drafts', searchQuery);
+			return;
+		}
+		const now = Math.floor(Date.now() / 1000);
+		const draftMsg: WebmailMessageDetail = {
+			id: `mock-draft-${Date.now()}`,
+			folder: 'drafts',
+			from: signedInMailbox,
+			to: composeTo.trim() || '(no recipient)',
+			cc: composeCc.trim(),
+			subject: composeSubject.trim() || '(Draft)',
+			date: 'Just now',
+			timestamp: now,
+			messageId: `<draft.${now}@vpanel.dev>`,
+			textBody: composeBody,
+			htmlBody: null,
+			unread: false,
+			hasDkim: false,
+			headers: [],
+			rawHeaders: `From: ${signedInMailbox}\nTo: ${composeTo.trim()}\nSubject: ${composeSubject.trim()}`,
+			attachments: [],
+			sizeBytes: composeBody.length + 128
+		};
+		mockMessages[signedInMailbox] = [draftMsg, ...ensureMockSeed(signedInMailbox)];
+		counts = computeMockCounts(signedInMailbox);
+		composeOpen = false;
+		toastStore.push('Draft saved', { tone: 'ok' });
+		if (activeFolder === 'drafts') await loadMessages('drafts', searchQuery);
+	}
+
+	function resumeDraft(detail: WebmailMessageDetail) {
+		composeError = '';
+		toTouched = false;
+		subjectTouched = false;
+		composeAttachments = [];
+		composeTo = detail.to === '(no recipient)' ? '' : detail.to;
+		composeCc = detail.cc;
+		composeSubject = detail.subject === '(Draft)' ? '' : detail.subject;
+		composeBody = detail.textBody;
+		composeInReplyTo = undefined;
+		composeOpen = true;
+	}
+
+	async function handleMarkAllRead() {
+		if (liveMode && apiBase !== null) {
+			const res = await markAllLiveWebmailRead(apiBase, activeFolder);
+			if (res.ok) {
+				if (res.counts) counts = res.counts;
+				messages = messages.map((m) => ({ ...m, unread: false }));
+				toastStore.push(res.message, { tone: 'ok' });
+			}
+			return;
+		}
+		for (const m of ensureMockSeed(signedInMailbox)) {
+			if (m.folder === activeFolder) m.unread = false;
+		}
+		counts = computeMockCounts(signedInMailbox);
+		messages = messages.map((m) => ({ ...m, unread: false }));
+		toastStore.push(`Marked all messages in ${activeFolder} as read`, { tone: 'ok' });
+	}
+
+	async function handleEmptyFolder(folder: 'trash' | 'junk') {
+		const ok = await confirmStore.ask({
+			title: `Empty ${folder === 'trash' ? 'Trash' : 'Junk'} Permanently?`,
+			description: `Permanently deletes every encrypted message in ${folder}. This action cannot be undone.`,
+			target: `${signedInMailbox} / ${folder}`,
+			confirmLabel: `Empty ${folder === 'trash' ? 'Trash' : 'Junk'}`
+		});
+		if (!ok) return;
+		if (liveMode && apiBase !== null) {
+			const res = await emptyLiveWebmailFolder(apiBase, folder);
+			if (res.ok) {
+				if (res.counts) counts = res.counts;
+				selectedId = null;
+				activeDetail = null;
+				toastStore.push(res.message, { tone: 'info' });
+				await loadMessages(activeFolder, searchQuery);
+			}
+			return;
+		}
+		mockMessages[signedInMailbox] = ensureMockSeed(signedInMailbox).filter((m) => m.folder !== folder);
+		selectedId = null;
+		activeDetail = null;
+		counts = computeMockCounts(signedInMailbox);
+		toastStore.push(`Emptied ${folder}`, { tone: 'info' });
+		await loadMessages(activeFolder, searchQuery);
+	}
+
+	async function handleSetupTotp() {
+		if (liveMode && apiBase !== null) {
+			totpBusy = true;
+			const res = await setupLiveWebmailTotp(apiBase);
+			totpBusy = false;
+			if (res.ok && res.secret) {
+				totpSetupSecret = res.secret;
+				totpSetupUri = res.otpauthUri ?? null;
+				toastStore.push('2FA Secret Generated', { description: res.message, tone: 'ok' });
+			} else {
+				toastStore.push(res.message, { tone: 'danger' });
+			}
+			return;
+		}
+		totpSetupSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+		totpSetupUri = `otpauth://totp/vPanel%20Webmail:${signedInMailbox}?secret=${totpSetupSecret}&issuer=vPanel%20Webmail`;
+	}
+
+	async function handleVerifyTotp(e: SubmitEvent) {
+		e.preventDefault();
+		if (liveMode && apiBase !== null) {
+			totpBusy = true;
+			const res = await verifyLiveWebmailTotp(apiBase, totpVerifyCode.trim());
+			totpBusy = false;
+			if (res.ok) {
+				mailboxTotpEnabled = true;
+				totpSetupSecret = null;
+				totpSetupUri = null;
+				totpVerifyCode = '';
+				toastStore.push(res.message, { tone: 'ok' });
+			} else {
+				toastStore.push(res.message, { tone: 'danger' });
+			}
+			return;
+		}
+		mailboxTotpEnabled = true;
+		totpSetupSecret = null;
+		totpSetupUri = null;
+		totpVerifyCode = '';
+		toastStore.push('2FA Authenticator enabled (demo)', { tone: 'ok' });
+	}
+
+	async function handleDisableTotp(e: SubmitEvent) {
+		e.preventDefault();
+		if (liveMode && apiBase !== null) {
+			totpBusy = true;
+			const res = await disableLiveWebmailTotp(apiBase, {
+				password: totpDisablePw,
+				code: totpDisableCode.trim()
+			});
+			totpBusy = false;
+			if (res.ok) {
+				mailboxTotpEnabled = false;
+				totpDisablePw = '';
+				totpDisableCode = '';
+				toastStore.push(res.message, { tone: 'info' });
+			} else {
+				toastStore.push(res.message, { tone: 'danger' });
+			}
+			return;
+		}
+		mailboxTotpEnabled = false;
+		totpDisablePw = '';
+		totpDisableCode = '';
+		toastStore.push('2FA Authenticator disabled (demo)', { tone: 'info' });
+	}
+
 	async function openSettingsModal() {
 		settingsOpen = true;
 		settingsTab = 'security';
@@ -1009,6 +1229,24 @@
 							/>
 						</div>
 
+						{#if loginTotpRequired}
+							<div class="space-y-1">
+								<label for="wm-totp" class="block font-medium">6-Digit 2FA Authenticator Code</label>
+								<input
+									id="wm-totp"
+									type="text"
+									inputmode="numeric"
+									pattern="[0-9]{6}"
+									maxlength="6"
+									required
+									autocomplete="one-time-code"
+									bind:value={loginTotpCode}
+									placeholder="123456"
+									class="vp-input w-full font-mono tracking-widest"
+								/>
+							</div>
+						{/if}
+
 						<button
 							type="submit"
 							class="vp-btn vp-btn-primary w-full justify-center py-2.5 text-xs"
@@ -1130,6 +1368,8 @@
 					{#each [
 						{ id: 'inbox' as const, label: 'Inbox', count: counts.inbox, unread: counts.inboxUnread, icon: Inbox },
 						{ id: 'sent' as const, label: 'Sent', count: counts.sent, unread: 0, icon: Send },
+						{ id: 'drafts' as const, label: 'Drafts', count: counts.drafts, unread: 0, icon: FileEdit },
+						{ id: 'junk' as const, label: 'Junk', count: counts.junk, unread: 0, icon: AlertTriangle },
 						{ id: 'trash' as const, label: 'Trash', count: counts.trash, unread: 0, icon: Trash2 }
 					] as f (f.id)}
 						<button
@@ -1178,6 +1418,27 @@
 						<RefreshCw size={13} />
 						Refresh
 					</button>
+					{#if activeFolder === 'inbox' || activeFolder === 'junk'}
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary text-xs"
+							onclick={() => void handleMarkAllRead()}
+						>
+							<CheckCheck size={13} />
+							Mark All Read
+						</button>
+					{/if}
+					{#if activeFolder === 'trash' || activeFolder === 'junk'}
+						<button
+							type="button"
+							class="vp-btn vp-btn-ghost text-xs"
+							style="color: var(--danger);"
+							onclick={() => void handleEmptyFolder(activeFolder === 'trash' ? 'trash' : 'junk')}
+						>
+							<Trash2 size={13} />
+							Empty {activeFolder === 'trash' ? 'Trash' : 'Junk'}
+						</button>
+					{/if}
 				</div>
 			</div>
 
@@ -1269,14 +1530,25 @@
 					{:else}
 						<div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
 							<div class="flex flex-wrap items-center gap-1.5">
-								<button
-									type="button"
-									class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
-									onclick={() => activeDetail && openCompose(activeDetail)}
-								>
-									<Reply size={12} />
-									Reply
-								</button>
+								{#if activeFolder === 'drafts'}
+									<button
+										type="button"
+										class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+										onclick={() => activeDetail && resumeDraft(activeDetail)}
+									>
+										<FileEdit size={12} />
+										Resume Draft
+									</button>
+								{:else}
+									<button
+										type="button"
+										class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+										onclick={() => activeDetail && openCompose(activeDetail)}
+									>
+										<Reply size={12} />
+										Reply
+									</button>
+								{/if}
 								<button
 									type="button"
 									class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
@@ -1494,6 +1766,15 @@
 			Cancel
 		</button>
 		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			disabled={savingDraft || sending}
+			onclick={() => void handleSaveDraft()}
+		>
+			<FileEdit size={13} />
+			{savingDraft ? 'Saving…' : 'Save Draft'}
+		</button>
+		<button
 			type="submit"
 			form="standalone-webmail-compose"
 			class="vp-btn vp-btn-primary"
@@ -1603,6 +1884,95 @@
 					</button>
 				</div>
 			</form>
+
+			<!-- Per-Mailbox RFC 6238 TOTP 2FA Section -->
+			<div class="vp-card-subtle space-y-3 p-4">
+				<div class="flex items-center justify-between gap-2">
+					<div class="flex items-center gap-2">
+						<Smartphone size={15} style="color: var(--accent);" />
+						<div>
+							<p class="font-semibold">Two-Factor Authentication (RFC 6238 TOTP)</p>
+							<p style="color: var(--text-secondary);">
+								Require a 6-digit authenticator code (Google Authenticator, 1Password, Bitwarden) on every Webmail sign-in.
+							</p>
+						</div>
+					</div>
+					<Badge tone={mailboxTotpEnabled ? 'ok' : 'neutral'} dot>
+						{mailboxTotpEnabled ? '2FA Enabled' : '2FA Off'}
+					</Badge>
+				</div>
+
+				{#if mailboxTotpEnabled}
+					<form onsubmit={handleDisableTotp} class="grid gap-2.5 sm:grid-cols-3 items-end">
+						<label class="block space-y-1 font-medium">
+							<span>Mailbox Password</span>
+							<input type="password" required bind:value={totpDisablePw} class="vp-input w-full" />
+						</label>
+						<label class="block space-y-1 font-medium">
+							<span>Current 6-Digit Code</span>
+							<input
+								type="text"
+								inputmode="numeric"
+								maxlength="6"
+								required
+								bind:value={totpDisableCode}
+								placeholder="123456"
+								class="vp-input w-full font-mono"
+							/>
+						</label>
+						<button type="submit" class="vp-btn vp-btn-secondary text-xs" disabled={totpBusy}>
+							Disable 2FA
+						</button>
+					</form>
+				{:else if totpSetupSecret}
+					<div class="space-y-2.5">
+						<div class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-xs" style="background: var(--bg-surface); border-color: var(--border-subtle);">
+							<span class="select-all break-all font-semibold">{totpSetupSecret}</span>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2 py-1 text-xs shrink-0"
+								onclick={() => totpSetupSecret && void copyText(totpSetupSecret, '2FA Secret')}
+							>
+								<Copy size={12} />
+								Copy Secret
+							</button>
+						</div>
+						{#if totpSetupUri}
+							<div class="flex items-center justify-between gap-2 text-[11px]" style="color: var(--text-secondary);">
+								<span class="truncate font-mono">{totpSetupUri}</span>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost px-2 py-0.5 text-[11px] shrink-0"
+									onclick={() => totpSetupUri && void copyText(totpSetupUri, 'otpauth URI')}
+								>
+									Copy URI
+								</button>
+							</div>
+						{/if}
+						<form onsubmit={handleVerifyTotp} class="flex flex-wrap gap-2">
+							<input
+								type="text"
+								inputmode="numeric"
+								maxlength="6"
+								required
+								bind:value={totpVerifyCode}
+								placeholder="Enter 6-digit code to activate"
+								class="vp-input flex-1 font-mono"
+							/>
+							<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={totpBusy}>
+								Verify &amp; Enable 2FA
+							</button>
+						</form>
+					</div>
+				{:else}
+					<div class="flex justify-end">
+						<button type="button" class="vp-btn vp-btn-secondary text-xs" disabled={totpBusy} onclick={() => void handleSetupTotp()}>
+							<Smartphone size={13} />
+							Setup 2FA Authenticator
+						</button>
+					</div>
+				{/if}
+			</div>
 		{:else if loadingSieve}
 			<div class="space-y-2" aria-busy="true">
 				<div class="vp-skeleton h-10 w-full rounded"></div>

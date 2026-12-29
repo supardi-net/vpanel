@@ -7,6 +7,7 @@
 //! DNS verification probes, and Postfix queue controls with zero `sh -c` shell interpolation.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -27,9 +28,11 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
+use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha1::Sha1;
 use tokio::net::UnixListener;
 use tracing::info;
 
@@ -58,6 +61,18 @@ struct MailDnsVerified {
     dmarc: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_mta_sts_mode() -> String {
+    "enforce".to_string()
+}
+
+fn default_mta_sts_id() -> String {
+    "2026122901".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MailDomain {
@@ -73,6 +88,10 @@ struct MailDomain {
     dns_verified: MailDnsVerified,
     status: String, // "active" | "pending-dns"
     created_at: String,
+    #[serde(default = "default_mta_sts_mode")]
+    mta_sts_mode: String, // "enforce" | "testing" | "none"
+    #[serde(default = "default_mta_sts_id")]
+    mta_sts_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +107,8 @@ struct MailMailbox {
     created_at: String,
     #[serde(default)]
     encrypted: bool,
+    #[serde(default)]
+    totp_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +154,8 @@ struct MailSmtpConfig {
     smtps_port465: bool,
     imaps_port993: bool,
     mta_sts_enabled: bool,
+    #[serde(default = "default_true")]
+    postscreen_enabled: bool,
     max_message_size_mb: u32,
     global_rate_limit_per_hour: u32,
     relay_enabled: bool,
@@ -175,6 +198,17 @@ struct MailSieveRule {
     target: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RspamdLiveStats {
+    connected: bool,
+    scanned: u64,
+    spam: u64,
+    ham: u64,
+    greylisted: u64,
+    rejected: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MailServerData {
@@ -191,6 +225,8 @@ struct MailServerData {
     auto_responders: Vec<MailAutoResponder>,
     #[serde(default)]
     sieve_rules: Vec<MailSieveRule>,
+    #[serde(default)]
+    rspamd_stats: Option<RspamdLiveStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,6 +245,12 @@ struct MailboxSecrets {
     /// address -> AES-256-GCM wrapped unlock secret encrypted under Argon2id(Recovery Key)
     #[serde(default)]
     recovery_vault: std::collections::HashMap<String, RecoveryVaultEntry>,
+    /// address -> active Base32 RFC 6238 TOTP secret
+    #[serde(default)]
+    totp_secrets: std::collections::HashMap<String, String>,
+    /// address -> pending unverified Base32 TOTP secret during enrollment
+    #[serde(default)]
+    totp_pending: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -301,12 +343,14 @@ impl AppState {
         let rspamd_dir = self.data_dir.join("rspamd");
         let opendkim_dir = self.data_dir.join("opendkim");
         let maildirs_root = self.data_dir.join("maildirs");
+        let mta_sts_dir = self.data_dir.join("mta-sts");
         for d in [
             &postfix_dir,
             &dovecot_dir,
             &rspamd_dir,
             &opendkim_dir,
             &maildirs_root,
+            &mta_sts_dir,
         ] {
             fs::create_dir_all(d).map_err(|e| format!("mkdir {} failed: {e}", d.display()))?;
             let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o755));
@@ -472,23 +516,59 @@ impl AppState {
         fs::write(opendkim_dir.join("TrustedHosts"), trusted_hosts)
             .map_err(|e| format!("write opendkim/TrustedHosts failed: {e}"))?;
 
-        // 6. Rspamd anti-spam & DKIM signing config
+        // 6. Rspamd anti-spam & DKIM signing config + live /etc/rspamd/local.d sync
+        let greylist_score = if data.anti_spam.greylisting {
+            (data.anti_spam.add_header_score * 0.65).clamp(2.0, 10.0)
+        } else {
+            999.0
+        };
         let rspamd_actions = format!(
             "# Managed by vpanel-plugin-mail (preset: {})\n\
-             enabled = {};\n\
              reject = {:.1};\n\
              add_header = {:.1};\n\
-             greylist = {};\n\
-             clamav = {};\n",
+             greylist = {:.1};\n",
             data.anti_spam.preset,
-            data.anti_spam.rspamd_enabled,
             data.anti_spam.reject_score,
             data.anti_spam.add_header_score,
-            data.anti_spam.greylisting,
-            data.anti_spam.clamav_enabled
+            greylist_score
         );
-        fs::write(rspamd_dir.join("actions.conf"), rspamd_actions)
+        fs::write(rspamd_dir.join("actions.conf"), &rspamd_actions)
             .map_err(|e| format!("write rspamd/actions.conf failed: {e}"))?;
+        if !cfg!(test) && Path::new("/etc/rspamd/local.d").is_dir() {
+            let _ = fs::write("/etc/rspamd/local.d/actions.conf", &rspamd_actions);
+            let _ = StdCommand::new("pkill").args(["-HUP", "rspamd"]).output();
+        }
+
+        // 6b. Real RFC 8461 MTA-STS Policy files (`/.well-known/mta-sts.txt`) per mail domain
+        for d in &data.domains {
+            let dom_sts_dir = mta_sts_dir.join(&d.domain);
+            let _ = fs::create_dir_all(&dom_sts_dir);
+            let _ = fs::set_permissions(&dom_sts_dir, fs::Permissions::from_mode(0o755));
+            let mode = if !data.smtp.mta_sts_enabled {
+                "none"
+            } else if matches!(d.mta_sts_mode.as_str(), "enforce" | "testing" | "none") {
+                d.mta_sts_mode.as_str()
+            } else {
+                "enforce"
+            };
+            let policy = format!(
+                "version: STSv1\nmode: {mode}\nmx: mail.{}\nmax_age: 604800\n",
+                d.domain
+            );
+            let _ = fs::write(dom_sts_dir.join("mta-sts.txt"), policy);
+        }
+
+        // 6c. Live Postfix postscreen toggle
+        if !cfg!(test) && command_exists("postconf") {
+            let action = if data.smtp.postscreen_enabled {
+                "enforce"
+            } else {
+                "ignore"
+            };
+            let _ = StdCommand::new("postconf")
+                .args(["-e", &format!("postscreen_greet_action = {action}")])
+                .output();
+        }
         fs::write(
             rspamd_dir.join("allowlist.map"),
             format!("{}\n", data.anti_spam.allowlist.join("\n")),
@@ -584,6 +664,7 @@ fn default_mail_state() -> MailServerData {
             smtps_port465: true,
             imaps_port993: true,
             mta_sts_enabled: true,
+            postscreen_enabled: true,
             max_message_size_mb: 25,
             global_rate_limit_per_hour: 300,
             relay_enabled: false,
@@ -602,6 +683,7 @@ fn default_mail_state() -> MailServerData {
         sent24h: 0,
         auto_responders: vec![],
         sieve_rules: vec![],
+        rspamd_stats: None,
     }
 }
 
@@ -908,6 +990,105 @@ pub fn rotate_dovecot_cryptokey_password(
     }
 }
 
+/// RFC 6238 TOTP Base32 secret generator (160-bit) + verifier (±1 30s window).
+pub fn generate_totp_secret_base32() -> String {
+    const B32: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut rng = OsRng;
+    (0..32).map(|_| B32[rng.gen_range(0..32)] as char).collect()
+}
+
+fn base32_decode_rfc4648(input: &str) -> Option<Vec<u8>> {
+    let mut bits: u32 = 0;
+    let mut bit_count: u8 = 0;
+    let mut out = Vec::new();
+    for ch in input.trim().to_ascii_uppercase().chars() {
+        if ch == '=' || ch == ' ' || ch == '-' {
+            continue;
+        }
+        let val = match ch {
+            'A'..='Z' => (ch as u8) - b'A',
+            '2'..='7' => (ch as u8) - b'2' + 26,
+            _ => return None,
+        };
+        bits = (bits << 5) | (val as u32);
+        bit_count += 5;
+        if bit_count >= 8 {
+            bit_count -= 8;
+            out.push(((bits >> bit_count) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub fn totp_code_for_step(secret_b32: &str, time_step: u64) -> Option<String> {
+    let key = base32_decode_rfc4648(secret_b32)?;
+    let mut mac = <Hmac<Sha1> as hmac::Mac>::new_from_slice(&key).ok()?;
+    mac.update(&time_step.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let offset = (digest[19] & 0x0f) as usize;
+    let bin_code = (((digest[offset] & 0x7f) as u32) << 24)
+        | ((digest[offset + 1] as u32) << 16)
+        | ((digest[offset + 2] as u32) << 8)
+        | (digest[offset + 3] as u32);
+    Some(format!("{:06}", bin_code % 1_000_000))
+}
+
+pub fn verify_totp_code(secret_b32: &str, code: &str) -> bool {
+    let clean: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+    if clean.len() != 6 {
+        return false;
+    }
+    let now_step = (Utc::now().timestamp().max(0) as u64) / 30;
+    for delta in [-1i64, 0, 1] {
+        let step = (now_step as i64 + delta).max(0) as u64;
+        if let Some(expected) = totp_code_for_step(secret_b32, step) {
+            if expected == clean {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Queries the local Rspamd controller (`127.0.0.1:11334/stat`) over loopback HTTP/1.0.
+fn query_rspamd_live_stats() -> RspamdLiveStats {
+    if cfg!(test) {
+        return RspamdLiveStats::default();
+    }
+    let Ok(sock) = "127.0.0.1:11334".parse() else {
+        return RspamdLiveStats::default();
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&sock, Duration::from_millis(250)) else {
+        return RspamdLiveStats::default();
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    if stream
+        .write_all(b"GET /stat HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        .is_err()
+    {
+        return RspamdLiveStats::default();
+    }
+    let mut buf = String::new();
+    let _ = stream.read_to_string(&mut buf);
+    let body = buf.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return RspamdLiveStats {
+            connected: true,
+            ..Default::default()
+        };
+    };
+    let actions = &v["actions"];
+    RspamdLiveStats {
+        connected: true,
+        scanned: v["scanned"].as_u64().unwrap_or(0),
+        spam: v["spam_count"].as_u64().unwrap_or(0),
+        ham: v["ham_count"].as_u64().unwrap_or(0),
+        greylisted: actions["greylist"].as_u64().unwrap_or(0),
+        rejected: actions["reject"].as_u64().unwrap_or(0),
+    }
+}
+
 fn generate_strong_password(len: usize) -> String {
     const ALPHABET: &[u8] =
         b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
@@ -1092,6 +1273,10 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
     let rspamd_installed = command_exists("rspamc") || command_exists("rspamd");
     let dkim_milter_active =
         tcp_port_listening("127.0.0.1:8891") || tcp_port_listening("127.0.0.1:11332");
+    let rspamd_stats = query_rspamd_live_stats();
+    let postscreen_active = fs::read_to_string("/etc/postfix/master.cf")
+        .map(|s| s.contains("postscreen"))
+        .unwrap_or(false);
     let domains_count = state.inner.read().map(|d| d.domains.len()).unwrap_or(0);
     let mailboxes_count = state.inner.read().map(|d| d.mailboxes.len()).unwrap_or(0);
 
@@ -1105,6 +1290,9 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
         "opendkimInstalled": opendkim_installed,
         "dkimMilterActive": dkim_milter_active,
         "rspamdInstalled": rspamd_installed,
+        "rspamdMilterActive": tcp_port_listening("127.0.0.1:11332"),
+        "rspamdStats": rspamd_stats,
+        "postscreenActive": postscreen_active,
         "domainsCount": domains_count,
         "mailboxesCount": mailboxes_count,
         "dataDir": state.data_dir.display().to_string()
@@ -1298,6 +1486,13 @@ async fn state_handler(State(state): State<AppState>) -> Json<MailServerData> {
     if let Some(live_queue) = read_live_postfix_queue() {
         data.queue = live_queue;
     }
+    let rstats = query_rspamd_live_stats();
+    if rstats.scanned > 0 {
+        data.spam_blocked_percent =
+            (((rstats.spam + rstats.rejected) as f64 / rstats.scanned as f64) * 1000.0).round()
+                / 10.0;
+    }
+    data.rspamd_stats = Some(rstats);
     Json(data)
 }
 
@@ -1366,6 +1561,8 @@ async fn create_domain_handler(
         },
         status: "pending-dns".to_string(),
         created_at: Utc::now().format("%Y-%m-%d").to_string(),
+        mta_sts_mode: default_mta_sts_mode(),
+        mta_sts_id: Utc::now().format("%Y%m%d%H").to_string(),
     };
 
     {
@@ -1454,6 +1651,7 @@ struct UpdateDomainPolicyRequest {
     max_mailboxes: Option<u32>,
     rate_limit_per_hour: Option<u32>,
     catch_all: Option<bool>,
+    mta_sts_mode: Option<String>,
 }
 
 async fn update_domain_policy_handler(
@@ -1485,6 +1683,12 @@ async fn update_domain_policy_handler(
         }
         if let Some(v) = req.catch_all {
             dom.catch_all = v;
+        }
+        if let Some(mode) = req.mta_sts_mode {
+            if matches!(mode.as_str(), "enforce" | "testing" | "none") {
+                dom.mta_sts_mode = mode;
+                dom.mta_sts_id = Utc::now().format("%Y%m%d%H%M").to_string();
+            }
         }
         let cloned = dom.clone();
         AppState::push_log(
@@ -1773,6 +1977,7 @@ async fn create_mailbox_handler(
             status: "active".to_string(),
             created_at: Utc::now().format("%Y-%m-%d").to_string(),
             encrypted: true,
+            totp_enabled: false,
         };
         guard.mailboxes.insert(0, mb.clone());
         AppState::push_log(
@@ -2636,6 +2841,7 @@ struct UpdateSmtpRequest {
     smtps_port465: Option<bool>,
     imaps_port993: Option<bool>,
     mta_sts_enabled: Option<bool>,
+    postscreen_enabled: Option<bool>,
     max_message_size_mb: Option<u32>,
     global_rate_limit_per_hour: Option<u32>,
     relay_enabled: Option<bool>,
@@ -2669,6 +2875,9 @@ async fn update_smtp_handler(
         }
         if let Some(v) = req.mta_sts_enabled {
             guard.smtp.mta_sts_enabled = v;
+        }
+        if let Some(v) = req.postscreen_enabled {
+            guard.smtp.postscreen_enabled = v;
         }
         if let Some(v) = req.max_message_size_mb {
             guard.smtp.max_message_size_mb = v.clamp(1, 250);
@@ -2741,6 +2950,18 @@ fn build_router(state: AppState) -> Router {
             post(webmail::webmail_change_password_handler),
         )
         .route("/webmail/auth/recover", post(webmail::webmail_recover_handler))
+        .route(
+            "/webmail/auth/totp/setup",
+            post(webmail::webmail_totp_setup_handler),
+        )
+        .route(
+            "/webmail/auth/totp/verify",
+            post(webmail::webmail_totp_verify_handler),
+        )
+        .route(
+            "/webmail/auth/totp/disable",
+            post(webmail::webmail_totp_disable_handler),
+        )
         .route("/webmail/sieve", get(webmail::webmail_get_sieve_handler))
         .route(
             "/webmail/autoresponder",
@@ -2766,6 +2987,15 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/webmail/messages/{id}/attachments/{index}",
             get(webmail::download_attachment_handler),
+        )
+        .route("/webmail/drafts", post(webmail::webmail_save_draft_handler))
+        .route(
+            "/webmail/folders/{folder}/mark-all-read",
+            post(webmail::webmail_mark_all_read_handler),
+        )
+        .route(
+            "/webmail/folders/{folder}/empty",
+            delete(webmail::webmail_empty_folder_handler),
         )
         .route("/webmail/send", post(webmail::send_message_handler))
         .with_state(state)
@@ -3323,6 +3553,146 @@ mod tests {
         )
         .unwrap();
         assert_eq!(del2_body["counts"]["trash"].as_u64(), Some(0));
+
+        // Verify RFC 8461 MTA-STS policy file generated on disk
+        let sts_policy = fs::read_to_string(dir.join("mta-sts/webmail.test/mta-sts.txt"))
+            .expect("mta-sts.txt must be written");
+        assert!(sts_policy.contains("version: STSv1"));
+        assert!(sts_policy.contains("mx: mail.webmail.test"));
+
+        // Save Draft + Bulk Empty Guard (403 on inbox, 200 on trash) + Mark All Read
+        let draft_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/drafts")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::from(
+                        r#"{"to":"alice@webmail.test","subject":"Draft Note","body":"WIP encrypted draft"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft_res.status(), StatusCode::CREATED);
+        let draft_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(draft_res.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(draft_body["counts"]["drafts"].as_u64(), Some(1));
+
+        let empty_inbox = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/webmail/folders/inbox/empty")
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_inbox.status(), StatusCode::FORBIDDEN);
+
+        let empty_trash = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/webmail/folders/trash/empty")
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_trash.status(), StatusCode::OK);
+
+        // Per-mailbox RFC 6238 TOTP 2FA: setup -> verify -> login challenge -> login with code -> disable
+        let totp_setup = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/totp/setup")
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(totp_setup.status(), StatusCode::OK);
+        let setup_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(totp_setup.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let totp_secret = setup_body["secret"].as_str().unwrap().to_string();
+        let step = (Utc::now().timestamp() as u64) / 30;
+        let code = totp_code_for_step(&totp_secret, step).unwrap();
+
+        let totp_verify = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/totp/verify")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::from(format!(r#"{{"code":"{code}"}}"#)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(totp_verify.status(), StatusCode::OK);
+
+        // Login without TOTP code must challenge with totpRequired=true and NO cookie
+        let challenge = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"email":"bob@webmail.test","password":"BobPass#2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(challenge.headers().get(header::SET_COOKIE).is_none());
+        let challenge_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(challenge.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(challenge_body["totpRequired"].as_bool(), Some(true));
+
+        // Login WITH valid 6-digit TOTP code succeeds and sets cookie
+        let with_totp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"email":"bob@webmail.test","password":"BobPass#2026","totpCode":"{code}"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(with_totp.status(), StatusCode::OK);
+        assert!(with_totp.headers().get(header::SET_COOKIE).is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,7 @@
 
 	let enforceTls13 = $state(panelStore.mail.smtp.enforceTls13);
 	let mtaStsEnabled = $state(panelStore.mail.smtp.mtaStsEnabled);
+	let postscreenEnabled = $state(panelStore.mail.smtp.postscreenEnabled ?? true);
 	let maxMessageSizeMb = $state(panelStore.mail.smtp.maxMessageSizeMb);
 	let globalRateLimitPerHour = $state(panelStore.mail.smtp.globalRateLimitPerHour);
 	let relayEnabled = $state(panelStore.mail.smtp.relayEnabled);
@@ -16,6 +17,7 @@
 		panelStore.updateMailSmtp({
 			enforceTls13,
 			mtaStsEnabled,
+			postscreenEnabled,
 			maxMessageSizeMb: Number(maxMessageSizeMb) || 25,
 			globalRateLimitPerHour: Number(globalRateLimitPerHour) || 500,
 			relayEnabled,
@@ -52,9 +54,19 @@
 			<label class="flex items-start gap-2.5 text-xs">
 				<input type="checkbox" bind:checked={mtaStsEnabled} class="mt-0.5 size-4 accent-indigo-500" />
 				<span>
-					<strong class="block font-medium">Enable MTA-STS Policy Enforcement</strong>
+					<strong class="block font-medium">Enable MTA-STS Policy Enforcement (RFC 8461)</strong>
 					<span style="color: var(--text-secondary);">
-						Prevents SMTP downgrade and man-in-the-middle attacks between mail servers.
+						Publishes <code class="font-mono">/.well-known/mta-sts.txt</code> over HTTPS to prevent SMTP TLS downgrade attacks.
+					</span>
+				</span>
+			</label>
+
+			<label class="flex items-start gap-2.5 text-xs">
+				<input type="checkbox" bind:checked={postscreenEnabled} class="mt-0.5 size-4 accent-indigo-500" />
+				<span>
+					<strong class="block font-medium">Enable Postfix postscreen Anti-Botnet Shield (Port 25)</strong>
+					<span style="color: var(--text-secondary);">
+						Enforces RFC 5321 pre-greeting, pipelining &amp; bare-newline screening to drop spam zombies before smtpd workers.
 					</span>
 				</span>
 			</label>

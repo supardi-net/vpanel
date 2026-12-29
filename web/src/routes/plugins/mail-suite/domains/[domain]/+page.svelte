@@ -834,6 +834,20 @@
 							value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${mailDomain.domain}`,
 							ok: mailDomain.dnsVerified.dmarc,
 							help: 'Tells Gmail/Outlook to quarantine spoofed emails failing SPF/DKIM.'
+						},
+						{
+							type: 'TXT (MTA-STS · RFC 8461)',
+							host: '_mta-sts',
+							value: `v=STSv1; id=${mailDomain.mtaStsId ?? '2026122901'}`,
+							ok: panelStore.mail.smtp.mtaStsEnabled,
+							help: `Pairs with https://mta-sts.${mailDomain.domain}/.well-known/mta-sts.txt to enforce TLS against MITM downgrade.`
+						},
+						{
+							type: 'TXT (TLS-RPT · RFC 8460)',
+							host: '_smtp._tls',
+							value: `v=TLSRPTv1; rua=mailto:postmaster@${mailDomain.domain}`,
+							ok: panelStore.mail.smtp.mtaStsEnabled,
+							help: 'Receives daily JSON TLS delivery failure reports from remote mail providers.'
 						}
 					] as rec (rec.type)}
 						<div class="vp-card space-y-2 p-4">
