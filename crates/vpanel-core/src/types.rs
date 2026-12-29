@@ -59,3 +59,122 @@ pub struct HealthResponse {
     pub hostname: String,
     pub uptime_seconds: u64,
 }
+
+/// Matches `SystemService` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemService {
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub enabled_at_boot: bool,
+    pub memory_mb: f64,
+    pub cpu_percent: f64,
+    pub pid: Option<u32>,
+    pub uptime: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by_plugin: Option<String>,
+    pub logs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceActionResponse {
+    pub unit: String,
+    pub action: String,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Matches `FileEntry` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub parent: String,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    pub size_bytes: u64,
+    pub permissions: String,
+    pub owner: String,
+    pub modified_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileListResponse {
+    pub root: String,
+    pub path: String,
+    pub entries: Vec<FileEntry>,
+}
+
+/// Matches `FirewallRule` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallRule {
+    pub id: String,
+    pub port: String,
+    pub protocol: String,
+    pub direction: String,
+    pub action: String,
+    pub source: String,
+    pub comment: String,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by_plugin: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallStatusResponse {
+    pub backend: String,
+    pub active: bool,
+    pub default_inbound: String,
+    pub rules: Vec<FirewallRule>,
+}
+
+/// Matches `CronJob` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    pub schedule: String,
+    pub human_schedule: String,
+    pub command: String,
+    pub user: String,
+    pub enabled: bool,
+    pub last_run: String,
+    pub last_status: String,
+    pub next_run: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSessionInfo {
+    pub id: String,
+    pub username: String,
+    pub role: String,
+    pub created_at: String,
+    pub last_active: String,
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMeResponse {
+    pub authenticated: bool,
+    pub auth_required: bool,
+    pub totp_enabled: bool,
+    pub user: Option<AuthSessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiMessage {
+    pub ok: bool,
+    pub message: String,
+}

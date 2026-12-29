@@ -1,8 +1,14 @@
 import {
 	connectLiveMetricsWs,
+	fetchLiveAuthMe,
+	fetchLiveCronJobs,
+	fetchLiveFirewall,
+	fetchLiveServices,
 	fetchLiveSystemSummary,
+	logoutLive,
 	probeLiveBackend,
-	resolveLiveApiBase
+	resolveLiveApiBase,
+	runLiveServiceAction
 } from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
@@ -131,6 +137,8 @@ class PanelStore {
 	restartingPluginId = $state<string | null>(null);
 	backendMode = $state<'mock' | 'live'>('mock');
 	liveBackendVersion = $state<string | null>(null);
+	liveApiBase = $state<string | null>(null);
+	liveTotpEnabled = $state<boolean>(false);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
@@ -539,14 +547,31 @@ class PanelStore {
 
 		this.backendMode = 'live';
 		this.liveBackendVersion = health.version;
+		this.liveApiBase = base;
 
-		const summary = await fetchLiveSystemSummary(base);
+		const [summary, authMe, liveServices, liveFirewall, liveCron] = await Promise.all([
+			fetchLiveSystemSummary(base),
+			fetchLiveAuthMe(base),
+			fetchLiveServices(base, 40),
+			fetchLiveFirewall(base),
+			fetchLiveCronJobs(base)
+		]);
+
+		if (authMe) {
+			this.liveTotpEnabled = authMe.totpEnabled;
+		}
+
 		if (summary) {
 			this.updateServer('srv-jkt-01', (srv) => ({
 				...srv,
 				agentVersion: health.version,
 				system: summary,
-				settings: { ...srv.settings, hostname: summary.hostname }
+				settings: { ...srv.settings, hostname: summary.hostname },
+				...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
+				...(liveFirewall && liveFirewall.rules.length > 0
+					? { firewallRules: liveFirewall.rules }
+					: {}),
+				...(liveCron && liveCron.length > 0 ? { cronJobs: liveCron } : {})
 			}));
 		}
 
@@ -2300,6 +2325,23 @@ class PanelStore {
 	// ==================== SERVICES ====================
 
 	controlService(name: string, action: 'start' | 'stop' | 'restart' | 'toggleBoot') {
+		if (
+			this.backendMode === 'live' &&
+			this.liveApiBase !== null &&
+			this.activeServerId === 'srv-jkt-01' &&
+			action !== 'toggleBoot'
+		) {
+			const base = this.liveApiBase;
+			void runLiveServiceAction(base, name, action).then((res) => {
+				if (res && !res.ok) {
+					toastStore.push(`systemctl ${action} ${name}`, {
+						description: res.message,
+						tone: 'warn'
+					});
+				}
+			});
+		}
+
 		this.updateActive((srv) => ({
 			...srv,
 			services: srv.services.map((svc) => {
@@ -3514,6 +3556,9 @@ class PanelStore {
 	}
 
 	logoutAdmin(username = 'supardi') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void logoutLive(this.liveApiBase);
+		}
 		const auditEntry: AuditLogEntry = {
 			id: `aud-${Date.now()}`,
 			timestamp: `${nowFull()}:00`,

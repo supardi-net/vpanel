@@ -1,13 +1,25 @@
+use std::path::PathBuf;
+
 use axum::{routing::get, Json, Router};
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
-use vpanel_core::{build_core_api_router, CoreApiState, HealthResponse, MetricsCollector};
+use vpanel_core::{
+    build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector, SafeFs,
+};
 
 use crate::embed::{admin_spa_fallback, customer_portal_fallback, ui_is_compiled};
+use crate::fleet::{build_fleet_router, FleetState};
 
-pub fn build_admin_router(collector: MetricsCollector, headless: bool) -> Router {
+pub fn build_admin_router(
+    collector: MetricsCollector,
+    files_root: PathBuf,
+    auth: AuthManager,
+    headless: bool,
+) -> Router {
     let ui_active = ui_is_compiled() && !headless;
     let state = CoreApiState {
         collector,
+        safe_fs: SafeFs::new(files_root),
+        auth: Some(auth.clone()),
         server_name: "vpaneld".to_string(),
         role: if ui_active {
             "control-plane".to_string()
@@ -19,7 +31,9 @@ pub fn build_admin_router(collector: MetricsCollector, headless: bool) -> Router
         bearer_token: None,
     };
 
-    let mut router = build_core_api_router(state);
+    let fleet_router = build_fleet_router(FleetState::new(auth));
+
+    let mut router = build_core_api_router(state).merge(fleet_router);
     if ui_active {
         router = router.fallback(admin_spa_fallback);
     }
@@ -64,14 +78,19 @@ pub fn build_customer_portal_router(collector: MetricsCollector) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::{Request, StatusCode}};
+    use axum::{
+        body::Body,
+        http::{header, Method, Request, StatusCode},
+    };
     use tower::ServiceExt;
 
     #[tokio::test]
-    async fn admin_router_serves_health_summary_and_metrics() {
+    async fn admin_router_serves_core_apis_and_auth_cookie_flow() {
         let collector = MetricsCollector::new("Test", "0.2.0-test");
-        let app = build_admin_router(collector, false);
+        let auth = AuthManager::new("supardi", "test-pass", None, true);
+        let app = build_admin_router(collector, std::env::temp_dir(), auth, false);
 
+        // Health stays accessible
         let health_res = app
             .clone()
             .oneshot(Request::builder().uri("/api/v1/health").body(Body::empty()).unwrap())
@@ -79,7 +98,8 @@ mod tests {
             .unwrap();
         assert_eq!(health_res.status(), StatusCode::OK);
 
-        let summary_res = app
+        // Protected route rejected before login when require_auth=true
+        let unauth_summary = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -89,18 +109,54 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(summary_res.status(), StatusCode::OK);
+        assert_eq!(unauth_summary.status(), StatusCode::UNAUTHORIZED);
 
-        let metrics_res = app
+        // Login via Argon2id sets HttpOnly cookie
+        let login_res = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/v1/system/metrics")
-                    .body(Body::empty())
+                    .method(Method::POST)
+                    .uri("/api/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"username":"supardi","password":"test-pass"}"#))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(metrics_res.status(), StatusCode::OK);
+        assert_eq!(login_res.status(), StatusCode::OK);
+        let set_cookie = login_res
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("Set-Cookie header")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        // Authenticated summary, files, firewall & cron now succeed
+        for uri in [
+            "/api/v1/system/summary",
+            "/api/v1/system/metrics",
+            "/api/v1/files",
+            "/api/v1/firewall",
+            "/api/v1/cron",
+            "/api/v1/fleet/nodes",
+        ] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::COOKIE, &cookie_pair)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "failed URI: {uri}");
+        }
     }
 
     #[tokio::test]
@@ -108,7 +164,6 @@ mod tests {
         let collector = MetricsCollector::new("Test", "0.2.0-test");
         let app = build_customer_portal_router(collector);
 
-        // Root redirects to /portal/login
         let root_res = app
             .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -116,7 +171,6 @@ mod tests {
             .unwrap();
         assert_eq!(root_res.status(), StatusCode::TEMPORARY_REDIRECT);
 
-        // Admin APIs must NOT be exposed on the Customer Portal listener!
         let admin_api_res = app
             .oneshot(
                 Request::builder()

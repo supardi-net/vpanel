@@ -1,13 +1,21 @@
+use std::path::PathBuf;
+
 use axum::Router;
 use tokio::net::TcpListener;
 use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vpanel_core::{build_core_api_router, AgentConfig, CoreApiState, MetricsCollector};
+use vpanel_core::{build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, SafeFs};
 
-pub fn build_agent_router(collector: MetricsCollector, auth_token: Option<String>) -> Router {
+pub fn build_agent_router(
+    collector: MetricsCollector,
+    files_root: PathBuf,
+    auth_token: Option<String>,
+) -> Router {
     let state = CoreApiState {
         collector,
+        safe_fs: SafeFs::new(files_root),
+        auth: None,
         server_name: "vpanel-agent".to_string(),
         role: "headless-agent".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -32,7 +40,7 @@ async fn main() {
     let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
     collector.spawn_background_ticker(cfg.metrics_interval_secs);
 
-    let app = build_agent_router(collector, cfg.auth_token.clone());
+    let app = build_agent_router(collector, cfg.files_root.clone(), cfg.auth_token.clone());
     let listener = TcpListener::bind(cfg.bind_addr)
         .await
         .unwrap_or_else(|e| panic!("failed to bind vpanel-agent on {}: {e}", cfg.bind_addr));
@@ -40,6 +48,7 @@ async fn main() {
     info!(
         addr = %cfg.bind_addr,
         auth_token_required = cfg.auth_token.is_some(),
+        files_root = %cfg.files_root.display(),
         ui_embedded = false,
         version = env!("CARGO_PKG_VERSION"),
         "vpanel-agent (headless target VPS daemon, 0 KB WebUI) listening"
@@ -66,7 +75,11 @@ mod tests {
     #[tokio::test]
     async fn agent_enforces_bearer_token_and_never_serves_webui() {
         let collector = MetricsCollector::new("Edge Node", "0.2.0-agent");
-        let app = build_agent_router(collector, Some("super-secret-node-token".to_string()));
+        let app = build_agent_router(
+            collector,
+            std::env::temp_dir(),
+            Some("super-secret-node-token".to_string()),
+        );
 
         // Health endpoint stays readable for readiness probe
         let health = app
@@ -89,7 +102,7 @@ mod tests {
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-        // Authenticated summary request succeeds (200)
+        // Authenticated summary & files requests succeed (200)
         let auth = app
             .clone()
             .oneshot(
@@ -102,6 +115,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(auth.status(), StatusCode::OK);
+
+        let files_auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/files")
+                    .header(header::AUTHORIZATION, "Bearer super-secret-node-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(files_auth.status(), StatusCode::OK);
 
         // Root `/` returns 404 because agent has 0 KB WebUI
         let root = app

@@ -1,4 +1,11 @@
-import type { LiveMetrics, SystemSummary } from './types';
+import type {
+	CronJob,
+	FileEntry,
+	FirewallRule,
+	LiveMetrics,
+	SystemService,
+	SystemSummary
+} from './types';
 
 export interface BackendHealth {
 	status: string;
@@ -8,6 +15,48 @@ export interface BackendHealth {
 	uiEmbedded: boolean;
 	hostname: string;
 	uptimeSeconds: number;
+}
+
+export interface AuthSessionInfo {
+	id: string;
+	username: string;
+	role: string;
+	createdAt: string;
+	lastActive: string;
+	method: string;
+}
+
+export interface AuthMeResponse {
+	authenticated: boolean;
+	authRequired: boolean;
+	totpEnabled: boolean;
+	user: AuthSessionInfo | null;
+}
+
+export interface LiveFirewallStatus {
+	backend: string;
+	active: boolean;
+	defaultInbound: string;
+	rules: FirewallRule[];
+}
+
+export interface LiveFileListResponse {
+	root: string;
+	path: string;
+	entries: FileEntry[];
+}
+
+export interface LiveFleetNodeView {
+	id: string;
+	name: string;
+	endpoint: string;
+	hasToken: boolean;
+	region: string;
+	connectionMode: string;
+	status: string;
+	hostname?: string | null;
+	version?: string | null;
+	lastChecked: string;
 }
 
 /**
@@ -27,10 +76,17 @@ export function resolveLiveApiBase(): string | null {
 	return null;
 }
 
+function buildWsUrl(base: string, path: string): string {
+	return base
+		? `${base.replace(/^http/i, 'ws')}${path}`
+		: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${path}`;
+}
+
 export async function probeLiveBackend(base: string): Promise<BackendHealth | null> {
 	try {
 		const res = await fetch(`${base}/api/v1/health`, {
-			headers: { Accept: 'application/json' }
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
 		});
 		if (!res.ok) return null;
 		const data = (await res.json()) as BackendHealth;
@@ -46,7 +102,8 @@ export async function probeLiveBackend(base: string): Promise<BackendHealth | nu
 export async function fetchLiveSystemSummary(base: string): Promise<SystemSummary | null> {
 	try {
 		const res = await fetch(`${base}/api/v1/system/summary`, {
-			headers: { Accept: 'application/json' }
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
 		});
 		if (!res.ok) return null;
 		return (await res.json()) as SystemSummary;
@@ -62,10 +119,7 @@ export function connectLiveMetricsWs(
 ): WebSocket | null {
 	if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return null;
 	try {
-		const wsUrl = base
-			? `${base.replace(/^http/i, 'ws')}/ws/v1/system/metrics`
-			: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws/v1/system/metrics`;
-		const ws = new WebSocket(wsUrl);
+		const ws = new WebSocket(buildWsUrl(base, '/ws/v1/system/metrics'));
 		ws.onmessage = (event) => {
 			try {
 				const parsed = JSON.parse(String(event.data)) as LiveMetrics;
@@ -78,6 +132,213 @@ export function connectLiveMetricsWs(
 		};
 		ws.onclose = () => onDisconnect?.();
 		return ws;
+	} catch {
+		return null;
+	}
+}
+
+// ---------- Phase 2B: Real Auth (Argon2id + TOTP + HttpOnly Cookie) ----------
+
+export async function fetchLiveAuthMe(base: string): Promise<AuthMeResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/me`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AuthMeResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function loginLive(
+	base: string,
+	username: string,
+	password: string,
+	totpCode?: string
+): Promise<{ ok: true; session: AuthSessionInfo } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/login`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ username, password, totpCode: totpCode || undefined })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<AuthSessionInfo> & {
+			message?: string;
+		};
+		if (res.ok && data.id) {
+			return { ok: true, session: data as AuthSessionInfo };
+		}
+		return { ok: false, message: data.message ?? `Authentication failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Unable to reach vpaneld authentication endpoint' };
+	}
+}
+
+export async function logoutLive(base: string): Promise<void> {
+	try {
+		await fetch(`${base}/api/v1/auth/logout`, {
+			method: 'POST',
+			credentials: 'include'
+		});
+	} catch {
+		// ignore network errors on logout
+	}
+}
+
+// ---------- Phase 2B: Real Linux PTY WebSocket Terminal ----------
+
+export function connectLiveTerminalWs(
+	base: string,
+	onOutput: (chunk: string) => void,
+	onClose?: () => void
+): WebSocket | null {
+	if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return null;
+	try {
+		const ws = new WebSocket(buildWsUrl(base, '/ws/v1/terminal'));
+		ws.onmessage = (event) => {
+			onOutput(String(event.data));
+		};
+		ws.onclose = () => onClose?.();
+		return ws;
+	} catch {
+		return null;
+	}
+}
+
+// ---------- Phase 2B: Systemd, Files, Firewall, Cron, Fleet Proxy ----------
+
+export async function fetchLiveServices(base: string, limit = 50): Promise<SystemService[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/services?limit=${limit}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SystemService[];
+	} catch {
+		return null;
+	}
+}
+
+export async function runLiveServiceAction(
+	base: string,
+	unit: string,
+	action: 'start' | 'stop' | 'restart' | 'reload'
+): Promise<{ ok: boolean; message: string } | null> {
+	try {
+		const res = await fetch(
+			`${base}/api/v1/services/${encodeURIComponent(unit)}/${encodeURIComponent(action)}`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return (await res.json()) as { ok: boolean; message: string };
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveServiceLogs(
+	base: string,
+	unit: string,
+	lines = 80
+): Promise<string[] | null> {
+	try {
+		const res = await fetch(
+			`${base}/api/v1/services/${encodeURIComponent(unit)}/logs?lines=${lines}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as string[];
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveFiles(
+	base: string,
+	path = ''
+): Promise<LiveFileListResponse | null> {
+	try {
+		const query = path ? `?path=${encodeURIComponent(path)}` : '';
+		const res = await fetch(`${base}/api/v1/files${query}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveFileListResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveFirewall(base: string): Promise<LiveFirewallStatus | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/firewall`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveFirewallStatus;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveCronJobs(base: string): Promise<CronJob[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/cron`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as CronJob[];
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveFleetNodes(base: string): Promise<LiveFleetNodeView[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/nodes`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveFleetNodeView[];
+	} catch {
+		return null;
+	}
+}
+
+export async function registerLiveFleetNode(
+	base: string,
+	payload: {
+		id?: string;
+		name: string;
+		endpoint: string;
+		bearerToken?: string;
+		region?: string;
+		connectionMode?: string;
+	}
+): Promise<LiveFleetNodeView | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/nodes`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveFleetNodeView;
 	} catch {
 		return null;
 	}

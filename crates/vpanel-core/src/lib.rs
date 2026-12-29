@@ -1,9 +1,21 @@
+pub mod auth;
 pub mod config;
+pub mod cron;
+pub mod files;
+pub mod firewall;
 pub mod metrics;
 pub mod router;
+pub mod systemd;
+pub mod terminal;
 pub mod types;
 
+pub use auth::AuthManager;
 pub use config::{AgentConfig, ControlPlaneConfig};
+pub use files::SafeFs;
 pub use metrics::MetricsCollector;
 pub use router::{build_core_api_router, CoreApiState};
-pub use types::{HealthResponse, LiveMetrics, MetricSample, SystemSummary};
+pub use types::{
+    ApiMessage, AuthMeResponse, AuthSessionInfo, CronJob, FileEntry, FileListResponse,
+    FirewallRule, FirewallStatusResponse, HealthResponse, LiveMetrics, MetricSample,
+    ServiceActionResponse, SystemService, SystemSummary,
+};

@@ -1,23 +1,38 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Path, Query, State,
     },
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-    routing::get,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
     Json, Router,
 };
+use serde::Deserialize;
 use tracing::debug;
 
 use crate::{
+    auth::AuthManager,
+    cron::{add_cron_job, delete_cron_job, list_cron_jobs, CreateCronJobRequest},
+    files::SafeFs,
+    firewall::{
+        add_firewall_rule, delete_firewall_rule, get_firewall_status, CreateFirewallRuleRequest,
+    },
     metrics::MetricsCollector,
-    types::{HealthResponse, LiveMetrics, SystemSummary},
+    systemd::{list_services, service_action, service_logs},
+    terminal::handle_terminal_socket,
+    types::{
+        ApiMessage, AuthMeResponse, AuthSessionInfo, CronJob, FileEntry, FileListResponse,
+        FirewallStatusResponse, HealthResponse, LiveMetrics, ServiceActionResponse, SystemService,
+        SystemSummary,
+    },
 };
 
 #[derive(Clone)]
 pub struct CoreApiState {
     pub collector: MetricsCollector,
+    pub safe_fs: SafeFs,
+    pub auth: Option<AuthManager>,
     pub server_name: String,
     pub role: String,
     pub version: String,
@@ -26,31 +41,79 @@ pub struct CoreApiState {
 }
 
 impl CoreApiState {
-    fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
-        let Some(expected) = &self.bearer_token else {
-            return Ok(());
-        };
-        let auth = headers
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let provided = auth.strip_prefix("Bearer ").unwrap_or("");
-        if provided == expected {
-            Ok(())
-        } else {
-            Err(StatusCode::UNAUTHORIZED)
+    pub fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        // 1. If agent bearer token is configured, enforce Bearer auth
+        if let Some(expected) = &self.bearer_token {
+            let auth = headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let provided = auth.strip_prefix("Bearer ").unwrap_or("");
+            return if provided == expected {
+                Ok(())
+            } else {
+                Err(StatusCode::UNAUTHORIZED)
+            };
         }
+
+        // 2. If control plane AuthManager enforces auth, require valid signed HttpOnly cookie
+        if let Some(auth_mgr) = &self.auth {
+            if auth_mgr.require_auth() {
+                let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+                if auth_mgr.verify_cookie_header(cookie).is_none() {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+            }
+        }
+
+        Ok(())
     }
 }
 
 pub fn build_core_api_router(state: CoreApiState) -> Router {
     Router::new()
+        // Health & System Metrics
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/summary", get(summary_handler))
         .route("/api/v1/system/metrics", get(metrics_handler))
         .route("/ws/v1/system/metrics", get(metrics_ws_handler))
+        // Auth & Sessions (Argon2id + TOTP + Signed HttpOnly Cookie)
+        .route("/api/v1/auth/login", post(auth_login_handler))
+        .route("/api/v1/auth/logout", post(auth_logout_handler))
+        .route("/api/v1/auth/me", get(auth_me_handler))
+        .route("/api/v1/auth/sessions", get(auth_sessions_handler))
+        .route("/api/v1/auth/sessions/{id}", delete(auth_revoke_session_handler))
+        // Real PTY WebSocket Terminal
+        .route("/ws/v1/terminal", get(terminal_ws_handler))
+        // Systemd Services & Journalctl Logs
+        .route("/api/v1/services", get(services_list_handler))
+        .route("/api/v1/services/{unit}/logs", get(service_logs_handler))
+        .route(
+            "/api/v1/services/{unit}/{action}",
+            post(service_action_handler),
+        )
+        // Safe Filesystem API
+        .route("/api/v1/files", get(files_list_handler).delete(files_delete_handler))
+        .route(
+            "/api/v1/files/content",
+            get(files_read_handler).put(files_write_handler),
+        )
+        .route("/api/v1/files/mkdir", post(files_mkdir_handler))
+        .route("/api/v1/files/chmod", post(files_chmod_handler))
+        // Firewall (UFW / nftables + Anti-Lockout Guard)
+        .route("/api/v1/firewall", get(firewall_status_handler))
+        .route("/api/v1/firewall/rules", post(firewall_add_handler))
+        .route("/api/v1/firewall/rules/{id}", delete(firewall_delete_handler))
+        // Cron Jobs (crontab)
+        .route(
+            "/api/v1/cron",
+            get(cron_list_handler).post(cron_add_handler),
+        )
+        .route("/api/v1/cron/{id}", delete(cron_delete_handler))
         .with_state(state)
 }
+
+// ---------- Health & Metrics ----------
 
 async fn health_handler(State(state): State<CoreApiState>) -> Json<HealthResponse> {
     let summary = state.collector.summary();
@@ -91,7 +154,6 @@ async fn metrics_ws_handler(
 }
 
 async fn handle_metrics_socket(mut socket: WebSocket, collector: MetricsCollector) {
-    // Send initial snapshot immediately upon connect
     let initial = collector.metrics();
     if let Ok(payload) = serde_json::to_string(&initial) {
         if socket.send(Message::Text(payload.into())).await.is_err() {
@@ -129,4 +191,367 @@ async fn handle_metrics_socket(mut socket: WebSocket, collector: MetricsCollecto
         }
     }
     debug!("metrics websocket disconnected");
+}
+
+// ---------- Auth & Sessions ----------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginRequest {
+    username: String,
+    password: String,
+    totp_code: Option<String>,
+}
+
+async fn auth_login_handler(
+    State(state): State<CoreApiState>,
+    Json(body): Json<LoginRequest>,
+) -> Response {
+    let Some(auth) = &state.auth else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: "Interactive login is disabled on headless agent".to_string(),
+            }),
+        )
+            .into_response();
+    };
+
+    if let Err(reason) = auth.verify_credentials(
+        &body.username,
+        &body.password,
+        body.totp_code.as_deref(),
+    ) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiMessage {
+                ok: false,
+                message: reason.to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    let method = if auth.totp_enabled() {
+        "argon2id+totp"
+    } else {
+        "argon2id"
+    };
+    let (token, session) = auth.create_session(body.username.trim(), method);
+    let cookie = auth.build_set_cookie(&token);
+
+    let mut res = (StatusCode::OK, Json(session)).into_response();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        res.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    res
+}
+
+async fn auth_logout_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Response {
+    let mut res = (
+        StatusCode::OK,
+        Json(ApiMessage {
+            ok: true,
+            message: "Signed out".to_string(),
+        }),
+    )
+        .into_response();
+    if let Some(auth) = &state.auth {
+        let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+        auth.revoke_by_cookie(cookie);
+        if let Ok(val) = HeaderValue::from_str(&auth.build_clear_cookie()) {
+            res.headers_mut().insert(header::SET_COOKIE, val);
+        }
+    }
+    res
+}
+
+async fn auth_me_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Json<AuthMeResponse> {
+    let Some(auth) = &state.auth else {
+        return Json(AuthMeResponse {
+            authenticated: false,
+            auth_required: state.bearer_token.is_some(),
+            totp_enabled: false,
+            user: None,
+        });
+    };
+
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let user = auth.verify_cookie_header(cookie);
+    Json(AuthMeResponse {
+        authenticated: user.is_some(),
+        auth_required: auth.require_auth(),
+        totp_enabled: auth.totp_enabled(),
+        user,
+    })
+}
+
+async fn auth_sessions_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AuthSessionInfo>>, StatusCode> {
+    state.authorize(&headers)?;
+    let sessions = state
+        .auth
+        .as_ref()
+        .map(|a| a.list_sessions())
+        .unwrap_or_default();
+    Ok(Json(sessions))
+}
+
+async fn auth_revoke_session_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ApiMessage>, StatusCode> {
+    state.authorize(&headers)?;
+    let ok = state
+        .auth
+        .as_ref()
+        .map(|a| a.revoke_session(&id))
+        .unwrap_or(false);
+    Ok(Json(ApiMessage {
+        ok,
+        message: if ok {
+            format!("Session {id} revoked")
+        } else {
+            format!("Session {id} not found")
+        },
+    }))
+}
+
+// ---------- Terminal PTY WebSocket ----------
+
+async fn terminal_ws_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<impl IntoResponse, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(ws.on_upgrade(handle_terminal_socket))
+}
+
+// ---------- Systemd Services ----------
+
+#[derive(Debug, Deserialize)]
+struct ServicesQuery {
+    limit: Option<usize>,
+}
+
+async fn services_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<ServicesQuery>,
+) -> Result<Json<Vec<SystemService>>, StatusCode> {
+    state.authorize(&headers)?;
+    let limit = q.limit.unwrap_or(80).clamp(1, 300);
+    Ok(Json(list_services(limit).await))
+}
+
+#[derive(Debug, Deserialize)]
+struct LogsQuery {
+    lines: Option<usize>,
+}
+
+async fn service_logs_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(unit): Path<String>,
+    Query(q): Query<LogsQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match service_logs(&unit, q.lines.unwrap_or(80)).await {
+        Ok(logs) => Ok(Json(logs).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn service_action_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path((unit, action)): Path<(String, String)>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match service_action(&unit, &action).await {
+        Ok(resp) => Ok(Json::<ServiceActionResponse>(resp).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+// ---------- Safe Filesystem ----------
+
+#[derive(Debug, Deserialize)]
+struct FilePathQuery {
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WriteFileRequest {
+    path: String,
+    content: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MkdirRequest {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChmodRequest {
+    path: String,
+    mode: String,
+}
+
+async fn files_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let target = q.path.unwrap_or_default();
+    match state.safe_fs.list_dir(&target) {
+        Ok(listing) => Ok(Json::<FileListResponse>(listing).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn files_read_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let target = q.path.unwrap_or_default();
+    match state.safe_fs.read_file(&target) {
+        Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn files_write_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<WriteFileRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.write_file(&body.path, &body.content) {
+        Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn files_mkdir_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<MkdirRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.mkdir(&body.path) {
+        Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn files_chmod_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<ChmodRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.chmod(&body.path, &body.mode) {
+        Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn files_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let target = q.path.unwrap_or_default();
+    match state.safe_fs.delete_entry(&target) {
+        Ok(()) => Ok(Json(ApiMessage {
+            ok: true,
+            message: format!("Deleted {target}"),
+        })
+        .into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+// ---------- Firewall ----------
+
+async fn firewall_status_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<FirewallStatusResponse>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(get_firewall_status().await))
+}
+
+async fn firewall_add_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateFirewallRuleRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match add_firewall_rule(body).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn firewall_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match delete_firewall_rule(&id).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+// ---------- Cron ----------
+
+async fn cron_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<CronJob>>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(list_cron_jobs().await))
+}
+
+async fn cron_add_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateCronJobRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match add_cron_job(body).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+async fn cron_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match delete_cron_job(&id).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
 }

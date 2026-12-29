@@ -1,4 +1,20 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
+
+fn default_files_root() -> PathBuf {
+    if let Ok(val) = std::env::var("VPANEL_FILES_ROOT") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    PathBuf::from("/")
+}
 
 #[derive(Debug, Clone)]
 pub struct ControlPlaneConfig {
@@ -7,6 +23,11 @@ pub struct ControlPlaneConfig {
     pub headless: bool,
     pub region: String,
     pub metrics_interval_secs: u64,
+    pub files_root: PathBuf,
+    pub admin_username: String,
+    pub admin_password: String,
+    pub totp_secret: Option<String>,
+    pub require_auth: bool,
 }
 
 impl ControlPlaneConfig {
@@ -45,12 +66,37 @@ impl ControlPlaneConfig {
             .map(|s| s.clamp(1, 30))
             .unwrap_or(2);
 
+        let admin_username = std::env::var("VPANEL_ADMIN_USER")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "supardi".to_string());
+
+        let admin_password = std::env::var("VPANEL_ADMIN_PASSWORD")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "vpanel-admin".to_string());
+
+        let totp_secret = std::env::var("VPANEL_TOTP_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let require_auth = matches!(
+            std::env::var("VPANEL_REQUIRE_AUTH").ok().as_deref(),
+            Some("1" | "true" | "TRUE")
+        );
+
         Self {
             admin_addr,
             portal_addr,
             headless: headless_env || headless_arg,
             region,
             metrics_interval_secs,
+            files_root: default_files_root(),
+            admin_username,
+            admin_password,
+            totp_secret,
+            require_auth,
         }
     }
 }
@@ -61,6 +107,7 @@ pub struct AgentConfig {
     pub auth_token: Option<String>,
     pub region: String,
     pub metrics_interval_secs: u64,
+    pub files_root: PathBuf,
 }
 
 impl AgentConfig {
@@ -75,7 +122,8 @@ impl AgentConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
-        let region = std::env::var("VPANEL_REGION").unwrap_or_else(|_| "Target VPS Node".to_string());
+        let region =
+            std::env::var("VPANEL_REGION").unwrap_or_else(|_| "Target VPS Node".to_string());
         let metrics_interval_secs = std::env::var("VPANEL_METRICS_INTERVAL_SECS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -87,6 +135,7 @@ impl AgentConfig {
             auth_token,
             region,
             metrics_interval_secs,
+            files_root: default_files_root(),
         }
     }
 }

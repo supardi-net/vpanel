@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { connectLiveTerminalWs } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { CornerDownLeft, RotateCcw, Terminal as TerminalIcon } from '@lucide/svelte';
+	import { onDestroy } from 'svelte';
 
 	interface TerminalLine {
 		id: string;
@@ -16,6 +18,53 @@
 	let historyIdx = $state(-1);
 	let scrollBox: HTMLDivElement | undefined = $state();
 	let inputEl: HTMLInputElement | undefined = $state();
+	let ptyConnected = $state(false);
+	let ptyWs: WebSocket | null = null;
+
+	function stripAnsi(input: string): string {
+		// eslint-disable-next-line no-control-regex
+		return input.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007]*\u0007/g, '');
+	}
+
+	function openLivePty() {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		ptyWs?.close();
+		ptyWs = connectLiveTerminalWs(
+			panelStore.liveApiBase,
+			(chunk) => {
+				const clean = stripAnsi(chunk);
+				if (clean.length > 0) {
+					appendLines([{ type: 'out', text: clean }]);
+				}
+			},
+			() => {
+				ptyConnected = false;
+				ptyWs = null;
+			}
+		);
+		if (ptyWs) {
+			ptyWs.onopen = () => {
+				ptyConnected = true;
+				appendLines([
+					{
+						type: 'sys',
+						text: `[Live Linux PTY connected via /ws/v1/terminal on ${panelStore.system.hostname}]`
+					}
+				]);
+			};
+		}
+	}
+
+	$effect(() => {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null && !ptyWs) {
+			openLivePty();
+		}
+	});
+
+	onDestroy(() => {
+		ptyWs?.close();
+		ptyWs = null;
+	});
 
 	let lines = $state<TerminalLine[]>([
 		{ id: 'init-1', type: 'sys', text: t('terminal.welcome1') },
@@ -55,6 +104,15 @@
 		history = [cmd, ...history].slice(0, 40);
 		historyIdx = -1;
 		commandInput = '';
+
+		// If connected to real Linux PTY via Rust WebSocket, forward directly!
+		if (ptyConnected && ptyWs && ptyWs.readyState === WebSocket.OPEN) {
+			if (cmd === 'clear') {
+				lines = [];
+			}
+			ptyWs.send(JSON.stringify({ type: 'input', data: `${cmd}\n` }));
+			return;
+		}
 
 		appendLines([{ type: 'cmd', text: `root@${panelStore.system.hostname}:${cwd}# ${cmd}` }]);
 
@@ -269,24 +327,43 @@
 		<div>
 			<div class="flex items-center gap-2">
 				<h2 class="text-lg font-semibold tracking-tight">{t('terminal.title')}</h2>
-				<Badge tone="ok" dot>{t('terminal.badge')}</Badge>
+				{#if ptyConnected}
+					<Badge tone="ok" dot>Live Linux PTY</Badge>
+				{:else}
+					<Badge tone="ok" dot>{t('terminal.badge')}</Badge>
+				{/if}
 			</div>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
 				{t('terminal.subtitle')}
 			</p>
 		</div>
 
-		<button
-			type="button"
-			class="vp-btn vp-btn-secondary self-start"
-			onclick={() => {
-				lines = [{ id: `clr-${Date.now()}`, type: 'sys', text: t('terminal.resetNotice') }];
-				inputEl?.focus();
-			}}
-		>
-			<RotateCcw size={14} />
-			{t('terminal.resetSession')}
-		</button>
+		<div class="flex items-center gap-2 self-start">
+			{#if ptyConnected}
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary"
+					onclick={() => {
+						ptyWs?.send(JSON.stringify({ type: 'input', data: '\x03' }));
+						inputEl?.focus();
+					}}
+				>
+					Ctrl+C
+				</button>
+			{/if}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => {
+					lines = [{ id: `clr-${Date.now()}`, type: 'sys', text: t('terminal.resetNotice') }];
+					if (panelStore.backendMode === 'live') openLivePty();
+					inputEl?.focus();
+				}}
+			>
+				<RotateCcw size={14} />
+				{t('terminal.resetSession')}
+			</button>
+		</div>
 	</div>
 
 	<!-- Quick Commands -->

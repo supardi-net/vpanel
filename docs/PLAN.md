@@ -10,8 +10,8 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI standalone hingga
 | --- | --- | --- | --- |
 | **Phase 1 & 1.5** | WebUI Enterprise Lengkap (Core + 11 Plugin + Security Center + Customer Portal) | `v0.1.x` | Selesai |
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, `vpaneld` Dual-Port + `rust-embed`, `vpanel-agent` Headless 0 KB UI) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
-| **Phase 2B** | Real Linux Core APIs (Auth Argon2id/2FA, PTY Terminal, Systemd, Safe Files, Firewall, Cron) | `v0.2.0` | Berikutnya |
-| **Phase 3** | Plugin Engine, Downloader, Registry & Sandbox/Permissions | `v0.3.0` | Direncanakan |
+| **Phase 2B** | Real Linux Core APIs (Auth Argon2id/TOTP + HttpOnly Cookie, PTY Terminal, Systemd, Safe Files, Firewall, Cron, Multi-Node Fleet Proxy) | `v0.2.0` | Selesai |
+| **Phase 3** | Plugin Engine, Downloader, Registry & Sandbox/Permissions | `v0.3.0` | Berikutnya |
 | **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Direncanakan |
 | **Phase 5** | Hardening Keamanan, Multi-Node, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
 
@@ -60,13 +60,13 @@ Tujuan: Membangun **2 binary Rust ultra-ringan**:
 - [x] `vpanel-agent`: Headless binary murni (0 KB UI) dengan proteksi `VPANEL_AGENT_TOKEN` Bearer auth
 - [x] Auto-detect koneksi WebUI (`web/src/lib/api/client.ts`) ke live Rust daemon + fallback halus ke Mock Mode
 
-### Checklist Phase 2B (Berikutnya)
-- [ ] **Auth & Session**: Argon2id + HttpOnly Cookie / JWT + WebAuthn Passkey & 2FA TOTP
-- [ ] **Terminal**: PTY asli (`portable-pty`) di-bridge ke WebSocket `/ws/v1/terminal`
-- [ ] **Systemd**: Integrasi `systemctl` & `journalctl` nyata
-- [ ] **Files**: Safe filesystem API dengan proteksi path traversal & `chmod`/`chown`
-- [ ] **Firewall & Cron**: Integrasi `nftables`/`ufw` & crontab tervalidasi
-- [ ] **Multi-Node Proxy**: `vpaneld` meneruskan panggilan ke remote `vpanel-agent` preko mTLS / SSH Tunnel
+### Checklist Phase 2B (Selesai)
+- [x] **Auth & Session**: Argon2id + Signed `HttpOnly` Cookie (`vpanel_session`) + RFC 6238 6-digit 2FA TOTP (`/api/v1/auth/login`, `/logout`, `/me`, `/sessions`)
+- [x] **Terminal**: PTY Linux asli (`portable-pty`) di-bridge secara asinkron ke WebSocket `/ws/v1/terminal` (input + resize + Ctrl+C)
+- [x] **Systemd**: Integrasi `systemctl` (`list-units`, `start`/`stop`/`restart`/`reload`) & `journalctl` nyata dengan validasi ketat nama unit
+- [x] **Files**: Safe filesystem API (`SafeFs`) dengan proteksi path traversal sandbox (`VPANEL_FILES_ROOT`), baca/tulis UTF-8, `mkdir`, hapus, & `chmod`
+- [x] **Firewall & Cron**: Integrasi `ufw`/`nftables` (+ Anti-Lockout Guard SSH 22 & panel 8443) serta parser/editor `crontab` tervalidasi
+- [x] **Multi-Node Proxy**: `vpaneld` mendaftarkan & meneruskan request terautentikasi ke remote headless `vpanel-agent` (`/api/v1/fleet/nodes/{id}/proxy/*`)
 
 ---
 

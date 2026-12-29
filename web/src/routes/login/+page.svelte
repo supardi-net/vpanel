@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { loginLive } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Fingerprint, KeyRound, Lock, ShieldCheck } from '@lucide/svelte';
@@ -9,17 +10,31 @@
 	let totpCode = $state('');
 	let step = $state<'credentials' | 'totp'>('credentials');
 	let errorMsg = $state('');
+	let submitting = $state(false);
 
 	async function handlePasskeyLogin() {
 		panelStore.recordLoginEvent('passkey', username.trim() || 'supardi');
 		await goto('/');
 	}
 
-	function handleCredentials(e: SubmitEvent) {
+	async function handleCredentials(e: SubmitEvent) {
 		e.preventDefault();
 		errorMsg = '';
 		if (!username.trim() || !password.trim()) {
 			errorMsg = 'Username and password are required.';
+			return;
+		}
+		// In Live Rust Daemon mode without TOTP configured, verify Argon2id directly
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null && !panelStore.liveTotpEnabled) {
+			submitting = true;
+			const res = await loginLive(panelStore.liveApiBase, username.trim(), password);
+			submitting = false;
+			if (!res.ok) {
+				errorMsg = res.message;
+				return;
+			}
+			panelStore.recordLoginEvent('password-totp', res.session.username);
+			await goto('/');
 			return;
 		}
 		step = 'totp';
@@ -27,9 +42,22 @@
 
 	async function handleTotpVerify(e: SubmitEvent) {
 		e.preventDefault();
+		errorMsg = '';
 		const clean = totpCode.replace(/\s+/g, '');
 		if (!/^\d{6}$/.test(clean)) {
 			errorMsg = 'Enter any 6-digit authenticator code (e.g. 482910) for demo verification.';
+			return;
+		}
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			submitting = true;
+			const res = await loginLive(panelStore.liveApiBase, username.trim(), password, clean);
+			submitting = false;
+			if (!res.ok) {
+				errorMsg = res.message;
+				return;
+			}
+			panelStore.recordLoginEvent('password-totp', res.session.username);
+			await goto('/');
 			return;
 		}
 		panelStore.recordLoginEvent('password-totp', username.trim() || 'supardi');
@@ -102,9 +130,13 @@
 					{#if errorMsg}
 						<p class="text-xs" style="color: var(--danger);">{errorMsg}</p>
 					{/if}
-					<button type="submit" class="vp-btn vp-btn-secondary w-full justify-center">
+					<button type="submit" class="vp-btn vp-btn-secondary w-full justify-center" disabled={submitting}>
 						<Lock size={14} />
-						Continue to 2FA Verification
+						{submitting
+							? 'Verifying Argon2id…'
+							: panelStore.backendMode === 'live' && !panelStore.liveTotpEnabled
+								? 'Sign in with Argon2id'
+								: 'Continue to 2FA Verification'}
 					</button>
 				</form>
 			{:else}

@@ -11,9 +11,9 @@
 | --- | --- | --- |
 | **WebUI** | SvelteKit 3 + Svelte 5 (Runes) + Tailwind CSS v4 + `@sveltejs/adapter-static` | Phase 1 & 1.5 (Selesai) |
 | **Icons** | `@lucide/svelte` | Aktif |
-| **Backend Core (Phase 2A)** | Rust Workspace (`vpanel-core`, `vpaneld` + `rust-embed`, `vpanel-agent` headless 0 KB UI) | Phase 2A (Aktif) |
-| **Real Linux APIs (Phase 2B)** | Auth Argon2id/2FA, PTY Terminal, Systemd, Safe Files, Firewall, Cron | Berikutnya |
-| **Plugin Runtime (Phase 3)** | Signed Plugin Bundles (`.vpkg`: `plugin.toml` + `bin/` + `ui/entry.js`) | Direncanakan |
+| **Backend Core (Phase 2A & 2B)** | Rust Workspace (`vpanel-core`, `vpaneld` + `rust-embed` + Fleet Proxy, `vpanel-agent` headless 0 KB UI) | Phase 2 (Selesai — v0.2.0) |
+| **Real Linux APIs** | Auth Argon2id/TOTP + `HttpOnly` Cookie, PTY Terminal WS, Systemd, Safe Files, Firewall, Cron | Aktif |
+| **Plugin Runtime (Phase 3)** | Signed Plugin Bundles (`.vpkg`: `plugin.toml` + `bin/` + `ui/entry.js`) | Berikutnya |
 
 ## Struktur Repositori
 
@@ -34,9 +34,9 @@ vpanel/
 │   │   │   └── components/   # Layout shell, UI primitives, plugin UI host
 │   │   └── routes/           # Halaman core + dynamic route /plugins/[id]
 │   └── build/                # Output static build (target embed ke binary Rust)
-└── crates/                   # Workspace Rust (Phase 2A)
-    ├── vpanel-core/          # Shared sysinfo metrics, config, JSON types, Axum API + WS
-    ├── vpaneld/              # Control Plane (dual-port :8443/:2083, rust-embed opsional, --headless)
+└── crates/                   # Workspace Rust (Phase 2A & 2B — v0.2.0)
+    ├── vpanel-core/          # Shared sysinfo metrics, Argon2id/TOTP auth, PTY terminal, systemd, safe files, firewall, cron
+    ├── vpaneld/              # Control Plane (dual-port :8443/:2083, Multi-Node Fleet Proxy, rust-embed opsional, --headless)
     └── vpanel-agent/         # Headless Target VPS Agent (0 KB WebUI, Bearer token auth)
 ```
 

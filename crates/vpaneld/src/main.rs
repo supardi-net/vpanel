@@ -1,10 +1,11 @@
 mod embed;
+mod fleet;
 mod routes;
 
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vpanel_core::{ControlPlaneConfig, MetricsCollector};
+use vpanel_core::{AuthManager, ControlPlaneConfig, MetricsCollector};
 
 use crate::embed::ui_is_compiled;
 use crate::routes::{build_admin_router, build_customer_portal_router};
@@ -21,7 +22,19 @@ async fn main() {
     let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
     collector.spawn_background_ticker(cfg.metrics_interval_secs);
 
-    let admin_app = build_admin_router(collector.clone(), cfg.headless);
+    let auth = AuthManager::new(
+        cfg.admin_username.clone(),
+        &cfg.admin_password,
+        cfg.totp_secret.as_deref(),
+        cfg.require_auth,
+    );
+
+    let admin_app = build_admin_router(
+        collector.clone(),
+        cfg.files_root.clone(),
+        auth,
+        cfg.headless,
+    );
     let admin_listener = TcpListener::bind(cfg.admin_addr)
         .await
         .unwrap_or_else(|e| panic!("failed to bind admin listener on {}: {e}", cfg.admin_addr));
@@ -30,6 +43,9 @@ async fn main() {
         addr = %cfg.admin_addr,
         ui_embedded = ui_is_compiled() && !cfg.headless,
         headless = cfg.headless,
+        require_auth = cfg.require_auth,
+        totp_enabled = cfg.totp_secret.is_some(),
+        files_root = %cfg.files_root.display(),
         version = env!("CARGO_PKG_VERSION"),
         "vpaneld Admin Control Plane listening"
     );

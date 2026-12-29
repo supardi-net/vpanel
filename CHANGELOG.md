@@ -7,6 +7,14 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Phase 2B — Real Linux Core APIs & Multi-Node Fleet Proxy (`v0.2.0`)**:
+  - **Auth & Session (`crates/vpanel-core/src/auth.rs`)**: Autentikasi Argon2id nyata + token sesi HMAC-SHA256 dalam cookie `HttpOnly; SameSite=Lax` (`vpanel_session`) + verifikasi **RFC 6238 6-digit 2FA TOTP** (`/api/v1/auth/login`, `/logout`, `/me`, `/sessions`).
+  - **Real Linux PTY WebSocket Terminal (`crates/vpanel-core/src/terminal.rs`)**: PTY asli berbasis `portable-pty` di-bridge secara asinkron ke `/ws/v1/terminal` (mendukung input interaktif, resize terminal, dan Ctrl+C) serta terhubung otomatis di halaman WebUI `/terminal` saat mode Live Daemon aktif.
+  - **Systemd & Journalctl (`crates/vpanel-core/src/systemd.rs`)**: Listing unit layanan nyata (`systemctl list-units`), baca log (`journalctl`), dan aksi `start|stop|restart|reload` dengan validasi karakter nama unit anti-injeksi.
+  - **Safe Filesystem API (`crates/vpanel-core/src/files.rs`)**: Sandbox root (`VPANEL_FILES_ROOT`) dengan kanonikalisasi ketat anti-path-traversal (`..`), list direktori, baca/tulis UTF-8 (batas 2 MiB), `mkdir`, hapus, dan `chmod` oktal Unix.
+  - **Firewall & Cron (`crates/vpanel-core/src/firewall.rs`, `cron.rs`)**: Integrasi `ufw`/`nftables` lengkap dengan **Anti-Lockout Guard** (memblokir deny SSH `22` / panel `8443`) serta pembacaan/validasi/penambahan/penghapusan `crontab`.
+  - **Multi-Node Fleet Proxy (`crates/vpaneld/src/fleet.rs`)**: Registrasi & readiness-probe remote `vpanel-agent` (`/api/v1/fleet/nodes`) serta proxy request terautentikasi (`/api/v1/fleet/nodes/{id}/proxy/*`) dari Control Plane ke VPS target headless.
+  - **WebUI Live Integration**: `web/src/lib/api/client.ts`, `panelStore`, `/login`, dan `/terminal` kini mendukung autentikasi Argon2id, live PTY terminal, dan sinkronisasi layanan/firewall/cron nyata dari `vpaneld`.
 - **Multi-Server Fleet Management (`/servers`)**: Manajemen banyak VPS node dari satu panel dengan Server Switcher di sidebar, state plugin/service/firewall/cron/files terisolasi per node, 3 node contoh (Jakarta Primary, Singapore Mail & DNS, Frankfurt DB), serta modal *Add Server* lengkap dengan perintah instalasi agen Rust 1-baris.
 - **Multilingual i18n (`web/src/lib/i18n/`)**: Dukungan multibahasa type-safe dengan **English (`en`)** sebagai bahasa default utama dan **Bahasa Indonesia (`id`)**, tersinkron ke `<html lang>` & `localStorage`.
 - **Categorized Settings Routes**: Memisahkan pengaturan ke sub-route dengan navigasi kategori di kiri (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`) dan menjaga Topbar tetap minimalis (tanpa shortcut plugin update atau language switcher di navbar).
