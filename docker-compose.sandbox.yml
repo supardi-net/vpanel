@@ -30,6 +30,11 @@ services:
       - "./deploy/docker/certs:/etc/vpanel/certs:ro"
       - "/var/run/docker.sock:/var/run/docker.sock"
       - "vpanel-control-data:/srv/vpanel-sandbox/data"
+      - "vpanel-control-plugins:/srv/vpanel-sandbox/plugins"
+      - "vpanel-control-sites:/srv/vpanel-sandbox/sites"
+      - "vpanel-control-backups:/srv/vpanel-sandbox/backups"
+      - "vpanel-control-nginx:/etc/nginx/conf.d"
+      - "vpanel-control-pg:/var/lib/postgresql"
     environment:
       RUST_LOG: info
       VPANEL_ADMIN_ADDR: "0.0.0.0:8443"
@@ -59,6 +64,9 @@ services:
       target: headless-agent
     container_name: vpanel-edge-sg
     hostname: vps-sg-edge-02
+    volumes:
+      - "vpanel-edge-sg-data:/srv/vpanel-sandbox/data"
+      - "vpanel-edge-sg-plugins:/srv/vpanel-sandbox/plugins"
     environment:
       RUST_LOG: info
       VPANEL_AGENT_ADDR: "0.0.0.0:9443"
@@ -79,6 +87,9 @@ services:
       - vpanel-edge-sg
     container_name: vpanel-edge-eu
     hostname: vps-fra-db-03
+    volumes:
+      - "vpanel-edge-eu-data:/srv/vpanel-sandbox/data"
+      - "vpanel-edge-eu-plugins:/srv/vpanel-sandbox/plugins"
     environment:
       RUST_LOG: info
       VPANEL_AGENT_ADDR: "0.0.0.0:9443"
@@ -99,3 +110,12 @@ networks:
 
 volumes:
   vpanel-control-data:
+  vpanel-control-plugins:
+  vpanel-control-sites:
+  vpanel-control-backups:
+  vpanel-control-nginx:
+  vpanel-control-pg:
+  vpanel-edge-sg-data:
+  vpanel-edge-sg-plugins:
+  vpanel-edge-eu-data:
+  vpanel-edge-eu-plugins:

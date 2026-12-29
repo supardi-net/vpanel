@@ -3,6 +3,25 @@ set -euo pipefail
 
 CERTS_DIR="${VPANEL_NGINX_CERTS_DIR:-/etc/vpanel/certs}"
 CONF_DIR="${VPANEL_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
+PLUGINS_DIR="${VPANEL_PLUGINS_DIR:-/srv/vpanel-sandbox/plugins}"
+
+# Clean stale sidecar Unix sockets from previous container runs while keeping
+# persisted installed plugins intact, and sync updated official sidecar binaries.
+mkdir -p "${PLUGINS_DIR}/run"
+rm -f "${PLUGINS_DIR}/run/"*.sock
+for pair in \
+  "nginx-proxy:vpanel-plugin-nginx" \
+  "docker-engine:vpanel-plugin-docker" \
+  "postgres-db:vpanel-plugin-postgres"; do
+  pid="${pair%%:*}"
+  bin="${pair##*:}"
+  src="/usr/local/lib/vpanel/plugin-bins/${bin}"
+  dst="${PLUGINS_DIR}/installed/${pid}/current/bin/${bin}"
+  if [[ -f "$src" && -f "$dst" ]]; then
+    cp -f "$src" "$dst"
+    chmod +x "$dst"
+  fi
+done
 
 # Zero-Trust default_server catch-all: NEVER leak Admin Control Plane or TLS certs
 # when a request arrives for an unknown/unconfigured domain (e.g. https://asdas.test)
