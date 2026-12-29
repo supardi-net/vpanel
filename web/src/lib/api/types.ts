@@ -503,6 +503,141 @@ export interface DockerData {
 	security: DockerSecurityConfig;
 }
 
+export interface DnsRecord {
+	id: string;
+	type: 'A' | 'AAAA' | 'CNAME' | 'MX' | 'TXT' | 'SRV' | 'CAA' | 'NS';
+	name: string;
+	content: string;
+	ttl: number;
+	priority?: number;
+}
+
+export interface DnsZone {
+	id: string;
+	domain: string;
+	dnssecEnabled: boolean;
+	dsRecord: string;
+	serial: string;
+	records: DnsRecord[];
+}
+
+export interface PowerDnsConfig {
+	primaryNs: string;
+	secondaryNs: string;
+	defaultTtl: number;
+	axfrAllowedIps: string[];
+	dnssecAlgorithm: 'ECDSAP256SHA256' | 'ED25519';
+}
+
+export interface PowerDnsData {
+	zones: DnsZone[];
+	config: PowerDnsConfig;
+}
+
+export interface BackupPolicy {
+	id: string;
+	name: string;
+	sources: string;
+	targetId: string;
+	schedule: string;
+	retentionDaily: number;
+	retentionWeekly: number;
+	enabled: boolean;
+	lastRun: string;
+	lastSizeMb: number;
+}
+
+export interface BackupSnapshot {
+	id: string;
+	shortId: string;
+	policyName: string;
+	targetName: string;
+	sizeMb: number;
+	dedupSavedPercent: number;
+	createdAt: string;
+}
+
+export interface BackupTarget {
+	id: string;
+	name: string;
+	provider: 'cloudflare-r2' | 'aws-s3' | 'backblaze-b2' | 'sftp';
+	endpoint: string;
+	bucket: string;
+	status: 'connected' | 'error';
+	encrypted: boolean;
+}
+
+export interface S3BackupData {
+	policies: BackupPolicy[];
+	snapshots: BackupSnapshot[];
+	targets: BackupTarget[];
+	encryptionFingerprint: string;
+	lastIntegrityCheck: string;
+}
+
+export interface RedisAclUser {
+	id: string;
+	username: string;
+	keyPattern: string;
+	permissions: string;
+	enabled: boolean;
+	connections: number;
+}
+
+export interface RedisSlowlogEntry {
+	id: string;
+	timestamp: string;
+	durationMs: number;
+	command: string;
+	client: string;
+}
+
+export interface RedisData {
+	version: string;
+	memoryUsedMb: number;
+	maxMemoryMb: number;
+	evictionPolicy: 'allkeys-lru' | 'volatile-lru' | 'noeviction' | 'allkeys-lfu';
+	hitRatioPercent: number;
+	totalKeys: number;
+	persistenceMode: 'none' | 'rdb' | 'aof-everysec';
+	disableDefaultUser: boolean;
+	bindLocalhostOnly: boolean;
+	aclUsers: RedisAclUser[];
+	slowlog: RedisSlowlogEntry[];
+}
+
+export interface Fail2BanJail {
+	id: string;
+	name: string;
+	service: string;
+	enabled: boolean;
+	maxRetry: number;
+	findTimeMins: number;
+	banTimeMins: number;
+	currentlyBanned: number;
+	totalBanned24h: number;
+}
+
+export interface Fail2BanBan {
+	id: string;
+	ip: string;
+	jail: string;
+	attempts: number;
+	bannedAt: string;
+	expiresIn: string;
+	country: string;
+}
+
+export interface Fail2BanData {
+	backend: 'nftables' | 'ufw';
+	preset: 'standard' | 'aggressive' | 'paranoid' | 'custom';
+	recidiveEnabled: boolean;
+	jails: Fail2BanJail[];
+	bannedIps: Fail2BanBan[];
+	ignoreIps: string[];
+	logs: Array<{ id: string; timestamp: string; action: 'BAN' | 'UNBAN'; jail: string; ip: string }>;
+}
+
 export interface ServerNodeState {
 	id: string;
 	name: string;
@@ -517,6 +652,10 @@ export interface ServerNodeState {
 	nginx: NginxData;
 	postgres: PostgresData;
 	docker: DockerData;
+	powerdns: PowerDnsData;
+	backup: S3BackupData;
+	redis: RedisData;
+	fail2ban: Fail2BanData;
 	services: SystemService[];
 	files: FileEntry[];
 	cronJobs: CronJob[];

@@ -2,6 +2,7 @@ import type {
 	ActivityEvent,
 	CronJob,
 	DockerData,
+	Fail2BanData,
 	FileEntry,
 	FirewallRule,
 	MailServerData,
@@ -12,6 +13,9 @@ import type {
 	PersistedPanelState,
 	PluginManifest,
 	PostgresData,
+	PowerDnsData,
+	RedisData,
+	S3BackupData,
 	ServerNodeState,
 	SshKey,
 	SystemService,
@@ -2004,6 +2008,259 @@ export const INITIAL_DOCKER_DATA: DockerData = {
 	}
 };
 
+export const INITIAL_POWERDNS_DATA: PowerDnsData = {
+	zones: [
+		{
+			id: 'zn-1',
+			domain: 'vpanel.dev',
+			dnssecEnabled: true,
+			dsRecord: 'vpanel.dev. IN DS 41928 13 2 9F84B0C7E134D2A981C2E5F094B18D72A1C0E8F9B3D2A4E6C1F8B2A9D4E7C102',
+			serial: '2026122901',
+			records: [
+				{ id: 'rec-1', type: 'A', name: '@', content: '103.184.210.42', ttl: 300 },
+				{ id: 'rec-2', type: 'A', name: 'app', content: '103.184.210.42', ttl: 300 },
+				{ id: 'rec-3', type: 'A', name: 'mail', content: '103.184.210.42', ttl: 300 },
+				{ id: 'rec-4', type: 'MX', name: '@', content: 'mail.vpanel.dev.', ttl: 300, priority: 10 },
+				{ id: 'rec-5', type: 'TXT', name: '@', content: 'v=spf1 mx ip4:103.184.210.42 -all', ttl: 300 },
+				{ id: 'rec-6', type: 'CAA', name: '@', content: '0 issue "letsencrypt.org"', ttl: 3600 }
+			]
+		},
+		{
+			id: 'zn-2',
+			domain: 'acme.id',
+			dnssecEnabled: true,
+			dsRecord: 'acme.id. IN DS 28314 13 2 3B71A2D9C081F5E489A2C1D7F3E0B8A4D2C9F1E5B7A3D8C2E6F0A4B9C1D2E3F4',
+			serial: '2026122403',
+			records: [
+				{ id: 'rec-7', type: 'A', name: '@', content: '128.199.142.88', ttl: 300 },
+				{ id: 'rec-8', type: 'CNAME', name: 'www', content: 'acme.id.', ttl: 300 },
+				{ id: 'rec-9', type: 'MX', name: '@', content: 'mail.acme.id.', ttl: 300, priority: 10 }
+			]
+		}
+	],
+	config: {
+		primaryNs: 'ns1.vpanel.dev',
+		secondaryNs: 'ns2.vpanel.dev',
+		defaultTtl: 300,
+		axfrAllowedIps: ['128.199.142.88/32'],
+		dnssecAlgorithm: 'ECDSAP256SHA256'
+	}
+};
+
+export const INITIAL_BACKUP_DATA: S3BackupData = {
+	targets: [
+		{
+			id: 'tgt-1',
+			name: 'Cloudflare R2 (Jakarta)',
+			provider: 'cloudflare-r2',
+			endpoint: 'https://f91c2a.r2.cloudflarestorage.com',
+			bucket: 'vpanel-prod-backups',
+			status: 'connected',
+			encrypted: true
+		},
+		{
+			id: 'tgt-2',
+			name: 'Backblaze B2 Offsite',
+			provider: 'backblaze-b2',
+			endpoint: 'https://s3.us-west-004.backblazeb2.com',
+			bucket: 'vpanel-dr-archive',
+			status: 'connected',
+			encrypted: true
+		}
+	],
+	policies: [
+		{
+			id: 'pol-1',
+			name: 'nightly-full-sites',
+			sources: '/var/www, /etc/nginx, /etc/vpanel',
+			targetId: 'tgt-1',
+			schedule: '0 2 * * *',
+			retentionDaily: 7,
+			retentionWeekly: 4,
+			enabled: true,
+			lastRun: 'Today, 02:00',
+			lastSizeMb: 2140
+		},
+		{
+			id: 'pol-2',
+			name: 'hourly-postgres-dump',
+			sources: 'postgres://all',
+			targetId: 'tgt-1',
+			schedule: '0 * * * *',
+			retentionDaily: 14,
+			retentionWeekly: 8,
+			enabled: true,
+			lastRun: 'Today, 11:00',
+			lastSizeMb: 420
+		}
+	],
+	snapshots: [
+		{
+			id: 'snap-1',
+			shortId: '8f2c91a4',
+			policyName: 'hourly-postgres-dump',
+			targetName: 'Cloudflare R2 (Jakarta)',
+			sizeMb: 420,
+			dedupSavedPercent: 72,
+			createdAt: 'Today, 11:00'
+		},
+		{
+			id: 'snap-2',
+			shortId: '3d91e7b2',
+			policyName: 'nightly-full-sites',
+			targetName: 'Cloudflare R2 (Jakarta)',
+			sizeMb: 2140,
+			dedupSavedPercent: 68,
+			createdAt: 'Today, 02:00'
+		},
+		{
+			id: 'snap-3',
+			shortId: '7a40c2f8',
+			policyName: 'nightly-full-sites',
+			targetName: 'Backblaze B2 Offsite',
+			sizeMb: 2118,
+			dedupSavedPercent: 67,
+			createdAt: 'Yesterday, 02:00'
+		}
+	],
+	encryptionFingerprint: 'AES-256-GCM · KeyID: vp-restic-9f42a8c1',
+	lastIntegrityCheck: 'Today, 04:15 (0 errors)'
+};
+
+export const INITIAL_REDIS_DATA: RedisData = {
+	version: '7.4.1',
+	memoryUsedMb: 58,
+	maxMemoryMb: 512,
+	evictionPolicy: 'allkeys-lru',
+	hitRatioPercent: 96.8,
+	totalKeys: 18420,
+	persistenceMode: 'rdb',
+	disableDefaultUser: true,
+	bindLocalhostOnly: true,
+	aclUsers: [
+		{
+			id: 'racl-1',
+			username: 'app_cache',
+			keyPattern: '~cache:*',
+			permissions: '+@read +@write -@dangerous',
+			enabled: true,
+			connections: 8
+		},
+		{
+			id: 'racl-2',
+			username: 'bullmq_worker',
+			keyPattern: '~bull:*',
+			permissions: '+@all -@dangerous -@admin',
+			enabled: true,
+			connections: 4
+		}
+	],
+	slowlog: [
+		{
+			id: 'rsl-1',
+			timestamp: '11:42:18',
+			durationMs: 14.2,
+			command: 'KEYS cache:session:* (replace with SCAN)',
+			client: '127.0.0.1:49210'
+		},
+		{
+			id: 'rsl-2',
+			timestamp: '11:31:04',
+			durationMs: 11.8,
+			command: 'HGETALL bull:email-queue:meta',
+			client: '127.0.0.1:48802'
+		}
+	]
+};
+
+export const INITIAL_FAIL2BAN_DATA: Fail2BanData = {
+	backend: 'nftables',
+	preset: 'standard',
+	recidiveEnabled: true,
+	jails: [
+		{
+			id: 'j-1',
+			name: 'sshd',
+			service: 'OpenSSH (Port 22)',
+			enabled: true,
+			maxRetry: 5,
+			findTimeMins: 10,
+			banTimeMins: 60,
+			currentlyBanned: 11,
+			totalBanned24h: 34
+		},
+		{
+			id: 'j-2',
+			name: 'nginx-botsearch',
+			service: 'Nginx HTTP / Probes',
+			enabled: true,
+			maxRetry: 10,
+			findTimeMins: 5,
+			banTimeMins: 120,
+			currentlyBanned: 4,
+			totalBanned24h: 12
+		},
+		{
+			id: 'j-3',
+			name: 'postfix-sasl',
+			service: 'Mail SMTP Auth',
+			enabled: true,
+			maxRetry: 5,
+			findTimeMins: 10,
+			banTimeMins: 180,
+			currentlyBanned: 2,
+			totalBanned24h: 5
+		},
+		{
+			id: 'j-4',
+			name: 'dovecot',
+			service: 'Mail IMAP Auth',
+			enabled: false,
+			maxRetry: 5,
+			findTimeMins: 10,
+			banTimeMins: 120,
+			currentlyBanned: 0,
+			totalBanned24h: 0
+		}
+	],
+	bannedIps: [
+		{
+			id: 'ban-1',
+			ip: '45.155.205.91',
+			jail: 'sshd',
+			attempts: 12,
+			bannedAt: '11:18',
+			expiresIn: '42 mins',
+			country: 'RU'
+		},
+		{
+			id: 'ban-2',
+			ip: '193.142.146.35',
+			jail: 'nginx-botsearch',
+			attempts: 28,
+			bannedAt: '11:05',
+			expiresIn: '55 mins',
+			country: 'NL'
+		},
+		{
+			id: 'ban-3',
+			ip: '185.220.101.45',
+			jail: 'postfix-sasl',
+			attempts: 9,
+			bannedAt: '10:40',
+			expiresIn: '1h 55m',
+			country: 'DE'
+		}
+	],
+	ignoreIps: ['127.0.0.1/8', '::1', '114.122.41.18/32'],
+	logs: [
+		{ id: 'fl-1', timestamp: '11:18:04', action: 'BAN', jail: 'sshd', ip: '45.155.205.91' },
+		{ id: 'fl-2', timestamp: '11:05:22', action: 'BAN', jail: 'nginx-botsearch', ip: '193.142.146.35' },
+		{ id: 'fl-3', timestamp: '10:52:10', action: 'UNBAN', jail: 'sshd', ip: '91.240.118.14' },
+		{ id: 'fl-4', timestamp: '10:40:19', action: 'BAN', jail: 'postfix-sasl', ip: '185.220.101.45' }
+	]
+};
+
 function buildPluginSet(enabledIds: string[], installedDisabledIds: string[] = []): PluginManifest[] {
 	return structuredClone(INITIAL_PLUGINS).map((p) => {
 		if (enabledIds.includes(p.id)) {
@@ -2105,6 +2362,17 @@ export function createBlankServerNode(input: {
 			images: [],
 			volumes: []
 		},
+		powerdns: {
+			...structuredClone(INITIAL_POWERDNS_DATA),
+			zones: []
+		},
+		backup: {
+			...structuredClone(INITIAL_BACKUP_DATA),
+			policies: [],
+			snapshots: []
+		},
+		redis: structuredClone(INITIAL_REDIS_DATA),
+		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
 		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
@@ -2153,6 +2421,10 @@ export function createInitialPersistedState(): PersistedPanelState {
 		nginx: structuredClone(INITIAL_NGINX_DATA),
 		postgres: structuredClone(INITIAL_POSTGRES_DATA),
 		docker: structuredClone(INITIAL_DOCKER_DATA),
+		powerdns: structuredClone(INITIAL_POWERDNS_DATA),
+		backup: structuredClone(INITIAL_BACKUP_DATA),
+		redis: structuredClone(INITIAL_REDIS_DATA),
+		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
 		services: structuredClone(INITIAL_SERVICES),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS),
@@ -2204,6 +2476,10 @@ export function createInitialPersistedState(): PersistedPanelState {
 		nginx: structuredClone(INITIAL_NGINX_DATA),
 		postgres: structuredClone(INITIAL_POSTGRES_DATA),
 		docker: structuredClone(INITIAL_DOCKER_DATA),
+		powerdns: structuredClone(INITIAL_POWERDNS_DATA),
+		backup: structuredClone(INITIAL_BACKUP_DATA),
+		redis: structuredClone(INITIAL_REDIS_DATA),
+		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -2326,6 +2602,10 @@ export function createInitialPersistedState(): PersistedPanelState {
 		nginx: structuredClone(INITIAL_NGINX_DATA),
 		postgres: structuredClone(INITIAL_POSTGRES_DATA),
 		docker: structuredClone(INITIAL_DOCKER_DATA),
+		powerdns: structuredClone(INITIAL_POWERDNS_DATA),
+		backup: structuredClone(INITIAL_BACKUP_DATA),
+		redis: structuredClone(INITIAL_REDIS_DATA),
+		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -2404,6 +2684,10 @@ export function createInitialPersistedState(): PersistedPanelState {
 		nginx: structuredClone(INITIAL_NGINX_DATA),
 		postgres: structuredClone(INITIAL_POSTGRES_DATA),
 		docker: structuredClone(INITIAL_DOCKER_DATA),
+		powerdns: structuredClone(INITIAL_POWERDNS_DATA),
+		backup: structuredClone(INITIAL_BACKUP_DATA),
+		redis: structuredClone(INITIAL_REDIS_DATA),
+		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			...INITIAL_PLUGINS.map((p, idx) => ({

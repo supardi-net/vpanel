@@ -291,4 +291,87 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await dockerNav.getByRole('link', { name: /Daemon Hardening/i }).click();
 		await expect(page.getByText(/Docker Daemon Hardening/i)).toBeVisible();
 	});
+
+	test('enterprise plugin workspaces: PowerDNS, S3 Backup, Redis, and Fail2Ban flows', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+		});
+
+		await page.goto('/');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		// Switch to All-In-One Showcase node where all 8 plugins are active
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
+
+		// 1. PowerDNS Authoritative: add zone -> auto drill-down -> add A record -> check DNSSEC
+		await page.goto('/plugins/powerdns');
+		await page.getByRole('button', { name: /Add DNS Zone/i }).click();
+		const dnsDialog = page.locator('dialog[open]');
+		await dnsDialog.getByPlaceholder('example.id').fill('dnsdemo.id');
+		await dnsDialog.getByRole('button', { name: /Create Zone/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/powerdns\/zones\/dnsdemo\.id$/);
+
+		await page.getByRole('button', { name: /Add Record/i }).click();
+		const recDialog = page.locator('dialog[open]');
+		await recDialog.getByPlaceholder('@ or api').fill('api');
+		await recDialog.locator('input[placeholder]').nth(1).fill('203.0.113.10');
+		await recDialog.getByRole('button', { name: /Save Record/i }).click();
+		await expect(page.getByText('203.0.113.10')).toBeVisible();
+
+		await page
+			.getByRole('navigation', { name: 'PowerDNS navigation' })
+			.getByRole('link', { name: /DNSSEC/i })
+			.click();
+		await expect(page).toHaveURL(/\/plugins\/powerdns\/dnssec$/);
+
+		// 2. S3 / R2 Cloud Backup: run backup policy -> check snapshots & vault
+		await page.goto('/plugins/s3-backup');
+		await page.getByRole('button', { name: /Run Now/i }).first().click();
+		const backupNav = page.getByRole('navigation', { name: 'Cloud backup navigation' });
+		await backupNav.getByRole('link', { name: /Snapshots & Restore/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/s3-backup\/snapshots$/);
+		await backupNav.getByRole('link', { name: /Encryption Vault/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/s3-backup\/vault$/);
+
+		// 3. Redis In-Memory Cache: check overview -> add ACL user -> switch persistence
+		await page.goto('/plugins/redis-cache');
+		await expect(page.getByText('Memory Guard & Eviction Strategy')).toBeVisible();
+		const redisNav = page.getByRole('navigation', { name: 'Redis Cache sections' });
+		await redisNav.getByRole('link', { name: /ACL Users/i }).click();
+		await page.getByRole('button', { name: /Add ACL User/i }).click();
+		const aclDialog = page.locator('dialog[open]');
+		await aclDialog.getByLabel('Username').fill('shop_cache');
+		await aclDialog.getByLabel('Allowed Key Pattern').fill('~shop:*');
+		await aclDialog.getByRole('button', { name: /Create ACL User/i }).click();
+		await expect(page.getByRole('rowheader', { name: 'shop_cache' })).toBeVisible();
+		await redisNav.getByRole('link', { name: /Persistence/i }).click();
+		await expect(page.getByText('Disk Persistence Profile')).toBeVisible();
+
+		// 4. Fail2Ban Intrusion Shield: check jails -> ban IP -> unban IP -> allowlist
+		await page.goto('/plugins/fail2ban-shield');
+		await expect(page.getByText('One-Click Security Posture')).toBeVisible();
+		const f2bNav = page.getByRole('navigation', { name: 'Fail2Ban Shield sections' });
+		await f2bNav.getByRole('link', { name: /Banned IPs/i }).click();
+		await page.getByRole('button', { name: /Ban IP Manually/i }).click();
+		const banDialog = page.locator('dialog[open]');
+		await banDialog.getByLabel('Target IP Address').fill('203.0.113.77');
+		await banDialog.getByRole('button', { name: /Ban IP Now/i }).click();
+		const bannedRow = page.locator('tr', { hasText: '203.0.113.77' });
+		await expect(bannedRow).toBeVisible();
+		await bannedRow.getByRole('button', { name: /Unban/i }).click();
+		await expect(page.locator('tr', { hasText: '203.0.113.77' })).toHaveCount(0);
+
+		await f2bNav.getByRole('link', { name: /Trusted Allowlist/i }).click();
+		await expect(page.getByText('Trusted Allowlist (ignoreip)')).toBeVisible();
+		await f2bNav.getByRole('link', { name: /Ban Logs/i }).click();
+		await expect(page.getByText('Fail2Ban Action Stream')).toBeVisible();
+
+		expect(errors).toEqual([]);
+	});
 });

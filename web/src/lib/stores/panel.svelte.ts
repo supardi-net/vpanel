@@ -1,11 +1,17 @@
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
 	ActivityEvent,
+	BackupPolicy,
+	BackupTarget,
 	CronJob,
+	DnsRecord,
+	DnsZone,
 	DockerContainer,
 	DockerData,
 	DockerSecurityConfig,
 	DockerStack,
+	Fail2BanData,
+	Fail2BanJail,
 	FileEntry,
 	FirewallRule,
 	LiveMetrics,
@@ -28,6 +34,11 @@ import type {
 	PgTuningConfig,
 	PluginManifest,
 	PostgresData,
+	PowerDnsConfig,
+	PowerDnsData,
+	RedisAclUser,
+	RedisData,
+	S3BackupData,
 	ServerConnectionMode,
 	ServerNodeState,
 	SshKey,
@@ -36,7 +47,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v7';
+const STORAGE_KEY = 'vpanel:mock-state:v8';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -110,6 +121,10 @@ class PanelStore {
 	nginx = $derived<NginxData>(this.activeServer.nginx);
 	postgres = $derived<PostgresData>(this.activeServer.postgres);
 	docker = $derived<DockerData>(this.activeServer.docker);
+	powerdns = $derived<PowerDnsData>(this.activeServer.powerdns);
+	backup = $derived<S3BackupData>(this.activeServer.backup);
+	redis = $derived<RedisData>(this.activeServer.redis);
+	fail2ban = $derived<Fail2BanData>(this.activeServer.fail2ban);
 	services = $derived<SystemService[]>(this.activeServer.services);
 	files = $derived<FileEntry[]>(this.activeServer.files);
 	cronJobs = $derived<CronJob[]>(this.activeServer.cronJobs);
@@ -1265,6 +1280,365 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('Docker daemon hardening saved', { tone: 'ok' });
+	}
+
+	// ==================== POWERDNS AUTHORITATIVE ====================
+
+	addDnsZone(input: { domain: string; template: 'web' | 'web-mail' | 'blank'; dnssec: boolean }) {
+		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+		if (!clean) return;
+		if (this.powerdns.zones.some((z) => z.domain === clean)) {
+			toastStore.push('DNS zone already exists', { description: clean, tone: 'warn' });
+			return;
+		}
+		const ip = this.system.ipv4;
+		const records: DnsRecord[] = [];
+		if (input.template === 'web' || input.template === 'web-mail') {
+			records.push(
+				{ id: `rec-${Date.now()}-1`, type: 'A', name: '@', content: ip, ttl: 300 },
+				{ id: `rec-${Date.now()}-2`, type: 'CNAME', name: 'www', content: `${clean}.`, ttl: 300 }
+			);
+		}
+		if (input.template === 'web-mail') {
+			records.push(
+				{ id: `rec-${Date.now()}-3`, type: 'A', name: 'mail', content: ip, ttl: 300 },
+				{ id: `rec-${Date.now()}-4`, type: 'MX', name: '@', content: `mail.${clean}.`, ttl: 300, priority: 10 },
+				{ id: `rec-${Date.now()}-5`, type: 'TXT', name: '@', content: `v=spf1 mx ip4:${ip} -all`, ttl: 300 }
+			);
+		}
+		const zone: DnsZone = {
+			id: `zn-${Date.now()}`,
+			domain: clean,
+			dnssecEnabled: input.dnssec,
+			dsRecord: `${clean}. IN DS ${10000 + Math.floor(Math.random() * 50000)} 13 2 ${btoa(clean + Date.now()).replace(/=/g, '').toUpperCase().slice(0, 48)}`,
+			serial: '2026122901',
+			records
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: { ...srv.powerdns, zones: [zone, ...srv.powerdns.zones] }
+		}));
+		this.persist();
+		toastStore.push(`DNS zone ${clean} created`, { tone: 'ok' });
+		return zone;
+	}
+
+	removeDnsZone(zoneId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: { ...srv.powerdns, zones: srv.powerdns.zones.filter((z) => z.id !== zoneId) }
+		}));
+		this.persist();
+		toastStore.push('DNS zone removed', { tone: 'warn' });
+	}
+
+	toggleDnsZoneSec(zoneId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: {
+				...srv.powerdns,
+				zones: srv.powerdns.zones.map((z) =>
+					z.id === zoneId ? { ...z, dnssecEnabled: !z.dnssecEnabled } : z
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push('DNSSEC state updated', { tone: 'ok' });
+	}
+
+	addDnsRecord(zoneId: string, record: Omit<DnsRecord, 'id'>) {
+		const next: DnsRecord = { ...record, id: `rec-${Date.now()}` };
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: {
+				...srv.powerdns,
+				zones: srv.powerdns.zones.map((z) =>
+					z.id === zoneId
+						? { ...z, serial: String(Number(z.serial) + 1), records: [next, ...z.records] }
+						: z
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Added ${record.type} record (${record.name})`, { tone: 'ok' });
+	}
+
+	removeDnsRecord(zoneId: string, recordId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: {
+				...srv.powerdns,
+				zones: srv.powerdns.zones.map((z) =>
+					z.id === zoneId ? { ...z, records: z.records.filter((r) => r.id !== recordId) } : z
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push('DNS record deleted', { tone: 'info' });
+	}
+
+	updatePowerDnsConfig(patch: Partial<PowerDnsConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			powerdns: { ...srv.powerdns, config: { ...srv.powerdns.config, ...patch } }
+		}));
+		this.persist();
+		toastStore.push('PowerDNS global settings saved', { tone: 'ok' });
+	}
+
+	// ==================== S3 / R2 CLOUD BACKUP ====================
+
+	addBackupPolicy(input: Omit<BackupPolicy, 'id' | 'enabled' | 'lastRun' | 'lastSizeMb'>) {
+		const next: BackupPolicy = {
+			...input,
+			id: `pol-${Date.now()}`,
+			enabled: true,
+			lastRun: 'Never',
+			lastSizeMb: 0
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			backup: { ...srv.backup, policies: [next, ...srv.backup.policies] }
+		}));
+		this.persist();
+		toastStore.push(`Backup policy "${input.name}" created`, { tone: 'ok' });
+	}
+
+	runBackupPolicyNow(policyId: string) {
+		const policy = this.backup.policies.find((p) => p.id === policyId);
+		if (!policy) return;
+		const target = this.backup.targets.find((t) => t.id === policy.targetId);
+		const sizeMb = policy.lastSizeMb > 0 ? policy.lastSizeMb : 380;
+		const shortId = Math.random().toString(16).slice(2, 10);
+		this.updateActive((srv) => ({
+			...srv,
+			backup: {
+				...srv.backup,
+				policies: srv.backup.policies.map((p) =>
+					p.id === policyId ? { ...p, lastRun: `Today, ${nowHHMM()}`, lastSizeMb: sizeMb } : p
+				),
+				snapshots: [
+					{
+						id: `snap-${Date.now()}`,
+						shortId,
+						policyName: policy.name,
+						targetName: target?.name ?? 'Default S3',
+						sizeMb,
+						dedupSavedPercent: 71,
+						createdAt: `Today, ${nowHHMM()}`
+					},
+					...srv.backup.snapshots
+				]
+			}
+		}));
+		this.persist();
+		toastStore.push(`Encrypted snapshot ${shortId} uploaded`, {
+			description: `${policy.name} → ${target?.name ?? 'Target'}`,
+			tone: 'ok'
+		});
+	}
+
+	removeBackupPolicy(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			backup: { ...srv.backup, policies: srv.backup.policies.filter((p) => p.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Backup policy deleted', { tone: 'info' });
+	}
+
+	removeBackupSnapshot(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			backup: { ...srv.backup, snapshots: srv.backup.snapshots.filter((s) => s.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Snapshot pruned', { tone: 'info' });
+	}
+
+	addBackupTarget(input: Omit<BackupTarget, 'id' | 'status' | 'encrypted'>) {
+		const next: BackupTarget = {
+			...input,
+			id: `tgt-${Date.now()}`,
+			status: 'connected',
+			encrypted: true
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			backup: { ...srv.backup, targets: [...srv.backup.targets, next] }
+		}));
+		this.persist();
+		toastStore.push(`Storage target "${input.name}" connected`, { tone: 'ok' });
+	}
+
+	// ==================== REDIS IN-MEMORY CACHE ====================
+
+	updateRedisConfig(
+		patch: Partial<
+			Pick<
+				RedisData,
+				'maxMemoryMb' | 'evictionPolicy' | 'persistenceMode' | 'disableDefaultUser' | 'bindLocalhostOnly'
+			>
+		>
+	) {
+		this.updateActive((srv) => ({
+			...srv,
+			redis: { ...srv.redis, ...patch }
+		}));
+		this.persist();
+		toastStore.push('Redis configuration applied', { tone: 'ok' });
+	}
+
+	addRedisAclUser(input: { username: string; keyPattern: string; permissions: string }) {
+		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+		if (!clean) return;
+		const user: RedisAclUser = {
+			id: `racl-${Date.now()}`,
+			username: clean,
+			keyPattern: input.keyPattern.trim() || '~app:*',
+			permissions: input.permissions.trim() || '+@read +@write -@dangerous',
+			enabled: true,
+			connections: 0
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			redis: { ...srv.redis, aclUsers: [user, ...srv.redis.aclUsers] }
+		}));
+		this.persist();
+		toastStore.push(`Redis ACL user "${clean}" created`, { tone: 'ok' });
+	}
+
+	removeRedisAclUser(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			redis: { ...srv.redis, aclUsers: srv.redis.aclUsers.filter((u) => u.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Redis ACL user removed', { tone: 'info' });
+	}
+
+	flushRedisCache() {
+		this.updateActive((srv) => ({
+			...srv,
+			redis: { ...srv.redis, totalKeys: 0, memoryUsedMb: 4 }
+		}));
+		this.persist();
+		toastStore.push('Redis cache flushed', { tone: 'warn' });
+	}
+
+	// ==================== FAIL2BAN INTRUSION SHIELD ====================
+
+	toggleFail2BanJail(jailId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: {
+				...srv.fail2ban,
+				jails: srv.fail2ban.jails.map((j) =>
+					j.id === jailId ? { ...j, enabled: !j.enabled } : j
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push('Fail2Ban jail updated', { tone: 'ok' });
+	}
+
+	applyFail2BanPreset(preset: Fail2BanData['preset']) {
+		const map: Record<string, { maxRetry: number; banTimeMins: number }> = {
+			standard: { maxRetry: 5, banTimeMins: 60 },
+			aggressive: { maxRetry: 3, banTimeMins: 240 },
+			paranoid: { maxRetry: 2, banTimeMins: 1440 }
+		};
+		const tuning = map[preset];
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: {
+				...srv.fail2ban,
+				preset,
+				jails: tuning
+					? srv.fail2ban.jails.map((j) => ({
+							...j,
+							maxRetry: tuning.maxRetry,
+							banTimeMins: tuning.banTimeMins
+						}))
+					: srv.fail2ban.jails
+			}
+		}));
+		this.persist();
+		toastStore.push(`Fail2Ban preset "${preset}" applied`, { tone: 'ok' });
+	}
+
+	banIpManually(input: { ip: string; jail: string; expiresIn: string }) {
+		const ip = input.ip.trim();
+		if (!ip) return;
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: {
+				...srv.fail2ban,
+				bannedIps: [
+					{
+						id: `ban-${Date.now()}`,
+						ip,
+						jail: input.jail,
+						attempts: 1,
+						bannedAt: nowHHMM(),
+						expiresIn: input.expiresIn,
+						country: 'Manual'
+					},
+					...srv.fail2ban.bannedIps
+				],
+				logs: [
+					{ id: `fl-${Date.now()}`, timestamp: `${nowHHMM()}:00`, action: 'BAN' as const, jail: input.jail, ip },
+					...srv.fail2ban.logs
+				].slice(0, 30)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Banned IP ${ip}`, { description: `Jail: ${input.jail}`, tone: 'warn' });
+	}
+
+	unbanIp(id: string) {
+		const target = this.fail2ban.bannedIps.find((b) => b.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: {
+				...srv.fail2ban,
+				bannedIps: srv.fail2ban.bannedIps.filter((b) => b.id !== id),
+				logs: [
+					{
+						id: `fl-${Date.now()}`,
+						timestamp: `${nowHHMM()}:00`,
+						action: 'UNBAN' as const,
+						jail: target.jail,
+						ip: target.ip
+					},
+					...srv.fail2ban.logs
+				].slice(0, 30)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Unbanned IP ${target.ip}`, { tone: 'ok' });
+	}
+
+	updateFail2BanIgnoreIps(ignoreIps: string[]) {
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: { ...srv.fail2ban, ignoreIps }
+		}));
+		this.persist();
+		toastStore.push('Fail2Ban allowlist updated', { tone: 'ok' });
+	}
+
+	updateFail2BanJail(jailId: string, patch: Partial<Fail2BanJail>) {
+		this.updateActive((srv) => ({
+			...srv,
+			fail2ban: {
+				...srv.fail2ban,
+				jails: srv.fail2ban.jails.map((j) => (j.id === jailId ? { ...j, ...patch } : j))
+			}
+		}));
+		this.persist();
+		toastStore.push('Jail policy saved', { tone: 'ok' });
 	}
 
 	private syncPluginSideEffects(serverId: string, plugin: PluginManifest) {
