@@ -198,7 +198,8 @@ EOF
     postconf -e "smtpd_tls_key_file = ${CERTS_DIR}/wildcard.key"
     postconf -e "smtpd_tls_security_level = may"
   fi
-  # Enable SMTP Submission on port 587 with dedicated header-privacy cleanup (anti-RCVD_IN_PBL)
+  # Enable SMTP Submission on port 587 (STARTTLS) & SMTPS on port 465 (Implicit SSL/TLS)
+  # both using dedicated header-privacy cleanup (anti-RCVD_IN_PBL)
   postconf -M subcleanup/unix="subcleanup unix n - n - 0 cleanup"
   postconf -P "subcleanup/unix/header_checks=regexp:${MAIL_DATA_DIR}/postfix/submission_header_checks"
   postconf -M submission/inet="submission inet n - n - - smtpd"
@@ -206,6 +207,11 @@ EOF
   postconf -P "submission/inet/smtpd_sasl_auth_enable=yes"
   postconf -P "submission/inet/smtpd_tls_security_level=may"
   postconf -P "submission/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,permit_mynetworks,reject"
+  postconf -M submissions/inet="submissions inet n - n - - smtpd"
+  postconf -P "submissions/inet/cleanup_service_name=subcleanup"
+  postconf -P "submissions/inet/smtpd_tls_wrappermode=yes"
+  postconf -P "submissions/inet/smtpd_sasl_auth_enable=yes"
+  postconf -P "submissions/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,permit_mynetworks,reject"
   postconf -F '*/*/chroot = n'
 
   # Write Dovecot config pointing directly at vpanel-plugin-mail Argon2id users & Maildirs
