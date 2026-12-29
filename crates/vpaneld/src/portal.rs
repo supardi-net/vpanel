@@ -1,11 +1,12 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path as StdPath, PathBuf};
+use std::process::Command as StdCommand;
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use rand::{rngs::OsRng, Rng};
@@ -69,6 +70,23 @@ pub fn build_customer_portal_api_router(state: PortalState) -> Router {
         .route(
             "/api/portal/v1/domains/{domain}",
             delete(portal_remove_domain_handler),
+        )
+        .route("/api/portal/v1/resources", get(portal_resources_handler))
+        .route(
+            "/api/portal/v1/databases",
+            get(portal_list_databases_handler).post(portal_create_database_handler),
+        )
+        .route(
+            "/api/portal/v1/databases/{name}",
+            delete(portal_drop_database_handler),
+        )
+        .route(
+            "/api/portal/v1/files",
+            get(portal_list_files_handler).delete(portal_delete_file_handler),
+        )
+        .route(
+            "/api/portal/v1/files/content",
+            get(portal_read_file_handler).put(portal_write_file_handler),
         )
         .with_state(state)
 }
@@ -138,39 +156,821 @@ fn enrich_tenant_real_disk(tenant: &mut HostingTenantRecord, files_root: &PathBu
     for domain in std::iter::once(&tenant.primary_domain).chain(tenant.addon_domains.iter()) {
         let dir = sites_dir.join(domain);
         if dir.is_dir() {
-            let (b, c) = walk_dir_usage(&dir, 0);
+            let (b, i) = dir_usage_recursive(&dir, 0);
             total_bytes = total_bytes.saturating_add(b);
-            total_inodes = total_inodes.saturating_add(c);
+            total_inodes = total_inodes.saturating_add(i);
         }
     }
+    if total_bytes > 0 {
+        tenant.disk_used_gb = ((total_bytes as f64) / (1024.0 * 1024.0 * 1024.0) * 1000.0).round() / 1000.0;
+    }
     if total_inodes > 0 {
-        let gb = (total_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
-        tenant.disk_used_gb = (gb.max(0.01) * 100.0).round() / 100.0;
         tenant.inodes_used = total_inodes;
+    }
+    let live_dbs = list_tenant_mariadb_databases(&tenant.username);
+    if !live_dbs.is_empty() {
+        tenant.databases_count = live_dbs.len() as u32;
     }
 }
 
-fn walk_dir_usage(dir: &PathBuf, depth: usize) -> (u64, u64) {
+fn dir_usage_recursive(dir: &StdPath, depth: usize) -> (u64, u64) {
     if depth > 6 {
         return (0, 0);
     }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
     let mut bytes = 0u64;
-    let mut count = 1u64;
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_dir() {
-                    let (b, c) = walk_dir_usage(&entry.path(), depth + 1);
-                    bytes = bytes.saturating_add(b);
-                    count = count.saturating_add(c);
-                } else {
-                    bytes = bytes.saturating_add(meta.len());
-                    count = count.saturating_add(1);
+    let mut inodes = 0u64;
+    for entry in entries.flatten() {
+        inodes += 1;
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_dir() {
+                let (b, i) = dir_usage_recursive(&entry.path(), depth + 1);
+                bytes = bytes.saturating_add(b);
+                inodes = inodes.saturating_add(i);
+            } else {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    (bytes, inodes)
+}
+
+fn is_safe_tenant_domain(domain: &str) -> bool {
+    let clean = domain.trim();
+    clean.len() >= 3
+        && clean.len() <= 253
+        && clean.contains('.')
+        && !clean.contains("..")
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
+}
+
+fn command_exists(bin: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    StdCommand::new("which")
+        .arg(bin)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn sync_tenant_nginx_vhost(domain: &str, doc_root: &StdPath, suspended: bool) {
+    if cfg!(test) || !is_safe_tenant_domain(domain) {
+        return;
+    }
+    let conf_dir = std::env::var("VPANEL_NGINX_CONF_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/nginx/conf.d"));
+    if !conf_dir.is_dir() {
+        return;
+    }
+    let certs_dir = std::env::var("VPANEL_NGINX_CERTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/vpanel/certs"));
+    let crt = {
+        let p = certs_dir.join(format!("{domain}.crt"));
+        if p.is_file() { p } else { certs_dir.join("wildcard.crt") }
+    };
+    let key = {
+        let p = certs_dir.join(format!("{domain}.key"));
+        if p.is_file() { p } else { certs_dir.join("wildcard.key") }
+    };
+    let use_ssl = crt.is_file() && key.is_file();
+    let fpm_sock = ["/run/php/php8.4-fpm.sock", "/run/php/php8.3-fpm.sock", "/run/php/php8.2-fpm.sock"]
+        .into_iter()
+        .find(|p| StdPath::new(p).exists());
+
+    let locations = if suspended {
+        "    location / {\n        default_type text/html;\n        return 503 \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><title>Account Suspended</title></head><body style=\\\"font-family:system-ui;max-width:560px;margin:64px auto;text-align:center;\\\"><h1>Account Suspended</h1><p>This hosting account has been temporarily suspended by the server administrator.</p></body></html>\";\n    }\n".to_string()
+    } else if let Some(sock) = fpm_sock {
+        format!(
+            "    root {};\n    index index.php index.html;\n    location / {{\n        try_files $uri $uri/ /index.php?$args;\n    }}\n    location ~ \\.php$ {{\n        include snippets/fastcgi-php.conf;\n        fastcgi_pass unix:{sock};\n    }}\n",
+            doc_root.display()
+        )
+    } else {
+        format!(
+            "    root {};\n    index index.html index.htm;\n    location / {{\n        try_files $uri $uri/ =404;\n    }}\n",
+            doc_root.display()
+        )
+    };
+
+    let body = if use_ssl {
+        format!(
+            "# Managed by vPanel Multi-Tenant Hosting (domain={domain}, suspended={suspended})\n\
+             server {{\n\
+                 listen 80;\n\
+                 server_name {domain};\n\
+                 return 301 https://$host$request_uri;\n\
+             }}\n\
+             server {{\n\
+                 listen 443 ssl http2;\n\
+                 server_name {domain};\n\
+                 ssl_certificate {};\n\
+                 ssl_certificate_key {};\n\
+                 ssl_protocols TLSv1.3 TLSv1.2;\n\
+                 add_header Strict-Transport-Security \"max-age=31536000\" always;\n\
+                 add_header X-Content-Type-Options \"nosniff\" always;\n\
+             {locations}}}\n",
+            crt.display(),
+            key.display()
+        )
+    } else {
+        format!(
+            "# Managed by vPanel Multi-Tenant Hosting (domain={domain}, suspended={suspended})\n\
+             server {{\n\
+                 listen 80;\n\
+                 server_name {domain};\n\
+             {locations}}}\n"
+        )
+    };
+
+    let conf_path = conf_dir.join(format!("vpanel-tenant-{domain}.conf"));
+    let prev = fs::read_to_string(&conf_path).ok();
+    if fs::write(&conf_path, &body).is_err() {
+        return;
+    }
+    if command_exists("nginx") {
+        let valid = StdCommand::new("nginx")
+            .arg("-t")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !valid {
+            if let Some(old) = prev {
+                let _ = fs::write(&conf_path, old);
+            } else {
+                let _ = fs::remove_file(&conf_path);
+            }
+            return;
+        }
+        let _ = StdCommand::new("nginx").args(["-s", "reload"]).output();
+    }
+}
+
+fn remove_tenant_nginx_vhost(domain: &str) {
+    if cfg!(test) || !is_safe_tenant_domain(domain) {
+        return;
+    }
+    let conf_dir = std::env::var("VPANEL_NGINX_CONF_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/etc/nginx/conf.d"));
+    let conf_path = conf_dir.join(format!("vpanel-tenant-{domain}.conf"));
+    if conf_path.exists() {
+        let _ = fs::remove_file(&conf_path);
+        if command_exists("nginx")
+            && StdCommand::new("nginx")
+                .arg("-t")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        {
+            let _ = StdCommand::new("nginx").args(["-s", "reload"]).output();
+        }
+    }
+}
+
+fn tenant_db_prefix(username: &str) -> String {
+    let clean: String = username
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(16)
+        .collect();
+    format!("tn_{clean}_")
+}
+
+fn run_mariadb_sql(sql: &str) -> Result<String, String> {
+    let bin = if command_exists("mariadb") {
+        "mariadb"
+    } else if command_exists("mysql") {
+        "mysql"
+    } else {
+        return Err("mariadb client not installed".to_string());
+    };
+    let out = StdCommand::new(bin)
+        .args(["-u", "root", "--batch", "--skip-column-names", "-e", sql])
+        .output()
+        .map_err(|e| format!("Failed running {bin}: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortalDatabaseEntry {
+    name: String,
+    username: String,
+    host: String,
+    size_mb: f64,
+    tables_count: u64,
+}
+
+fn list_tenant_mariadb_databases(username: &str) -> Vec<PortalDatabaseEntry> {
+    if cfg!(test) {
+        return Vec::new();
+    }
+    let prefix = tenant_db_prefix(username);
+    let like_pat = prefix.replace('_', "\\_");
+    let sql = format!(
+        "SELECT s.SCHEMA_NAME, \
+         IFNULL(ROUND(SUM(t.DATA_LENGTH + t.INDEX_LENGTH) / 1024 / 1024, 2), 0.00), \
+         COUNT(t.TABLE_NAME) \
+         FROM information_schema.SCHEMATA s \
+         LEFT JOIN information_schema.TABLES t ON s.SCHEMA_NAME = t.TABLE_SCHEMA \
+         WHERE s.SCHEMA_NAME LIKE '{like_pat}%' ESCAPE '\\\\' \
+         GROUP BY s.SCHEMA_NAME ORDER BY s.SCHEMA_NAME;"
+    );
+    let Ok(rows) = run_mariadb_sql(&sql) else {
+        return Vec::new();
+    };
+    rows.lines()
+        .filter_map(|line| {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 3 {
+                return None;
+            }
+            let name = cols[0].trim().to_string();
+            let db_user = format!("{}_u", name.chars().take(28).collect::<String>());
+            Some(PortalDatabaseEntry {
+                name,
+                username: db_user,
+                host: "127.0.0.1".to_string(),
+                size_mb: cols[1].trim().parse().unwrap_or(0.0),
+                tables_count: cols[2].trim().parse().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn provision_tenant_mariadb_db(
+    username: &str,
+    suffix: &str,
+) -> Result<(PortalDatabaseEntry, String), String> {
+    let prefix = tenant_db_prefix(username);
+    let clean_suffix: String = suffix
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(24)
+        .collect();
+    if clean_suffix.is_empty() {
+        return Err("Database suffix must contain alphanumeric characters".to_string());
+    }
+    let db_name = if clean_suffix.starts_with(&prefix) {
+        clean_suffix
+    } else {
+        format!("{prefix}{clean_suffix}")
+    };
+    let db_user = format!("{}_u", db_name.chars().take(28).collect::<String>());
+    let password = random_portal_password(18);
+    let escaped_pw = password.replace('\\', "\\\\").replace('\'', "''");
+    let sql = format!(
+        "CREATE DATABASE IF NOT EXISTS `{db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; \
+         CREATE USER IF NOT EXISTS '{db_user}'@'127.0.0.1' IDENTIFIED BY '{escaped_pw}'; \
+         CREATE USER IF NOT EXISTS '{db_user}'@'localhost' IDENTIFIED BY '{escaped_pw}'; \
+         GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{db_user}'@'127.0.0.1'; \
+         GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{db_user}'@'localhost'; \
+         FLUSH PRIVILEGES;"
+    );
+    if !cfg!(test) {
+        run_mariadb_sql(&sql)?;
+    }
+    Ok((
+        PortalDatabaseEntry {
+            name: db_name,
+            username: db_user,
+            host: "127.0.0.1".to_string(),
+            size_mb: 0.02,
+            tables_count: 0,
+        },
+        password,
+    ))
+}
+
+fn tenant_owns_domain(tenant: &HostingTenantRecord, domain: &str) -> bool {
+    let clean = domain.trim().to_ascii_lowercase();
+    tenant.primary_domain.eq_ignore_ascii_case(&clean)
+        || tenant
+            .addon_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(&clean))
+}
+
+fn resolve_tenant_file_path(
+    files_root: &StdPath,
+    tenant: &HostingTenantRecord,
+    domain: &str,
+    rel_path: &str,
+) -> Result<(PathBuf, PathBuf), (StatusCode, String)> {
+    let clean_dom = domain.trim().to_ascii_lowercase();
+    if !is_safe_tenant_domain(&clean_dom) || !tenant_owns_domain(tenant, &clean_dom) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("Domain '{domain}' does not belong to hosting account '{}'", tenant.username),
+        ));
+    }
+    let base_dir = files_root.join("sites").join(&clean_dom);
+    let _ = fs::create_dir_all(&base_dir);
+    let canon_base = fs::canonicalize(&base_dir).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Unable to open site root: {e}"),
+        )
+    })?;
+
+    let mut target = canon_base.clone();
+    let trimmed = rel_path.trim().trim_start_matches('/');
+    if !trimmed.is_empty() {
+        for comp in StdPath::new(trimmed).components() {
+            match comp {
+                Component::Normal(part) => target.push(part),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "Path traversal outside tenant home directory is blocked".to_string(),
+                    ));
                 }
             }
         }
     }
-    (bytes, count)
+    if target.exists() {
+        let canon_target = fs::canonicalize(&target).map_err(|e| {
+            (StatusCode::BAD_REQUEST, format!("Invalid path: {e}"))
+        })?;
+        if !canon_target.starts_with(&canon_base) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Symlink escape outside tenant home directory is blocked".to_string(),
+            ));
+        }
+        return Ok((canon_base, canon_target));
+    }
+    Ok((canon_base, target))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortalFileItem {
+    name: String,
+    path: String,
+    is_dir: bool,
+    size_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortalResourcesResponse {
+    ok: bool,
+    tenant: HostingTenantRecord,
+    package: Option<HostingPackageRecord>,
+    databases: Vec<PortalDatabaseEntry>,
+    domains: Vec<String>,
+}
+
+async fn portal_resources_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiMessage {
+                ok: false,
+                message: "Portal authentication required".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let Some(mut tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: "Hosting account not found".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    enrich_tenant_real_disk(&mut tenant, &state.files_root);
+    let package = state.db.get_hosting_package(&tenant.package_id);
+    let databases = list_tenant_mariadb_databases(&tenant.username);
+    tenant.databases_count = databases.len() as u32;
+    let mut domains = vec![tenant.primary_domain.clone()];
+    domains.extend(tenant.addon_domains.clone());
+
+    Json(PortalResourcesResponse {
+        ok: true,
+        tenant,
+        package,
+        databases,
+        domains,
+    })
+    .into_response()
+}
+
+async fn portal_list_databases_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiMessage {
+                ok: false,
+                message: "Portal authentication required".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let databases = list_tenant_mariadb_databases(&tenant.username);
+    Json(serde_json::json!({
+        "ok": true,
+        "prefix": tenant_db_prefix(&tenant.username),
+        "databases": databases,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PortalCreateDbReq {
+    name: String,
+}
+
+async fn portal_create_database_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Json(body): Json<PortalCreateDbReq>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiMessage {
+                ok: false,
+                message: "Portal authentication required".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let max_dbs = state
+        .db
+        .get_hosting_package(&tenant.package_id)
+        .map(|p| p.max_databases)
+        .unwrap_or(1);
+    let current = list_tenant_mariadb_databases(&tenant.username);
+    if (current.len() as u32) >= max_dbs {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage {
+                ok: false,
+                message: format!(
+                    "Database quota reached ({}/{max_dbs}) on your current hosting plan",
+                    current.len()
+                ),
+            }),
+        )
+            .into_response();
+    }
+
+    match provision_tenant_mariadb_db(&tenant.username, &body.name) {
+        Ok((db, password)) => {
+            state.db.append_audit(
+                &tenant.username,
+                "portal",
+                "system",
+                &format!("Provisioned tenant MariaDB database '{}'", db.name),
+                &db.name,
+                "ok",
+            );
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "database": db,
+                    "password": password,
+                    "message": format!("Provisioned MariaDB database '{}' & user '{}@127.0.0.1'", db.name, db.username),
+                })),
+            )
+                .into_response()
+        }
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+    }
+}
+
+async fn portal_drop_database_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(ApiMessage {
+                ok: false,
+                message: "Portal authentication required".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let prefix = tenant_db_prefix(&tenant.username);
+    let clean = name.trim().to_ascii_lowercase();
+    if !clean.starts_with(&prefix)
+        || !clean
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage {
+                ok: false,
+                message: format!(
+                    "Tenant isolation guard: you may only drop databases prefixed with '{prefix}'"
+                ),
+            }),
+        )
+            .into_response();
+    }
+    let db_user = format!("{}_u", clean.chars().take(28).collect::<String>());
+    if !cfg!(test) {
+        let sql = format!(
+            "DROP DATABASE IF EXISTS `{clean}`; \
+             DROP USER IF EXISTS '{db_user}'@'127.0.0.1'; \
+             DROP USER IF EXISTS '{db_user}'@'localhost'; \
+             FLUSH PRIVILEGES;"
+        );
+        if let Err(message) = run_mariadb_sql(&sql) {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(ApiMessage { ok: false, message }),
+            )
+                .into_response();
+        }
+    }
+    state.db.append_audit(
+        &tenant.username,
+        "portal",
+        "system",
+        &format!("Dropped tenant MariaDB database '{clean}'"),
+        &clean,
+        "warn",
+    );
+    Json(ApiMessage {
+        ok: true,
+        message: format!("Dropped database '{clean}'"),
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PortalFilesQuery {
+    domain: String,
+    #[serde(default)]
+    path: String,
+}
+
+async fn portal_list_files_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Query(q): Query<PortalFilesQuery>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (base, target) = match resolve_tenant_file_path(&state.files_root, &tenant, &q.domain, &q.path) {
+        Ok(pair) => pair,
+        Err((status, message)) => {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    };
+    let Ok(entries) = fs::read_dir(&target) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: "Directory not found".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let mut items: Vec<PortalFileItem> = entries
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            let rel = e
+                .path()
+                .strip_prefix(&base)
+                .ok()?
+                .to_string_lossy()
+                .to_string();
+            Some(PortalFileItem {
+                name: e.file_name().to_string_lossy().to_string(),
+                path: rel,
+                is_dir: meta.is_dir(),
+                size_bytes: if meta.is_dir() { 0 } else { meta.len() },
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    Json(serde_json::json!({
+        "ok": true,
+        "domain": q.domain,
+        "path": q.path,
+        "entries": items,
+    }))
+    .into_response()
+}
+
+async fn portal_read_file_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Query(q): Query<PortalFilesQuery>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (_base, target) = match resolve_tenant_file_path(&state.files_root, &tenant, &q.domain, &q.path) {
+        Ok(pair) => pair,
+        Err((status, message)) => {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    };
+    if !target.is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: "File not found".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    if fs::metadata(&target).map(|m| m.len()).unwrap_or(0) > 256 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(ApiMessage {
+                ok: false,
+                message: "File exceeds 256 KB inline editor limit".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    match fs::read_to_string(&target) {
+        Ok(content) => Json(serde_json::json!({
+            "ok": true,
+            "domain": q.domain,
+            "path": q.path,
+            "content": content,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Cannot read file as UTF-8: {e}"),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PortalWriteFileReq {
+    domain: String,
+    path: String,
+    content: String,
+}
+
+async fn portal_write_file_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Json(body): Json<PortalWriteFileReq>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if body.path.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "File path is required".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    let (_base, target) = match resolve_tenant_file_path(&state.files_root, &tenant, &body.domain, &body.path) {
+        Ok(pair) => pair,
+        Err((status, message)) => {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    };
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match fs::write(&target, &body.content) {
+        Ok(()) => Json(ApiMessage {
+            ok: true,
+            message: format!("Saved {}/{}", body.domain, body.path),
+        })
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Failed saving file: {e}"),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+async fn portal_delete_file_handler(
+    State(state): State<PortalState>,
+    headers: HeaderMap,
+    Query(q): Query<PortalFilesQuery>,
+) -> Response {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    let Some(sess) = state.db.verify_portal_session_cookie(cookie) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let Some(tenant) = state.db.get_hosting_tenant_by_id(&sess.tenant_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (base, target) = match resolve_tenant_file_path(&state.files_root, &tenant, &q.domain, &q.path) {
+        Ok(pair) => pair,
+        Err((status, message)) => {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    };
+    if target == base {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage {
+                ok: false,
+                message: "Cannot delete domain document root".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    let res = if target.is_dir() {
+        fs::remove_dir_all(&target)
+    } else {
+        fs::remove_file(&target)
+    };
+    match res {
+        Ok(()) => Json(ApiMessage {
+            ok: true,
+            message: format!("Deleted {}/{}", q.domain, q.path),
+        })
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Delete failed: {e}"),
+            }),
+        )
+            .into_response(),
+    }
 }
 
 async fn portal_me_handler(
@@ -519,7 +1319,7 @@ async fn portal_add_domain_handler(
         .add_hosting_tenant_addon_domain(&sess.tenant_id, &body.domain)
     {
         Ok(mut tenant) => {
-            // Scaffold site directory cleanly inside sandbox sites root
+            // Scaffold site directory cleanly inside sandbox sites root & provision live Nginx vhost
             let clean = body.domain.trim().to_lowercase();
             let site_dir = state.files_root.join("sites").join(&clean);
             if fs::create_dir_all(&site_dir).is_ok() {
@@ -533,6 +1333,7 @@ async fn portal_add_domain_handler(
                         ),
                     );
                 }
+                sync_tenant_nginx_vhost(&clean, &site_dir, tenant.status != "active");
             }
             enrich_tenant_real_disk(&mut tenant, &state.files_root);
             state.db.append_audit(
@@ -582,6 +1383,7 @@ async fn portal_remove_domain_handler(
         .remove_hosting_tenant_addon_domain(&sess.tenant_id, &domain)
     {
         Ok(mut tenant) => {
+            remove_tenant_nginx_vhost(&domain);
             enrich_tenant_real_disk(&mut tenant, &state.files_root);
             state.db.append_audit(
                 &tenant.username,
@@ -784,6 +1586,16 @@ async fn admin_hosting_create_tenant_handler(
                         ),
                     );
                 }
+                sync_tenant_nginx_vhost(&tenant.primary_domain, &site_dir, false);
+            }
+            // Auto-provision initial isolated MariaDB database if package allows databases
+            let max_dbs = state
+                .db
+                .get_hosting_package(&tenant.package_id)
+                .map(|p| p.max_databases)
+                .unwrap_or(0);
+            if max_dbs > 0 {
+                let _ = provision_tenant_mariadb_db(&tenant.username, "main");
             }
             enrich_tenant_real_disk(&mut tenant, &state.files_root);
             state.db.append_audit(
@@ -835,6 +1647,10 @@ async fn admin_hosting_toggle_suspend_handler(
         .set_hosting_tenant_status(&id, body.suspended, body.reason)
     {
         Ok(tenant) => {
+            for dom in std::iter::once(&tenant.primary_domain).chain(tenant.addon_domains.iter()) {
+                let site_dir = state.files_root.join("sites").join(dom);
+                sync_tenant_nginx_vhost(dom, &site_dir, body.suspended);
+            }
             state.db.append_audit(
                 &actor,
                 "admin",
@@ -1026,6 +1842,7 @@ async fn admin_hosting_delete_tenant_handler(
     Path(id): Path<String>,
 ) -> Result<Response, StatusCode> {
     let actor = state.authorize(&headers)?;
+    let existing = state.db.get_hosting_tenant_by_id(&id);
     let deleted = state.db.delete_hosting_tenant(&id);
     if !deleted {
         return Ok((
@@ -1036,6 +1853,11 @@ async fn admin_hosting_delete_tenant_handler(
             }),
         )
             .into_response());
+    }
+    if let Some(t) = existing {
+        for dom in std::iter::once(&t.primary_domain).chain(t.addon_domains.iter()) {
+            remove_tenant_nginx_vhost(dom);
+        }
     }
     state.db.append_audit(
         &actor,

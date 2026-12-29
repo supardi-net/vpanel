@@ -4,11 +4,20 @@
 	import {
 		addLivePortalDomain,
 		changeLivePortalPassword,
+		createLivePortalDatabase,
+		deleteLivePortalFile,
+		dropLivePortalDatabase,
 		exchangeLivePortalSso,
+		fetchLivePortalFiles,
 		fetchLivePortalMe,
+		fetchLivePortalResources,
 		logoutLivePortal,
+		readLivePortalFile,
 		removeLivePortalDomain,
-		resolveLiveApiBase
+		resolveLiveApiBase,
+		writeLivePortalFile,
+		type LivePortalDatabase,
+		type LivePortalFileItem
 	} from '#lib/api/client';
 	import type { HostingPackage, HostingTenant } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
@@ -23,6 +32,8 @@
 		Copy,
 		Database,
 		ExternalLink,
+		FileText,
+		Folder,
 		FolderOpen,
 		Globe,
 		KeyRound,
@@ -48,7 +59,164 @@
 	let livePackage = $state<HostingPackage | null>(null);
 	let liveImpersonated = $state(false);
 	let liveServerIpv4 = $state<string | null>(null);
+	let liveDatabases = $state<LivePortalDatabase[]>([]);
+	let newDbSuffix = $state('');
+	let creatingDb = $state(false);
+	let createdDbCreds = $state<{ name: string; username: string; password: string } | null>(null);
+
+	let fileDomain = $state('');
+	let filePath = $state('');
+	let fileEntries = $state<LivePortalFileItem[]>([]);
+	let loadingFiles = $state(false);
+	let editingFilePath = $state<string | null>(null);
+	let editingFileContent = $state('');
+	let savingFile = $state(false);
+	let newFileName = $state('');
 	let portalBooted = false;
+
+	async function loadLiveResources(base: string) {
+		const res = await fetchLivePortalResources(base);
+		if (!res || !res.ok) return;
+		if (res.tenant) liveTenant = res.tenant;
+		if (res.package !== undefined) livePackage = res.package;
+		liveDatabases = res.databases ?? [];
+		if (!fileDomain && res.domains.length > 0) {
+			fileDomain = res.domains[0];
+			void loadPortalFiles(res.domains[0], '');
+		}
+	}
+
+	async function loadPortalFiles(domain: string, path: string) {
+		if (!livePortalDetected || livePortalBase === null || !domain) return;
+		loadingFiles = true;
+		try {
+			const res = await fetchLivePortalFiles(domain, path, livePortalBase);
+			if (res && res.ok) {
+				fileDomain = domain;
+				filePath = path;
+				fileEntries = res.entries;
+			}
+		} finally {
+			loadingFiles = false;
+		}
+	}
+
+	async function handleCreatePortalDb(e: SubmitEvent) {
+		e.preventDefault();
+		if (!newDbSuffix.trim() || creatingDb || !livePortalBase) return;
+		creatingDb = true;
+		try {
+			const res = await createLivePortalDatabase(newDbSuffix.trim(), livePortalBase);
+			if (!res.ok) {
+				toastStore.push('Cannot create database', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.database && res.password) {
+				createdDbCreds = {
+					name: res.database.name,
+					username: res.database.username,
+					password: res.password
+				};
+			}
+			newDbSuffix = '';
+			await loadLiveResources(livePortalBase);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			creatingDb = false;
+		}
+	}
+
+	async function handleDropPortalDb(name: string) {
+		if (!livePortalBase) return;
+		const ok = await confirmStore.ask({
+			title: 'Drop MariaDB Database?',
+			description: 'Permanently drops this database and its scoped MariaDB user.',
+			target: name,
+			consequence: 'All tables and records inside this database will be erased immediately.',
+			confirmLabel: 'Hold to Drop Database',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		const res = await dropLivePortalDatabase(name, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Drop failed', { description: res.message, tone: 'danger' });
+			return;
+		}
+		await loadLiveResources(livePortalBase);
+		toastStore.push(res.message, { tone: 'warn' });
+	}
+
+	async function openPortalFile(entry: LivePortalFileItem) {
+		if (entry.isDir) {
+			await loadPortalFiles(fileDomain, entry.path);
+			return;
+		}
+		if (!livePortalBase) return;
+		const res = await readLivePortalFile(fileDomain, entry.path, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Cannot open file', { description: res.message, tone: 'warn' });
+			return;
+		}
+		editingFilePath = entry.path;
+		editingFileContent = res.content ?? '';
+	}
+
+	async function savePortalFile() {
+		if (!livePortalBase || !editingFilePath) return;
+		savingFile = true;
+		try {
+			const res = await writeLivePortalFile(
+				fileDomain,
+				editingFilePath,
+				editingFileContent,
+				livePortalBase
+			);
+			toastStore.push(res.ok ? 'File saved live' : 'Save failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) {
+				await loadPortalFiles(fileDomain, filePath);
+			}
+		} finally {
+			savingFile = false;
+		}
+	}
+
+	async function createNewPortalFile(e: SubmitEvent) {
+		e.preventDefault();
+		const clean = newFileName.trim().replace(/^\/+/, '');
+		if (!clean || !livePortalBase || !fileDomain) return;
+		const rel = filePath ? `${filePath}/${clean}` : clean;
+		const res = await writeLivePortalFile(fileDomain, rel, '', livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Failed creating file', { description: res.message, tone: 'danger' });
+			return;
+		}
+		newFileName = '';
+		await loadPortalFiles(fileDomain, filePath);
+		editingFilePath = rel;
+		editingFileContent = '';
+	}
+
+	async function removePortalFile(entry: LivePortalFileItem) {
+		if (!livePortalBase) return;
+		const ok = await confirmStore.ask({
+			title: `Delete ${entry.isDir ? 'Folder' : 'File'}?`,
+			description: 'Permanently removes this item from your hosting domain folder.',
+			target: `${fileDomain}/${entry.path}`,
+			confirmLabel: 'Delete'
+		});
+		if (!ok) return;
+		const res = await deleteLivePortalFile(fileDomain, entry.path, livePortalBase);
+		if (res.ok) {
+			if (editingFilePath === entry.path) editingFilePath = null;
+			await loadPortalFiles(fileDomain, filePath);
+			toastStore.push(res.message, { tone: 'warn' });
+		} else {
+			toastStore.push('Delete failed', { description: res.message, tone: 'danger' });
+		}
+	}
 
 	$effect(() => {
 		if (portalBooted) return;
@@ -67,6 +235,7 @@
 					liveTenant = ex.tenant;
 					livePackage = ex.package ?? null;
 					liveImpersonated = ex.impersonated ?? true;
+					void loadLiveResources(base);
 					toastStore.push(`Admin SSO active for ${ex.tenant.username}`, { tone: 'ok' });
 					return;
 				}
@@ -83,6 +252,7 @@
 			liveTenant = me.tenant;
 			livePackage = me.package;
 			liveImpersonated = me.impersonated;
+			void loadLiveResources(base);
 		})();
 	});
 
@@ -565,7 +735,15 @@
 							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
 						>
 							<div class="flex items-center gap-2">
-								<span class="font-mono text-xs font-semibold">{tenant.primaryDomain}</span>
+								<a
+									href={`https://${tenant.primaryDomain}`}
+									target="_blank"
+									rel="noreferrer"
+									class="inline-flex items-center gap-1 font-mono text-xs font-semibold hover:underline"
+								>
+									{tenant.primaryDomain}
+									<ExternalLink size={11} style="color: var(--text-muted);" />
+								</a>
 								<Badge tone="ok">Primary</Badge>
 							</div>
 							<span class="font-mono text-[11px]" style="color: var(--text-muted);">TLS 1.3 Active</span>
@@ -575,7 +753,15 @@
 								class="flex items-center justify-between rounded-xl border px-4 py-2.5"
 								style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
 							>
-								<span class="font-mono text-xs font-semibold">{dom}</span>
+								<a
+									href={`https://${dom}`}
+									target="_blank"
+									rel="noreferrer"
+									class="inline-flex items-center gap-1 font-mono text-xs font-semibold hover:underline"
+								>
+									{dom}
+									<ExternalLink size={11} style="color: var(--text-muted);" />
+								</a>
 								<button
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
@@ -598,6 +784,90 @@
 					</div>
 				</section>
 			{:else if activeTab === 'apps'}
+				<!-- Scoped Customer MariaDB Databases -->
+				{#if livePortalDetected}
+					<section class="vp-card p-5 space-y-4">
+						<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+							<div>
+								<h3 class="text-sm font-semibold flex items-center gap-2">
+									<Database size={15} style="color: var(--accent);" />
+									Your MariaDB Databases ({liveDatabases.length} / {pkg.maxDatabases})
+								</h3>
+								<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+									Strictly prefixed &amp; isolated to your account (<code class="font-mono">tn_{tenant.username}_*</code>).
+								</p>
+							</div>
+							<form class="flex items-center gap-2" onsubmit={handleCreatePortalDb}>
+								<input
+									type="text"
+									required
+									placeholder="shop"
+									aria-label="New database suffix"
+									class="vp-input w-36 font-mono text-xs"
+									bind:value={newDbSuffix}
+								/>
+								<button
+									type="submit"
+									class="vp-btn vp-btn-primary text-xs shrink-0"
+									disabled={creatingDb || liveDatabases.length >= pkg.maxDatabases}
+								>
+									<Plus size={13} />
+									{creatingDb ? 'Creating…' : 'Create DB'}
+								</button>
+							</form>
+						</div>
+
+						{#if createdDbCreds}
+							<div
+								class="rounded-xl border p-3.5 text-xs flex flex-col justify-between gap-2 sm:flex-row sm:items-center"
+								style="border-color: color-mix(in srgb, var(--ok) 45%, var(--border-subtle)); background: var(--ok-soft);"
+							>
+								<div class="font-mono text-[11px]">
+									<strong>{createdDbCreds.name}</strong> · User: <strong>{createdDbCreds.username}</strong> · Password: <strong>{createdDbCreds.password}</strong>
+								</div>
+								<button
+									type="button"
+									class="vp-btn vp-btn-secondary px-2 py-1 text-[11px] shrink-0"
+									onclick={() => (createdDbCreds = null)}
+								>
+									Dismiss
+								</button>
+							</div>
+						{/if}
+
+						{#if liveDatabases.length === 0}
+							<div class="rounded-xl border p-8 text-center text-xs" style="border-color: var(--border-subtle); color: var(--text-muted);">
+								No databases provisioned yet. Enter a name above to create your first MariaDB database.
+							</div>
+						{:else}
+							<div class="space-y-2">
+								{#each liveDatabases as db (db.name)}
+									<div
+										class="flex items-center justify-between rounded-xl border px-4 py-2.5"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+									>
+										<div>
+											<p class="font-mono text-xs font-semibold">{db.name}</p>
+											<p class="font-mono text-[11px]" style="color: var(--text-secondary);">
+												{db.username}@{db.host} · {db.sizeMb} MB · {db.tablesCount} table(s)
+											</p>
+										</div>
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1.5"
+											style="color: var(--danger);"
+											aria-label={`Drop ${db.name}`}
+											onclick={() => void handleDropPortalDb(db.name)}
+										>
+											<Trash2 size={14} />
+										</button>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					</section>
+				{/if}
+
 				<section class="vp-card p-5 space-y-4">
 					<h3 class="text-sm font-semibold">WordPress &amp; PHP Applications</h3>
 					{#if tenantSites.length === 0}
@@ -652,6 +922,144 @@
 					{/if}
 				</section>
 			{:else}
+				{#if livePortalDetected}
+					<!-- Real Sandboxed Customer File Manager -->
+					<section class="vp-card p-5 space-y-4">
+						<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+							<div>
+								<h3 class="text-sm font-semibold flex items-center gap-2">
+									<FolderOpen size={15} style="color: var(--accent);" />
+									Sandboxed File Manager
+								</h3>
+								<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+									Strictly jailed to your owned domain folders — changes go live immediately on HTTPS.
+								</p>
+							</div>
+							<div class="flex flex-wrap items-center gap-2">
+								<select
+									aria-label="Select domain folder"
+									class="vp-input font-mono text-xs"
+									value={fileDomain || tenant.primaryDomain}
+									onchange={(e) => {
+										editingFilePath = null;
+										void loadPortalFiles((e.currentTarget as HTMLSelectElement).value, '');
+									}}
+								>
+									<option value={tenant.primaryDomain}>{tenant.primaryDomain}</option>
+									{#each tenant.addonDomains as d (d)}
+										<option value={d}>{d}</option>
+									{/each}
+								</select>
+								<form class="flex items-center gap-1.5" onsubmit={createNewPortalFile}>
+									<input
+										type="text"
+										placeholder="newfile.html"
+										aria-label="New file name"
+										class="vp-input w-32 font-mono text-xs"
+										bind:value={newFileName}
+									/>
+									<button type="submit" class="vp-btn vp-btn-secondary text-xs">
+										<Plus size={12} />
+										New
+									</button>
+								</form>
+							</div>
+						</div>
+
+						{#if filePath}
+							<div class="flex items-center gap-2 font-mono text-xs">
+								<button
+									type="button"
+									class="vp-btn vp-btn-secondary px-2 py-1 text-[11px]"
+									onclick={() => {
+										const parent = filePath.split('/').slice(0, -1).join('/');
+										void loadPortalFiles(fileDomain, parent);
+									}}
+								>
+									← Up
+								</button>
+								<span style="color: var(--text-secondary);">/{fileDomain}/{filePath}</span>
+							</div>
+						{/if}
+
+						{#if loadingFiles}
+							<p class="py-4 text-center text-xs" style="color: var(--text-muted);">Loading files…</p>
+						{:else if fileEntries.length === 0}
+							<p class="py-6 text-center text-xs" style="color: var(--text-muted);">
+								This directory is empty. Create a file above to get started.
+							</p>
+						{:else}
+							<div class="divide-y rounded-xl border" style="border-color: var(--border-subtle);">
+								{#each fileEntries as entry (entry.path)}
+									<div class="flex items-center justify-between gap-3 px-3.5 py-2 text-xs">
+										<button
+											type="button"
+											class="flex min-w-0 flex-1 items-center gap-2 text-left font-mono hover:underline"
+											onclick={() => void openPortalFile(entry)}
+										>
+											<span
+												class="inline-flex min-w-0 items-center gap-1.5"
+												style="color: {entry.isDir ? 'var(--accent)' : 'var(--text-primary)'};"
+											>
+												{#if entry.isDir}
+													<Folder size={14} class="shrink-0" />
+												{:else}
+													<FileText size={14} class="shrink-0" style="color: var(--text-muted);" />
+												{/if}
+												<span class="truncate">{entry.name}</span>
+											</span>
+											{#if !entry.isDir}
+												<span class="text-[10px]" style="color: var(--text-muted);">
+													({entry.sizeBytes} B)
+												</span>
+											{/if}
+										</button>
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1"
+											style="color: var(--danger);"
+											aria-label={`Delete ${entry.name}`}
+											onclick={() => void removePortalFile(entry)}
+										>
+											<Trash2 size={13} />
+										</button>
+									</div>
+								{/each}
+							</div>
+						{/if}
+
+						{#if editingFilePath}
+							<div class="space-y-2 rounded-xl border p-3.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+								<div class="flex items-center justify-between gap-2">
+									<span class="font-mono text-xs font-semibold">Editing: {fileDomain}/{editingFilePath}</span>
+									<div class="flex items-center gap-1.5">
+										<button
+											type="button"
+											class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+											onclick={() => (editingFilePath = null)}
+										>
+											Close
+										</button>
+										<button
+											type="button"
+											class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+											disabled={savingFile}
+											onclick={() => void savePortalFile()}
+										>
+											{savingFile ? 'Saving…' : 'Save Live'}
+										</button>
+									</div>
+								</div>
+								<textarea
+									rows="8"
+									class="vp-input w-full font-mono text-xs"
+									bind:value={editingFileContent}
+								></textarea>
+							</div>
+						{/if}
+					</section>
+				{/if}
+
 				<section class="vp-card p-5 space-y-4">
 					<h3 class="text-sm font-semibold">Included Plan Features ({pkg.name})</h3>
 					<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">

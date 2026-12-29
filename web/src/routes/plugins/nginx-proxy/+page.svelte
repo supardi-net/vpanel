@@ -103,7 +103,7 @@
 					<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 						<div class="min-w-0 space-y-2">
 							<div class="flex flex-wrap items-center gap-2">
-								{#if site.managedBy === 'php-wordpress'}
+								{#if site.managedBy === 'php-wordpress' || site.managedBy === 'hosting-tenants'}
 									<a
 										href={`https://${site.domain}`}
 										target="_blank"
@@ -124,6 +124,8 @@
 								<Badge tone="neutral">{site.type}</Badge>
 								{#if site.managedBy === 'php-wordpress'}
 									<Badge tone="accent">Managed by PHP/WP</Badge>
+								{:else if site.managedBy === 'hosting-tenants'}
+									<Badge tone="accent">Managed by Hosting</Badge>
 								{/if}
 							</div>
 
@@ -202,6 +204,11 @@
 							{#if site.managedBy === 'php-wordpress'}
 								<a href="/plugins/php-wordpress" class="vp-btn vp-btn-secondary">
 									<span>Manage in PHP/WP</span>
+									<ChevronRight size={14} />
+								</a>
+							{:else if site.managedBy === 'hosting-tenants'}
+								<a href="/plugins/hosting-tenants" class="vp-btn vp-btn-secondary">
+									<span>Manage Tenant</span>
 									<ChevronRight size={14} />
 								</a>
 							{:else}

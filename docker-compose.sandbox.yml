@@ -43,6 +43,10 @@ services:
       - "vpanel-control-backups:/srv/vpanel-sandbox/backups"
       - "vpanel-control-nginx:/etc/nginx/conf.d"
       - "vpanel-control-pg:/var/lib/postgresql"
+      - "vpanel-control-mysql:/var/lib/mysql"
+      - "vpanel-control-mail:/var/mail/vhosts"
+      - "vpanel-control-redis:/var/lib/redis"
+      - "vpanel-control-bind:/etc/bind/zones"
     environment:
       RUST_LOG: info
       VPANEL_ADMIN_ADDR: "0.0.0.0:8443"
@@ -123,6 +127,10 @@ volumes:
   vpanel-control-backups:
   vpanel-control-nginx:
   vpanel-control-pg:
+  vpanel-control-mysql:
+  vpanel-control-mail:
+  vpanel-control-redis:
+  vpanel-control-bind:
   vpanel-edge-sg-data:
   vpanel-edge-sg-plugins:
   vpanel-edge-eu-data:

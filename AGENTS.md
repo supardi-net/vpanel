@@ -32,7 +32,7 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
 ### Svelte 5 & SvelteKit
 - Gunakan **Svelte 5 Runes** (`$state`, `$derived`, `$effect`, `$props`, `$bindable`). Hindari `export let`, `$:`, dan legacy `writable` stores kecuali sangat diperlukan.
 - Konfigurasi SPA statis (`ssr = false`, `prerender = false` di `src/routes/+layout.ts`, dengan `fallback: 'index.html'` di `svelte.config.js`) agar hasil `web/build/` dapat langsung di-embed ke binary Rust (`rust-embed`).
-- Gunakan `@lucide/svelte` untuk ikon (bukan `lucide-svelte` yang deprecated).
+- Gunakan `@lucide/svelte` untuk ikon (bukan `lucide-svelte` yang deprecated). **Jangan pernah menggunakan emoji (seperti 📁, 📄, 🚀, dll.) di WebUI** — selalu gunakan ikon vektor `@lucide/svelte`.
 
 ### Styling, Tema & Modern Web Practices
 - Gunakan **Tailwind CSS v4** (`@tailwindcss/vite`) bersama semantic CSS custom properties memakai `light-dark()`.

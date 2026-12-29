@@ -5712,3 +5712,177 @@ export async function updateLivePhpRuntime(
 		return { ok: false, message: 'Network error updating PHP runtime config' };
 	}
 }
+
+// ---------- Customer Portal (:2083) Scoped Self-Service APIs (DBs & Sandboxed Files) ----------
+
+export interface LivePortalDatabase {
+	name: string;
+	username: string;
+	host: string;
+	sizeMb: number;
+	tablesCount: number;
+}
+
+export interface LivePortalFileItem {
+	name: string;
+	path: string;
+	isDir: boolean;
+	sizeBytes: number;
+}
+
+export async function fetchLivePortalResources(base: string): Promise<{
+	ok: boolean;
+	tenant?: HostingTenant;
+	package?: HostingPackage | null;
+	databases: LivePortalDatabase[];
+	domains: string[];
+} | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/resources`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as {
+			ok: boolean;
+			tenant?: HostingTenant;
+			package?: HostingPackage | null;
+			databases: LivePortalDatabase[];
+			domains: string[];
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function createLivePortalDatabase(
+	name: string,
+	base: string
+): Promise<LiveApiMessage & { database?: LivePortalDatabase; password?: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/databases`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ name })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			database?: LivePortalDatabase;
+			password?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			database: data.database,
+			password: data.password,
+			message: data.message ?? (res.ok ? 'Database created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating database' };
+	}
+}
+
+export async function dropLivePortalDatabase(name: string, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/databases/${encodeURIComponent(name)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Database dropped' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error dropping database' };
+	}
+}
+
+export async function fetchLivePortalFiles(
+	domain: string,
+	path: string,
+	base: string
+): Promise<{ ok: boolean; entries: LivePortalFileItem[] } | null> {
+	try {
+		const qs = new URLSearchParams({ domain, path });
+		const res = await fetch(`${base}/api/portal/v1/files?${qs.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as { ok: boolean; entries: LivePortalFileItem[] };
+	} catch {
+		return null;
+	}
+}
+
+export async function readLivePortalFile(
+	domain: string,
+	path: string,
+	base: string
+): Promise<{ ok: boolean; content?: string; message?: string }> {
+	try {
+		const qs = new URLSearchParams({ domain, path });
+		const res = await fetch(`${base}/api/portal/v1/files/content?${qs.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			content?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			content: data.content,
+			message: data.message
+		};
+	} catch {
+		return { ok: false, message: 'Network error reading file' };
+	}
+}
+
+export async function writeLivePortalFile(
+	domain: string,
+	path: string,
+	content: string,
+	base: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/files/content`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain, path, content })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'File saved' : `Save failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving file' };
+	}
+}
+
+export async function deleteLivePortalFile(
+	domain: string,
+	path: string,
+	base: string
+): Promise<LiveApiMessage> {
+	try {
+		const qs = new URLSearchParams({ domain, path });
+		const res = await fetch(`${base}/api/portal/v1/files?${qs.toString()}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'File deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting file' };
+	}
+}

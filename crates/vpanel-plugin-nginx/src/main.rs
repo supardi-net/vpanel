@@ -859,12 +859,21 @@ fn discover_external_plugin_vhosts(
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let Some(domain) = name
+        let (domain, managed_by) = if let Some(d) = name
             .strip_prefix("vpanel-php-")
             .and_then(|s| s.strip_suffix(".conf"))
             .map(str::trim)
             .filter(|d| !d.is_empty())
-        else {
+        {
+            (d, "php-wordpress")
+        } else if let Some(d) = name
+            .strip_prefix("vpanel-tenant-")
+            .and_then(|s| s.strip_suffix(".conf"))
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            (d, "hosting-tenants")
+        } else {
             continue;
         };
         if existing.iter().any(|s| s.domain.eq_ignore_ascii_case(domain)) {
@@ -874,28 +883,33 @@ fn discover_external_plugin_vhosts(
         let ssl_enabled = body.contains("listen 443 ssl");
         let hsts = body.contains("Strict-Transport-Security");
         let waf_enabled = body.contains("location = /xmlrpc.php") || body.contains("deny all;");
-        let fpm_sock = body
-            .lines()
-            .find_map(|l| {
-                let t = l.trim();
-                t.strip_prefix("fastcgi_pass ")
-                    .map(|rest| rest.trim_end_matches(';').trim().to_string())
-            })
-            .unwrap_or_else(|| "unix:/run/php/php8.2-fpm.sock".to_string());
+        let is_suspended = body.contains("return 503");
+        let fpm_sock = body.lines().find_map(|l| {
+            let t = l.trim();
+            t.strip_prefix("fastcgi_pass ")
+                .map(|rest| rest.trim_end_matches(';').trim().to_string())
+        });
         let doc_root = body.lines().find_map(|l| {
             let t = l.trim();
             t.strip_prefix("root ")
                 .map(|rest| rest.trim_end_matches(';').trim().to_string())
         });
-        let upstream = match doc_root {
-            Some(r) => format!("{fpm_sock} ({r})"),
-            None => fpm_sock,
+        let (site_type, upstream) = match (fpm_sock, doc_root) {
+            (Some(sock), Some(r)) => ("php-fpm".to_string(), format!("{sock} ({r})")),
+            (Some(sock), None) => ("php-fpm".to_string(), sock),
+            (None, Some(r)) => ("static".to_string(), r),
+            (None, None) => ("static".to_string(), format!("/srv/vpanel-sandbox/sites/{domain}")),
+        };
+        let id_prefix = if managed_by == "php-wordpress" {
+            "php-vhost"
+        } else {
+            "tenant-vhost"
         };
 
         let mut site = NginxSite {
-            id: format!("php-vhost-{domain}"),
+            id: format!("{id_prefix}-{domain}"),
             domain: domain.to_string(),
-            site_type: "php-fpm".to_string(),
+            site_type,
             upstream,
             ssl: NginxSslConfig {
                 enabled: ssl_enabled,
@@ -921,12 +935,20 @@ fn discover_external_plugin_vhosts(
                 security_headers: body.contains("X-Content-Type-Options"),
                 block_bad_bots: waf_enabled,
             },
-            status: "active".to_string(),
-            traffic24h: "PHP-FPM".to_string(),
+            status: if is_suspended {
+                "paused".to_string()
+            } else {
+                "active".to_string()
+            },
+            traffic24h: if managed_by == "php-wordpress" {
+                "PHP-FPM".to_string()
+            } else {
+                "Tenant".to_string()
+            },
             custom_directives: String::new(),
             basic_auth: Vec::new(),
             redirects: Vec::new(),
-            managed_by: Some("php-wordpress".to_string()),
+            managed_by: Some(managed_by.to_string()),
         };
         inspect_site_tls(certs_dir, &mut site);
         found.push(site);
@@ -1265,6 +1287,16 @@ async fn delete_site_handler(
             Json(ApiError {
                 ok: false,
                 message: "This vhost is managed by PHP & WordPress Toolkit — remove it from /plugins/php-wordpress.".to_string(),
+            }),
+        )
+            .into_response();
+    }
+    if id.starts_with("tenant-vhost-") {
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiError {
+                ok: false,
+                message: "This vhost is managed by Multi-Tenant Hosting — manage or remove it from /plugins/hosting-tenants.".to_string(),
             }),
         )
             .into_response();
