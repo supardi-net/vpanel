@@ -138,7 +138,9 @@ cmd_down() {
 }
 
 cmd_reset() {
-  cmd_down
+  require_docker
+  echo ">>> Menghapus container & volume data sandbox (reset bersih)..."
+  docker compose -f "$COMPOSE_FILE" down -v --remove-orphans
   cmd_up
 }
 

@@ -25,11 +25,12 @@ async fn main() {
     let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
     collector.spawn_background_ticker(cfg.metrics_interval_secs);
 
-    let auth = AuthManager::new(
+    let auth = AuthManager::with_persistence(
         cfg.admin_username.clone(),
         &cfg.admin_password,
         cfg.totp_secret.as_deref(),
         cfg.require_auth,
+        &cfg.data_dir,
     );
 
     let db = ControlPlaneDb::open(&cfg.data_dir)

@@ -133,6 +133,13 @@ if [[ -f "deploy/docker/certs/wildcard.crt" ]]; then
   echo "$PORTAL_H" | grep -q '"server":"vpaneld-portal"'
   echo "Live HTTPS https://panel.vpanel.test & https://portal.vpanel.test -> TLS 1.3 OK!"
 
+  # Zero-Trust Default Server Guard: unknown domain MUST NOT leak Admin login or TLS cert!
+  if curl -sk --max-time 3 --resolve unknown-leak-probe.test:443:127.0.0.1 https://unknown-leak-probe.test/login >/dev/null 2>&1; then
+    echo "ERROR: Unknown domain leaked to default vhost over HTTPS!" >&2
+    exit 1
+  fi
+  echo "Zero-Trust default_server (unknown SNI rejected via ssl_reject_handshake) -> OK!"
+
   # Verify Real X.509 & RFC 6125 TLS Inspector: tokobagus.test -> valid, unmatched.test -> san-mismatch!
   TLS_OK=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/tls/check)
   echo "$TLS_OK" | grep -q '"tlsStatus":"valid"'
@@ -251,4 +258,31 @@ curl -sf -b "$COOKIE_JAR" -X PUT -H "Content-Type: application/json" \
 curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/databases/shop_sandbox | grep -q '"ok":true'
 curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/roles/vpanel_app | grep -q '"ok":true'
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER + POSTGRES) + ENTERPRISE OPS TESTS PASSED!"
+echo ">>> 12. Verifying SQLite Encryption-at-Rest (AES-256-GCM + 0600) & Persistent Sessions across Restart..."
+DB_PERMS=$(docker exec vpanel-control stat -c '%a' /srv/vpanel-sandbox/data/vpanel.db)
+KEY_PERMS=$(docker exec vpanel-control stat -c '%a' /srv/vpanel-sandbox/data/master.key)
+SESS_KEY_PERMS=$(docker exec vpanel-control stat -c '%a' /srv/vpanel-sandbox/data/session.key)
+echo "SQLite & Key File Permissions -> vpanel.db:$DB_PERMS | master.key:$KEY_PERMS | session.key:$SESS_KEY_PERMS"
+test "$DB_PERMS" = "600" && test "$KEY_PERMS" = "600" && test "$SESS_KEY_PERMS" = "600"
+
+# Verify fleet agent bearer token is stored encrypted (`enc:v1:`) and NOT plaintext inside vpanel.db or WAL
+if docker exec vpanel-control sh -c 'grep -qa "sandbox-sg-token-2026" /srv/vpanel-sandbox/data/vpanel.db*'; then
+  echo "ERROR: Plaintext bearer token leaked inside vpanel.db!" >&2
+  exit 1
+fi
+docker exec vpanel-control sh -c 'grep -qa "enc:v1:" /srv/vpanel-sandbox/data/vpanel.db*'
+echo "SQLite AES-256-GCM Secret Encryption at Rest -> VERIFIED (0 plaintext tokens in vpanel.db)!"
+
+# Restart vpanel-control container and verify existing browser cookie STILL stays logged in!
+docker restart vpanel-control >/dev/null
+for i in $(seq 1 40); do
+  if curl -sf http://127.0.0.1:8443/api/v1/health >/dev/null; then
+    break
+  fi
+  sleep 0.5
+done
+ME_AFTER_RESTART=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/auth/me)
+echo "Session After vpanel-control Restart -> $ME_AFTER_RESTART"
+echo "$ME_AFTER_RESTART" | grep -q '"authenticated":true'
+
+echo ">>> ALL 12-STEP 3-NODE DOCKER SANDBOX + SQLITE AES-256-GCM + PERSISTENT SESSION TESTS PASSED!"

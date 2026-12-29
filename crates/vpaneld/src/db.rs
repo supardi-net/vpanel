@@ -1,10 +1,21 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
+use rand::rngs::OsRng;
+use rand::RngCore;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+const ENC_PREFIX: &str = "enc:v1:";
 
 #[derive(Debug, Clone)]
 pub struct PersistedFleetNode {
@@ -136,30 +147,115 @@ pub struct StoredDeployWebhook {
 #[derive(Clone)]
 pub struct ControlPlaneDb {
     conn: Arc<Mutex<Connection>>,
+    cipher_key: [u8; 32],
+}
+
+fn set_unix_mode(path: &Path, mode: u32) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+fn load_or_create_master_key(data_dir: &Path) -> [u8; 32] {
+    if let Ok(env_key) = std::env::var("VPANEL_MASTER_KEY") {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            let hash = Sha256::digest(trimmed.as_bytes());
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&hash);
+            return key;
+        }
+    }
+    let key_path = data_dir.join("master.key");
+    if let Ok(raw) = fs::read(&key_path) {
+        if raw.len() == 32 {
+            set_unix_mode(&key_path, 0o600);
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&raw);
+            return key;
+        }
+    }
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let tmp = data_dir.join("master.key.tmp");
+    if fs::write(&tmp, key).is_ok() {
+        set_unix_mode(&tmp, 0o600);
+        let _ = fs::rename(&tmp, &key_path);
+        set_unix_mode(&key_path, 0o600);
+    }
+    key
 }
 
 impl ControlPlaneDb {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(data_dir)
             .map_err(|e| format!("failed to create data dir {}: {e}", data_dir.display()))?;
+        set_unix_mode(data_dir, 0o700);
+        let cipher_key = load_or_create_master_key(data_dir);
         let db_path = data_dir.join("vpanel.db");
         let conn = Connection::open(&db_path)
             .map_err(|e| format!("failed to open SQLite DB {}: {e}", db_path.display()))?;
-        Self::init_schema(conn)
+        let db = Self::init_schema(conn, cipher_key)?;
+        set_unix_mode(&db_path, 0o600);
+        set_unix_mode(&data_dir.join("vpanel.db-wal"), 0o600);
+        set_unix_mode(&data_dir.join("vpanel.db-shm"), 0o600);
+        Ok(db)
     }
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, String> {
         let conn =
             Connection::open_in_memory().map_err(|e| format!("failed to open memory DB: {e}"))?;
-        Self::init_schema(conn)
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        Self::init_schema(conn, key)
     }
 
-    fn init_schema(conn: Connection) -> Result<Self, String> {
+    fn encrypt_secret(&self, plaintext: &str) -> String {
+        if plaintext.is_empty() || plaintext.starts_with(ENC_PREFIX) {
+            return plaintext.to_string();
+        }
+        let cipher = Aes256Gcm::new_from_slice(&self.cipher_key).expect("32-byte AES-256 key");
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        match cipher.encrypt(nonce, plaintext.as_bytes()) {
+            Ok(ct) => {
+                let mut combined = Vec::with_capacity(12 + ct.len());
+                combined.extend_from_slice(&nonce_bytes);
+                combined.extend_from_slice(&ct);
+                format!("{ENC_PREFIX}{}", BASE64.encode(combined))
+            }
+            Err(_) => plaintext.to_string(),
+        }
+    }
+
+    fn decrypt_secret(&self, stored: &str) -> String {
+        let Some(b64) = stored.strip_prefix(ENC_PREFIX) else {
+            // Backward compatibility for legacy pre-encryption rows
+            return stored.to_string();
+        };
+        let Ok(raw) = BASE64.decode(b64) else {
+            return String::new();
+        };
+        if raw.len() < 13 {
+            return String::new();
+        }
+        let (nonce_bytes, ct) = raw.split_at(12);
+        let cipher = Aes256Gcm::new_from_slice(&self.cipher_key).expect("32-byte AES-256 key");
+        cipher
+            .decrypt(Nonce::from_slice(nonce_bytes), ct)
+            .ok()
+            .and_then(|pt| String::from_utf8(pt).ok())
+            .unwrap_or_default()
+    }
+
+    fn init_schema(conn: Connection, cipher_key: [u8; 32]) -> Result<Self, String> {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
+            PRAGMA secure_delete = ON;
+            PRAGMA busy_timeout = 5000;
+            PRAGMA synchronous = NORMAL;
 
             CREATE TABLE IF NOT EXISTS fleet_nodes (
                 id TEXT PRIMARY KEY,
@@ -244,12 +340,17 @@ impl ControlPlaneDb {
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            cipher_key,
         })
     }
 
     // ---------- Fleet Nodes ----------
 
     pub fn upsert_fleet_node(&self, node: &PersistedFleetNode) -> Result<(), String> {
+        let enc_token = node
+            .bearer_token
+            .as_deref()
+            .map(|t| self.encrypt_secret(t));
         let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
         guard
             .execute(
@@ -271,7 +372,7 @@ impl ControlPlaneDb {
                     node.id,
                     node.name,
                     node.endpoint,
-                    node.bearer_token,
+                    enc_token,
                     node.region,
                     node.connection_mode,
                     node.status,
@@ -294,11 +395,12 @@ impl ControlPlaneDb {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map([], |row| {
+            let stored_token: Option<String> = row.get(3)?;
             Ok(PersistedFleetNode {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 endpoint: row.get(2)?,
-                bearer_token: row.get(3)?,
+                bearer_token: stored_token.map(|t| self.decrypt_secret(&t)),
                 region: row.get(4)?,
                 connection_mode: row.get(5)?,
                 status: row.get(6)?,
@@ -560,7 +662,7 @@ impl ControlPlaneDb {
                     wh.target_type,
                     wh.target_name,
                     wh.branch,
-                    wh.secret_plain,
+                    self.encrypt_secret(&wh.secret_plain),
                     wh.secret_prefix,
                     wh.endpoint_path,
                     if wh.verify_hmac { 1 } else { 0 },
@@ -593,6 +695,7 @@ impl ControlPlaneDb {
             return Vec::new();
         };
         let Ok(rows) = stmt.query_map([], |row| {
+            let stored_secret: String = row.get(7)?;
             Ok(StoredDeployWebhook {
                 id: row.get(0)?,
                 slug: row.get(1)?,
@@ -601,7 +704,7 @@ impl ControlPlaneDb {
                 target_type: row.get(4)?,
                 target_name: row.get(5)?,
                 branch: row.get(6)?,
-                secret_plain: row.get(7)?,
+                secret_plain: self.decrypt_secret(&stored_secret),
                 secret_prefix: row.get(8)?,
                 endpoint_path: row.get(9)?,
                 verify_hmac: row.get::<_, i64>(10)? != 0,

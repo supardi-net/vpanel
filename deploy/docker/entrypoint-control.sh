@@ -4,6 +4,24 @@ set -euo pipefail
 CERTS_DIR="${VPANEL_NGINX_CERTS_DIR:-/etc/vpanel/certs}"
 CONF_DIR="${VPANEL_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
 
+# Zero-Trust default_server catch-all: NEVER leak Admin Control Plane or TLS certs
+# when a request arrives for an unknown/unconfigured domain (e.g. https://asdas.test)
+mkdir -p "$CONF_DIR"
+cat > "${CONF_DIR}/00-vpanel-default-deny.conf" <<'EOF'
+# Managed by vPanel — Reject unconfigured/unknown hostnames (prevent default vhost & SNI leak)
+server {
+    listen 80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 443 ssl http2 default_server;
+    server_name _;
+    ssl_reject_handshake on;
+}
+EOF
+
 # If local trusted mkcert wildcard certs are mounted, enable HTTPS TLS 1.3 reverse proxy
 # for Admin Control Plane (https://panel.vpanel.test) & Customer Portal (https://portal.vpanel.test)
 if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then

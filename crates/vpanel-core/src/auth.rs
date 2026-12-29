@@ -1,4 +1,7 @@
 use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,8 +14,9 @@ use chrono::Utc;
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use sha1::Sha1;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use crate::types::AuthSessionInfo;
 
@@ -20,6 +24,13 @@ type HmacSha256 = Hmac<Sha256>;
 type HmacSha1 = Hmac<Sha1>;
 
 pub const SESSION_COOKIE_NAME: &str = "vpanel_session";
+const SESSION_TTL_SECS: u64 = 60 * 60 * 24 * 7; // 7 days
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSession {
+    info: AuthSessionInfo,
+    expires_at_epoch: u64,
+}
 
 #[derive(Clone)]
 pub struct AuthManager {
@@ -32,7 +43,66 @@ struct AuthInner {
     totp_secret_bytes: Option<Vec<u8>>,
     signing_key: [u8; 32],
     require_auth: bool,
-    sessions: RwLock<HashMap<String, AuthSessionInfo>>,
+    cookie_secure: bool,
+    sessions_file: Option<PathBuf>,
+    sessions: RwLock<HashMap<String, PersistedSession>>,
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+}
+
+fn load_or_create_signing_key(data_dir: &Path) -> [u8; 32] {
+    if let Ok(env_secret) = std::env::var("VPANEL_SESSION_SECRET") {
+        let trimmed = env_secret.trim();
+        if !trimmed.is_empty() {
+            let hash = Sha256::digest(trimmed.as_bytes());
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&hash);
+            return key;
+        }
+    }
+
+    let _ = fs::create_dir_all(data_dir);
+    set_mode(data_dir, 0o700);
+    let key_path = data_dir.join("session.key");
+    if let Ok(raw) = fs::read(&key_path) {
+        if raw.len() == 32 {
+            set_mode(&key_path, 0o600);
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&raw);
+            return key;
+        }
+    }
+
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let tmp_path = data_dir.join("session.key.tmp");
+    if fs::write(&tmp_path, key).is_ok() {
+        set_mode(&tmp_path, 0o600);
+        let _ = fs::rename(&tmp_path, &key_path);
+        set_mode(&key_path, 0o600);
+    }
+    key
+}
+
+fn load_persisted_sessions(path: &Path) -> HashMap<String, PersistedSession> {
+    let now = unix_now_secs();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(mut map) = serde_json::from_str::<HashMap<String, PersistedSession>>(&raw) else {
+        return HashMap::new();
+    };
+    map.retain(|_, s| s.expires_at_epoch > now);
+    map
 }
 
 impl AuthManager {
@@ -56,8 +126,73 @@ impl AuthManager {
                 totp_secret_bytes,
                 signing_key,
                 require_auth,
+                cookie_secure: false,
+                sessions_file: None,
                 sessions: RwLock::new(HashMap::new()),
             }),
+        }
+    }
+
+    /// Production constructor: persists HMAC signing key (`0600`) & active sessions (`0600`)
+    /// inside `data_dir` so restarting or upgrading `vpaneld` never logs out active admins.
+    pub fn with_persistence(
+        admin_username: impl Into<String>,
+        admin_password_plain: &str,
+        totp_secret_base32: Option<&str>,
+        require_auth: bool,
+        data_dir: &Path,
+    ) -> Self {
+        let admin_password_hash =
+            hash_password(admin_password_plain).expect("failed to hash admin password with Argon2id");
+        let signing_key = load_or_create_signing_key(data_dir);
+        let totp_secret_bytes = totp_secret_base32.and_then(decode_base32);
+        let sessions_file = data_dir.join("sessions.json");
+        let loaded = load_persisted_sessions(&sessions_file);
+        let cookie_secure = matches!(
+            std::env::var("VPANEL_COOKIE_SECURE").ok().as_deref(),
+            Some("1" | "true" | "TRUE")
+        );
+
+        let mgr = Self {
+            inner: Arc::new(AuthInner {
+                admin_username: admin_username.into(),
+                admin_password_hash,
+                totp_secret_bytes,
+                signing_key,
+                require_auth,
+                cookie_secure,
+                sessions_file: Some(sessions_file),
+                sessions: RwLock::new(loaded),
+            }),
+        };
+        mgr.persist_sessions();
+        mgr
+    }
+
+    fn persist_sessions(&self) {
+        let Some(path) = &self.inner.sessions_file else {
+            return;
+        };
+        let now = unix_now_secs();
+        let snapshot = match self.inner.sessions.read() {
+            Ok(guard) => {
+                let mut filtered = HashMap::new();
+                for (k, v) in guard.iter() {
+                    if v.expires_at_epoch > now {
+                        filtered.insert(k.clone(), v.clone());
+                    }
+                }
+                filtered
+            }
+            Err(_) => return,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, json).is_ok() {
+                set_mode(&tmp, 0o600);
+                let _ = fs::rename(&tmp, path);
+                set_mode(path, 0o600);
+            }
         }
     }
 
@@ -105,9 +240,15 @@ impl AuthManager {
             method: method.to_string(),
         };
 
+        let entry = PersistedSession {
+            info: info.clone(),
+            expires_at_epoch: unix_now_secs() + SESSION_TTL_SECS,
+        };
+
         if let Ok(mut guard) = self.inner.sessions.write() {
-            guard.insert(session_id.clone(), info.clone());
+            guard.insert(session_id.clone(), entry);
         }
+        self.persist_sessions();
 
         let token = self.sign_token(&session_id);
         (token, info)
@@ -118,10 +259,17 @@ impl AuthManager {
         let token = extract_cookie(raw, SESSION_COOKIE_NAME)?;
         let session_id = self.verify_token(&token)?;
 
+        let now_epoch = unix_now_secs();
         let mut guard = self.inner.sessions.write().ok()?;
         let session = guard.get_mut(&session_id)?;
-        session.last_active = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-        Some(session.clone())
+        if session.expires_at_epoch <= now_epoch {
+            guard.remove(&session_id);
+            drop(guard);
+            self.persist_sessions();
+            return None;
+        }
+        session.info.last_active = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        Some(session.info.clone())
     }
 
     pub fn revoke_by_cookie(&self, cookie_header: Option<&str>) -> bool {
@@ -138,23 +286,39 @@ impl AuthManager {
     }
 
     pub fn revoke_session(&self, session_id: &str) -> bool {
-        if let Ok(mut guard) = self.inner.sessions.write() {
-            return guard.remove(session_id).is_some();
+        let removed = if let Ok(mut guard) = self.inner.sessions.write() {
+            guard.remove(session_id).is_some()
+        } else {
+            false
+        };
+        if removed {
+            self.persist_sessions();
         }
-        false
+        removed
     }
 
     pub fn list_sessions(&self) -> Vec<AuthSessionInfo> {
+        let now_epoch = unix_now_secs();
         self.inner
             .sessions
             .read()
-            .map(|g| g.values().cloned().collect())
+            .map(|g| {
+                g.values()
+                    .filter(|s| s.expires_at_epoch > now_epoch)
+                    .map(|s| s.info.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     pub fn build_set_cookie(&self, token: &str) -> String {
+        let secure = if self.inner.cookie_secure {
+            "; Secure"
+        } else {
+            ""
+        };
         format!(
-            "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200"
+            "{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}{secure}"
         )
     }
 
@@ -309,5 +473,30 @@ mod tests {
         // Revoked session must fail
         assert!(mgr.revoke_session(&session.id));
         assert!(mgr.verify_cookie_header(Some(&header)).is_none());
+    }
+
+    #[test]
+    fn persisted_sessions_survive_auth_manager_restart() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("vpanel-auth-persist-{nanos}"));
+
+        let mgr1 = AuthManager::with_persistence("admin", "secret123", None, true, &dir);
+        let (token, session) = mgr1.create_session("admin", "argon2id");
+        let header = format!("{SESSION_COOKIE_NAME}={token}");
+        assert!(mgr1.verify_cookie_header(Some(&header)).is_some());
+
+        // Simulate daemon restart with a brand new AuthManager pointing to the same data_dir
+        let mgr2 = AuthManager::with_persistence("admin", "secret123", None, true, &dir);
+        let verified = mgr2.verify_cookie_header(Some(&header));
+        assert_eq!(verified.map(|s| s.id), Some(session.id.clone()));
+
+        assert!(mgr2.revoke_session(&session.id));
+        let mgr3 = AuthManager::with_persistence("admin", "secret123", None, true, &dir);
+        assert!(mgr3.verify_cookie_header(Some(&header)).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

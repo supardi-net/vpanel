@@ -29,6 +29,7 @@ services:
     volumes:
       - "./deploy/docker/certs:/etc/vpanel/certs:ro"
       - "/var/run/docker.sock:/var/run/docker.sock"
+      - "vpanel-control-data:/srv/vpanel-sandbox/data"
     environment:
       RUST_LOG: info
       VPANEL_ADMIN_ADDR: "0.0.0.0:8443"
@@ -95,3 +96,6 @@ services:
 networks:
   vpanel-fleet:
     driver: bridge
+
+volumes:
+  vpanel-control-data:

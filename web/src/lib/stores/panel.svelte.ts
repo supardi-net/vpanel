@@ -24,6 +24,7 @@ import {
 	fetchLiveAlertChannels,
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
+	fetchLiveAuthSessions,
 	fetchLiveCronJobs,
 	fetchLiveDeployWebhooks,
 	fetchLiveDockerState,
@@ -46,6 +47,7 @@ import {
 	removeLiveFleetNode,
 	resolveLiveApiBase,
 	restartLivePlugin,
+	revokeLiveAuthSession,
 	rollbackLivePlugin,
 	rotateLiveDeployWebhookSecret,
 	runLiveServiceAction,
@@ -201,6 +203,7 @@ class PanelStore {
 	authRequired = $state<boolean>(false);
 	authenticated = $state<boolean>(false);
 	currentAdminUser = $state<string>('supardi');
+	currentSessionId = $state<string | null>(null);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
@@ -651,6 +654,7 @@ class PanelStore {
 				if (authMe.user?.username) {
 					this.currentAdminUser = authMe.user.username;
 				}
+				this.currentSessionId = authMe.user?.id ?? null;
 			}
 
 			this.authChecking = false;
@@ -717,7 +721,8 @@ class PanelStore {
 			liveSecurity,
 			liveAlerts,
 			liveMailer,
-			liveWebhooks
+			liveWebhooks,
+			liveSessions
 		] = await Promise.all([
 			fetchLiveSystemSummary(base),
 			fetchLiveServices(base, 40),
@@ -729,8 +734,22 @@ class PanelStore {
 			fetchLiveSecurityAudit(base),
 			fetchLiveAlertChannels(base),
 			fetchLiveSystemMailer(base),
-			fetchLiveDeployWebhooks(base)
+			fetchLiveDeployWebhooks(base),
+			fetchLiveAuthSessions(base)
 		]);
+
+		const mappedSessions: PanelSession[] | null = liveSessions
+			? liveSessions.map((s) => ({
+					id: s.id,
+					username: s.username,
+					ip: 'Verified Session',
+					location: s.role,
+					device: `vPanel (${s.method})`,
+					createdAt: s.createdAt,
+					lastActive: s.lastActive,
+					current: s.id === this.currentSessionId
+				}))
+			: null;
 
 		if (summary) {
 			const template = this.servers[0] ?? createInitialPersistedState().servers[0];
@@ -766,6 +785,7 @@ class PanelStore {
 				...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 				...(liveMailer ? { mailer: liveMailer } : {}),
 				...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
+				...(mappedSessions ? { sessions: mappedSessions } : {}),
 				settings: {
 					...template.settings,
 					hostname: summary.hostname,
@@ -4654,6 +4674,9 @@ class PanelStore {
 			'warn'
 		);
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void revokeLiveAuthSession(this.liveApiBase, sessionId);
+		}
 		toastStore.push('Session revoked', { description: `${target.ip} signed out`, tone: 'warn' });
 	}
 

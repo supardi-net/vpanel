@@ -164,6 +164,32 @@ export async function probeLiveBackend(base: string): Promise<BackendHealth | nu
 	}
 }
 
+export async function fetchLiveAuthSessions(base: string): Promise<AuthSessionInfo[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/sessions`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AuthSessionInfo[];
+	} catch {
+		return null;
+	}
+}
+
+export async function revokeLiveAuthSession(base: string, id: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/sessions/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
 export async function fetchLiveSystemSummary(
 	base: string,
 	nodeId?: string
