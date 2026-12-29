@@ -24,13 +24,17 @@ import {
 	createLiveMailAlias,
 	createLiveMailDomain,
 	createLiveMailMailbox,
+	createLiveMariaDbDatabase,
+	createLiveMariaDbUser,
 	createLiveNginxSite,
 	createLivePgBackup,
 	createLivePgDatabase,
 	createLivePgRole,
+	createLivePhpWpSite,
 	createLiveRedisAclUser,
 	createLiveSftpAccount,
 	createLiveUser,
+	createLiveWpStaging,
 	deleteLiveAlertChannel,
 	deleteLiveBackupPolicy,
 	deleteLiveBackupSnapshot,
@@ -48,11 +52,15 @@ import {
 	deleteLiveMailQueueItem,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
+	deleteLivePhpWpSite,
 	deleteLiveRedisAclUser,
 	deleteLiveSftpAccount,
 	deleteLiveSshKey,
+	dropLiveMariaDbDatabase,
+	dropLiveMariaDbUser,
 	dropLivePgDatabase,
 	dropLivePgRole,
+	dumpLiveMariaDbDatabase,
 	fetchLiveAdminHostingState,
 	fetchLiveAlertChannels,
 	fetchLiveApiTokens,
@@ -69,8 +77,10 @@ import {
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
 	fetchLiveMailState,
+	fetchLiveMariaDbState,
 	fetchLiveNginxState,
 	fetchLiveOsUpdates,
+	fetchLivePhpWpState,
 	fetchLivePlugins,
 	fetchLivePostgresState,
 	fetchLiveRedisState,
@@ -85,12 +95,14 @@ import {
 	fetchLiveSystemSummary,
 	fetchLiveUsers,
 	flushLiveMailQueue,
+	flushLivePhpWpSiteCache,
 	flushLiveRedisCache,
 	installLivePlugin,
 	issueLiveHostingSsoToken,
 	logoutLive,
 	probeLiveBackend,
 	pruneLiveDockerUnused,
+	pushLiveWpStaging,
 	registerLiveFleetNode,
 	removeLiveFleetNode,
 	resolveLiveApiBase,
@@ -133,9 +145,12 @@ import {
 	updateLiveMailAntiSpam,
 	updateLiveMailDomainPolicy,
 	updateLiveMailSmtp,
+	updateLiveMariaDbConfig,
 	updateLiveNginxGlobalSecurity,
 	updateLiveNginxSite,
 	updateLivePgTuning,
+	updateLivePhpRuntime,
+	updateLivePhpWpSite,
 	updateLivePlugin,
 	updateLiveRedisConfig,
 	updateLiveSecurityPolicy,
@@ -313,7 +328,9 @@ const LIVE_SIDECAR_PLUGIN_IDS = new Set([
 	'mail-suite',
 	'powerdns',
 	'redis-cache',
-	'fail2ban-shield'
+	'fail2ban-shield',
+	'mariadb-db',
+	'php-wordpress'
 ]);
 
 const SECTION_CACHE_TTL_MS = 30_000;
@@ -1332,6 +1349,20 @@ class PanelStore {
 						}
 						break;
 					}
+					case 'mariadb-db': {
+						const data = await fetchLiveMariaDbState(base, nodeId);
+						if (data && epoch === this.hydrationEpoch) {
+							this.updateServer(serverId, (s) => ({ ...s, mariadb: data }));
+						}
+						break;
+					}
+					case 'php-wordpress': {
+						const data = await fetchLivePhpWpState(base, nodeId);
+						if (data && epoch === this.hydrationEpoch) {
+							this.updateServer(serverId, (s) => ({ ...s, phpWp: data }));
+						}
+						break;
+					}
 				}
 				if (epoch === this.hydrationEpoch) {
 					this.pluginFetchedAt.set(cacheKey, Date.now());
@@ -1808,6 +1839,18 @@ class PanelStore {
 			const liveF2b = await fetchLiveFail2BanState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveF2b) {
 				this.updateServer(serverId, (srv) => ({ ...srv, fail2ban: liveF2b }));
+			}
+		}
+		if (id === 'mariadb-db' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveMdb = await fetchLiveMariaDbState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveMdb) {
+				this.updateServer(serverId, (srv) => ({ ...srv, mariadb: liveMdb }));
+			}
+		}
+		if (id === 'php-wordpress' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const livePhp = await fetchLivePhpWpState(this.liveApiBase, this.liveNodeId(serverId));
+			if (livePhp) {
+				this.updateServer(serverId, (srv) => ({ ...srv, phpWp: livePhp }));
 			}
 		}
 		this.logActivity(
@@ -5234,6 +5277,36 @@ class PanelStore {
 			toastStore.push('Database already exists', { description: clean, tone: 'warn' });
 			return;
 		}
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void createLiveMariaDbDatabase(
+				base,
+				{ name: clean, username: userClean, charset: input.charset },
+				nodeId
+			).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to create MariaDB database', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLiveMariaDbState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				this.logActivity(serverId, 'plugin', `Created MariaDB database "${clean}" & user "${userClean}"`, 'ok');
+				toastStore.push(`MariaDB database ${clean} created`, {
+					description: res.password
+						? `User ${userClean}@127.0.0.1 provisioned (pass: ${res.password})`
+						: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		const db: MariaDbDatabase = {
 			id: `mdb-${Date.now()}`,
 			name: clean,
@@ -5269,6 +5342,26 @@ class PanelStore {
 	removeMariaDbDatabase(id: string) {
 		const target = this.mariadb.databases.find((d) => d.id === id);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void dropLiveMariaDbDatabase(base, target.id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to drop MariaDB database', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLiveMariaDbState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				toastStore.push(`Dropped MariaDB database ${target.name}`, { tone: 'warn' });
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mariadb: {
@@ -5283,6 +5376,26 @@ class PanelStore {
 	dumpMariaDbDatabase(id: string) {
 		const target = this.mariadb.databases.find((d) => d.id === id);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void dumpLiveMariaDbDatabase(base, target.id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('SQL dump failed', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const fresh = await fetchLiveMariaDbState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				toastStore.push(`SQL dump created for ${target.name}`, {
+					description: res.filename ?? res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mariadb: {
@@ -5302,6 +5415,29 @@ class PanelStore {
 	addMariaDbUser(input: Omit<MariaDbUser, 'id'>) {
 		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
 		if (!clean) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void createLiveMariaDbUser(base, { ...input, username: clean }, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to create MariaDB user', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLiveMariaDbState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				toastStore.push(`MariaDB user ${clean}@${input.host} created`, {
+					description: res.password ? `Generated password: ${res.password}` : res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		const user: MariaDbUser = { ...input, id: `mdu-${Date.now()}`, username: clean };
 		this.updateActive((srv) => ({
 			...srv,
@@ -5312,6 +5448,26 @@ class PanelStore {
 	}
 
 	removeMariaDbUser(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void dropLiveMariaDbUser(base, id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to drop MariaDB user', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLiveMariaDbState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				toastStore.push('MariaDB user dropped', { tone: 'info' });
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mariadb: { ...srv.mariadb, users: srv.mariadb.users.filter((u) => u.id !== id) }
@@ -5323,6 +5479,30 @@ class PanelStore {
 	updateMariaDbConfig(
 		patch: Partial<Pick<MariaDbData, 'bindLocalhostOnly' | 'requireTls' | 'innodbBufferPoolMb' | 'preset'>>
 	) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void updateLiveMariaDbConfig(base, patch, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to update MariaDB config', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = res.config ?? (await fetchLiveMariaDbState(base, nodeId));
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, mariadb: fresh }));
+				}
+				this.logActivity(serverId, 'plugin', 'Updated MariaDB InnoDB & security configuration', 'ok');
+				toastStore.push('MariaDB configuration applied', {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mariadb: { ...srv.mariadb, ...patch }
@@ -5342,6 +5522,35 @@ class PanelStore {
 	}) {
 		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 		if (!clean) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void createLivePhpWpSite(base, { ...input, domain: clean }, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to deploy PHP/WordPress site', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLivePhpWpState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+				}
+				this.logActivity(
+					serverId,
+					'plugin',
+					`Installed ${input.type === 'wordpress' ? 'WordPress 6.7' : input.type} on ${clean} (PHP ${input.phpVersion})`,
+					'ok'
+				);
+				toastStore.push(`${clean} deployed with PHP ${input.phpVersion}`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		const dbName = `wp_${clean.replace(/[^a-z0-9]/g, '_').slice(0, 18)}`;
 		const site: PhpWpSite = {
 			id: `wps-${Date.now()}`,
@@ -5379,6 +5588,29 @@ class PanelStore {
 	}
 
 	updatePhpWpSite(id: string, patch: Partial<PhpWpSite>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void updateLivePhpWpSite(base, id, patch, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to update PHP/WordPress site', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLivePhpWpState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+				}
+				toastStore.push('Site PHP/WordPress settings updated', {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			phpWp: {
@@ -5393,6 +5625,29 @@ class PanelStore {
 	createWpStaging(siteId: string) {
 		const target = this.phpWp.sites.find((s) => s.id === siteId);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void createLiveWpStaging(base, siteId, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to clone staging', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLivePhpWpState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+				}
+				toastStore.push(`Staging ready at ${res.stagingDomain ?? `staging.${target.domain}`}`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		const stagingDomain = `staging.${target.domain}`;
 		this.updateActive((srv) => ({
 			...srv,
@@ -5412,6 +5667,31 @@ class PanelStore {
 	pushWpStagingToProd(siteId: string) {
 		const target = this.phpWp.sites.find((s) => s.id === siteId);
 		if (!target || !target.stagingDomain) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void pushLiveWpStaging(base, siteId, nodeId).then((res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to push staging', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				this.logActivity(
+					serverId,
+					'plugin',
+					`Pushed staging ${target.stagingDomain} → production ${target.domain}`,
+					'ok'
+				);
+				toastStore.push(`Pushed ${target.stagingDomain} → ${target.domain}`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		this.logActivity(
 			this.activeServerId,
 			'plugin',
@@ -5425,7 +5705,44 @@ class PanelStore {
 		});
 	}
 
+	flushPhpWpSiteCache(siteId: string) {
+		const target = this.phpWp.sites.find((s) => s.id === siteId);
+		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(this.activeServerId);
+			void flushLivePhpWpSiteCache(base, siteId, nodeId).then((res) => {
+				toastStore.push(res.ok ? `Cache flushed for ${target.domain}` : 'Cache flush failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
+		toastStore.push(`Flushed ${target.cacheMode} & OPcache for ${target.domain}`, { tone: 'ok' });
+	}
+
 	removePhpWpSite(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void deleteLivePhpWpSite(base, id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to remove PHP/WordPress site', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLivePhpWpState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+				}
+				toastStore.push('PHP/WordPress site removed', { description: res.message, tone: 'warn' });
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			phpWp: { ...srv.phpWp, sites: srv.phpWp.sites.filter((s) => s.id !== id) }
@@ -5435,6 +5752,29 @@ class PanelStore {
 	}
 
 	updatePhpRuntime(version: PhpRuntimeVersion['version'], patch: Partial<PhpRuntimeVersion>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(serverId);
+			void updateLivePhpRuntime(base, version, patch, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push(`Failed to update PHP ${version}`, {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const fresh = await fetchLivePhpWpState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+				}
+				toastStore.push(`PHP ${version}-FPM pool configuration saved`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			phpWp: {

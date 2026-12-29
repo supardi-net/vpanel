@@ -215,7 +215,7 @@
 		<div class="flex flex-col gap-6 md:flex-row md:items-start">
 			<nav
 				aria-label={navAriaLabel}
-				class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:w-60 md:flex-col md:overflow-visible md:pb-0"
+				class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:sticky md:top-20 md:max-h-[calc(100dvh-6rem)] md:w-60 md:flex-col md:overflow-y-auto md:pb-0"
 			>
 				{#each navItems as item (item.href)}
 					<a

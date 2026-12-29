@@ -38,7 +38,7 @@
 	}
 
 	function flushSiteCache(site: PhpWpSite) {
-		toastStore.push(`Flushed ${site.cacheMode} & OPcache for ${site.domain}`, { tone: 'ok' });
+		panelStore.flushPhpWpSiteCache(site.id);
 	}
 </script>
 

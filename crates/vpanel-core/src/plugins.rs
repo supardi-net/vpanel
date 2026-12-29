@@ -1207,6 +1207,8 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "powerdns" => "vpanel-plugin-dns",
         "redis-cache" => "vpanel-plugin-redis",
         "fail2ban-shield" => "vpanel-plugin-fail2ban",
+        "mariadb-db" => "vpanel-plugin-mariadb",
+        "php-wordpress" => "vpanel-plugin-php",
         _ => return None,
     };
 

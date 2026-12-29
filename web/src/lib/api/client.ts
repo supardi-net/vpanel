@@ -23,6 +23,9 @@ import type {
 	MailDomain,
 	MailServerData,
 	MailSmtpConfig,
+	MariaDbData,
+	MariaDbDatabase,
+	MariaDbUser,
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
@@ -34,6 +37,9 @@ import type {
 	PgHbaRule,
 	PgRole,
 	PgTuningConfig,
+	PhpRuntimeVersion,
+	PhpWordPressData,
+	PhpWpSite,
 	PostgresData,
 	PowerDnsConfig,
 	PowerDnsData,
@@ -5321,5 +5327,366 @@ export async function updateLiveFail2BanIgnoreIps(
 		};
 	} catch {
 		return { ok: false, message: 'Network error updating Fail2Ban allowlist' };
+	}
+}
+
+// ---------- Official Sidecar Plugin #9: MariaDB / MySQL Studio (vpanel-plugin-mariadb) ----------
+
+export async function fetchLiveMariaDbState(
+	base: string,
+	nodeId?: string
+): Promise<MariaDbData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as MariaDbData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveMariaDbDatabase(
+	base: string,
+	payload: { name: string; username?: string; charset?: string },
+	nodeId?: string
+): Promise<
+	LiveApiMessage & {
+		database?: MariaDbDatabase;
+		user?: MariaDbUser;
+		password?: string;
+	}
+> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/databases`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			database?: MariaDbDatabase;
+			user?: MariaDbUser;
+			password?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			database: data.database,
+			user: data.user,
+			password: data.password,
+			message: data.message ?? (res.ok ? 'MariaDB database created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating MariaDB database' };
+	}
+}
+
+export async function dropLiveMariaDbDatabase(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/databases/${encodeURIComponent(id)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'MariaDB database dropped' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error dropping MariaDB database' };
+	}
+}
+
+export async function dumpLiveMariaDbDatabase(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { filename?: string; lastBackup?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/databases/${encodeURIComponent(id)}/dump`,
+			{ method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			filename?: string;
+			lastBackup?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			filename: data.filename,
+			lastBackup: data.lastBackup,
+			message: data.message ?? (res.ok ? 'SQL dump created' : `Dump failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating MariaDB dump' };
+	}
+}
+
+export async function createLiveMariaDbUser(
+	base: string,
+	payload: Omit<MariaDbUser, 'id'> & { password?: string },
+	nodeId?: string
+): Promise<LiveApiMessage & { user?: MariaDbUser; password?: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/users`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			user?: MariaDbUser;
+			password?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			user: data.user,
+			password: data.password,
+			message: data.message ?? (res.ok ? 'MariaDB user created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating MariaDB user' };
+	}
+}
+
+export async function dropLiveMariaDbUser(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/users/${encodeURIComponent(id)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'MariaDB user dropped' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error dropping MariaDB user' };
+	}
+}
+
+export async function updateLiveMariaDbConfig(
+	base: string,
+	patch: Partial<
+		Pick<MariaDbData, 'bindLocalhostOnly' | 'requireTls' | 'innodbBufferPoolMb' | 'preset'>
+	>,
+	nodeId?: string
+): Promise<LiveApiMessage & { config?: MariaDbData }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mariadb-db/proxy/config`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			config?: MariaDbData;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			config: data.config,
+			message: data.message ?? (res.ok ? 'MariaDB config updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating MariaDB config' };
+	}
+}
+
+// ---------- Official Sidecar Plugin #10: PHP & WordPress Toolkit (vpanel-plugin-php) ----------
+
+export async function fetchLivePhpWpState(
+	base: string,
+	nodeId?: string
+): Promise<PhpWordPressData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PhpWordPressData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLivePhpWpSite(
+	base: string,
+	payload: {
+		domain: string;
+		type: PhpWpSite['type'];
+		phpVersion: PhpWpSite['phpVersion'];
+		cacheMode: PhpWpSite['cacheMode'];
+	},
+	nodeId?: string
+): Promise<LiveApiMessage & { site?: PhpWpSite }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			site?: PhpWpSite;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			site: data.site,
+			message: data.message ?? (res.ok ? 'PHP/WordPress site deployed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error provisioning PHP/WordPress site' };
+	}
+}
+
+export async function updateLivePhpWpSite(
+	base: string,
+	id: string,
+	patch: Partial<PhpWpSite>,
+	nodeId?: string
+): Promise<LiveApiMessage & { site?: PhpWpSite }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites/${encodeURIComponent(id)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			site?: PhpWpSite;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			site: data.site,
+			message: data.message ?? (res.ok ? 'Site updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating PHP/WordPress site' };
+	}
+}
+
+export async function deleteLivePhpWpSite(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites/${encodeURIComponent(id)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Site removed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing PHP/WordPress site' };
+	}
+}
+
+export async function createLiveWpStaging(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { stagingDomain?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites/${encodeURIComponent(siteId)}/staging`,
+			{ method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			stagingDomain?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			stagingDomain: data.stagingDomain,
+			message: data.message ?? (res.ok ? 'Staging cloned' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error cloning staging environment' };
+	}
+}
+
+export async function pushLiveWpStaging(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites/${encodeURIComponent(siteId)}/staging/push`,
+			{ method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Staging pushed to production' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error pushing staging to production' };
+	}
+}
+
+export async function flushLivePhpWpSiteCache(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites/${encodeURIComponent(siteId)}/flush-cache`,
+			{ method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Cache flushed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error flushing PHP/OPcache' };
+	}
+}
+
+export async function updateLivePhpRuntime(
+	base: string,
+	version: PhpRuntimeVersion['version'],
+	patch: Partial<PhpRuntimeVersion>,
+	nodeId?: string
+): Promise<LiveApiMessage & { runtime?: PhpRuntimeVersion }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/runtimes/${encodeURIComponent(version)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			runtime?: PhpRuntimeVersion;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			runtime: data.runtime,
+			message: data.message ?? (res.ok ? `PHP ${version} updated` : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating PHP runtime config' };
 	}
 }

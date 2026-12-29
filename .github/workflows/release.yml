@@ -90,7 +90,9 @@ jobs:
             -p vpanel-plugin-mail \
             -p vpanel-plugin-dns \
             -p vpanel-plugin-redis \
-            -p vpanel-plugin-fail2ban
+            -p vpanel-plugin-fail2ban \
+            -p vpanel-plugin-mariadb \
+            -p vpanel-plugin-php
 
       - name: Package release tarballs
         env:
@@ -108,6 +110,8 @@ jobs:
           cp target/release/vpanel-plugin-dns dist/control/
           cp target/release/vpanel-plugin-redis dist/control/
           cp target/release/vpanel-plugin-fail2ban dist/control/
+          cp target/release/vpanel-plugin-mariadb dist/control/
+          cp target/release/vpanel-plugin-php dist/control/
           cp deploy/systemd/vpaneld.service dist/control/
           cp .env.example dist/control/
           tar -C dist/control -czf "dist/vpaneld-linux-${ARCH}.tar.gz" .

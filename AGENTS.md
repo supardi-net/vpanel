@@ -22,6 +22,8 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
   - `crates/vpanel-plugin-dns` — Plugin sidecar resmi #6 (Authoritative BIND9 zones, DNSSEC, `named-checkzone`, live `dig`).
   - `crates/vpanel-plugin-fail2ban` — Plugin sidecar resmi #7 (`fail2ban-client` jails, ban/unban, allowlist & loopback guard).
   - `crates/vpanel-plugin-redis` — Plugin sidecar resmi #8 (Native RESP2 client ke `redis-server`, `INFO`/`SLOWLOG`, `CONFIG SET`, Redis 7 ACL & `default` guard).
+  - `crates/vpanel-plugin-mariadb` — Plugin sidecar resmi #9 (`mariadb`/`mariadb-dump`, least-privilege grants, InnoDB tuning & system schema/root guard).
+  - `crates/vpanel-plugin-php` — Plugin sidecar resmi #10 (Multi-version PHP-FPM, Nginx FastCGI vhost, WordPress hardening, staging clone/push & OPcache flush).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).
 - `CHANGELOG.md` — Selalu perbarui bagian `[Unreleased]` atau versi rilis saat menambah/mengubah fitur signifikan.
 

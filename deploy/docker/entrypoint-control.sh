@@ -17,7 +17,9 @@ for pair in \
   "mail-suite:vpanel-plugin-mail" \
   "powerdns:vpanel-plugin-dns" \
   "redis-cache:vpanel-plugin-redis" \
-  "fail2ban-shield:vpanel-plugin-fail2ban"; do
+  "fail2ban-shield:vpanel-plugin-fail2ban" \
+  "mariadb-db:vpanel-plugin-mariadb" \
+  "php-wordpress:vpanel-plugin-php"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"
@@ -131,6 +133,24 @@ if command -v redis-server >/dev/null 2>&1; then
     --dir /var/lib/redis --maxmemory 256mb --maxmemory-policy allkeys-lru \
     --slowlog-log-slower-than 10000 >/dev/null 2>&1 || true
 fi
+
+# Start real local MariaDB 10.11 server (bound strictly to 127.0.0.1:3306) for vpanel-plugin-mariadb
+if command -v mariadbd >/dev/null 2>&1; then
+  mkdir -p /run/mysqld /var/log/mysql /var/lib/mysql
+  chown -R mysql:mysql /run/mysqld /var/log/mysql /var/lib/mysql 2>/dev/null || true
+  if [[ ! -d /var/lib/mysql/mysql ]]; then
+    mariadb-install-db --user=mysql --datadir=/var/lib/mysql >/dev/null 2>&1 || true
+  fi
+  mariadbd --user=mysql --bind-address=127.0.0.1 --port=3306 --socket=/run/mysqld/mysqld.sock >/dev/null 2>&1 &
+fi
+
+# Start real local PHP-FPM daemon(s) for vpanel-plugin-php
+mkdir -p /run/php
+for fpm_bin in /usr/sbin/php-fpm8.4 /usr/sbin/php-fpm8.3 /usr/sbin/php-fpm8.2; do
+  if [[ -x "$fpm_bin" ]]; then
+    "$fpm_bin" --daemonize >/dev/null 2>&1 || true
+  fi
+done
 
 # Start real Fail2Ban daemon for vpanel-plugin-fail2ban (monitors real auth/nginx/mail logs)
 if command -v fail2ban-client >/dev/null 2>&1; then

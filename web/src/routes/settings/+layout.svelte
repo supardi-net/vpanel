@@ -42,7 +42,7 @@
 		<!-- Left-side Category Navigation (vertical on desktop, horizontal scroll on mobile) -->
 		<nav
 			aria-label="Settings categories"
-			class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:w-56 md:flex-col md:overflow-visible md:pb-0"
+			class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:sticky md:top-20 md:max-h-[calc(100dvh-6rem)] md:w-56 md:flex-col md:overflow-y-auto md:pb-0"
 		>
 			{#each settingsNav as item (item.href)}
 				<a

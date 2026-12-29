@@ -23,7 +23,45 @@
 | **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + `rust-embed` opsional, headless `vpanel-agent` 0 KB UI) | Selesai (`v0.2.0`) |
 | **Real Linux & Ops APIs** | Auth Argon2id + 2FA TOTP + cookie `HttpOnly` bertanda tangan, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Aktif |
 | **Signed `.vpkg` Plugin Engine** | Verifikasi Ed25519 + SHA-256, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, Rollback 1-Klik, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Selesai (`v0.3.0`) |
-| **Plugin Sidecar Resmi** | `vpanel-plugin-nginx` (vhost nyata, TLS 1.3/HSTS, WAF), `vpanel-plugin-docker` (`/var/run/docker.sock` langsung, CIS Image Audit), & `vpanel-plugin-postgres` (PostgreSQL nyata: DB/Roles/SCRAM-SHA-256/`pg_dump`/tuning) | Berjalan (`v0.4.0` — 3/6 Aktif) |
+| **Plugin Sidecar Resmi** | 10 sidecar Rust UDS nyata (`nginx`, `docker`, `postgres`, `backup`, `mail` + Zero-Access `mail_crypt`/Rspamd/Webmail, `dns`, `fail2ban`, `redis`, `mariadb`, `php`) + Multi-Tenant WHM SQLite bawaan (`:2083`) | Lengkap (`v0.4.0` — 10/10 Sidecar + 11/11 Marketplace Aktif) |
+
+---
+
+## Ukuran Binary, Konsumsi RAM & Spesifikasi CPU
+
+Seluruh angka ukuran binary dan konsumsi RAM idle di bawah ini **diukur langsung** pada build rilis `linux-amd64` (`opt-level = "z"`, LTO, stripped). Karena vPanel memakai arsitektur **Micro-Core + Downloadable Plugins**, Anda hanya menanggung RAM & disk untuk komponen yang benar-benar dipasang.
+
+### Komponen Inti (Core)
+
+| Komponen | Ukuran Binary / Bundle | RAM Idle (RSS) | Min CPU | Rekomendasi VPS | Keterangan |
+| --- | ---: | ---: | :---: | --- | --- |
+| **WebUI Static SPA** (`web/build/`) | **1,8 MB** (~450 KB gzip) | **0 MB** (di browser) | — | Browser modern | Aset statis SvelteKit 5; di-embed ke `vpaneld` via `rust-embed` |
+| **Control Plane (`vpaneld`)** | **7,4 MB** | **~18 MB** | 1 vCPU | 1–2 vCPU · 512 MB+ RAM | Admin `:8443` + Customer Portal `:2083` + SQLite + Embedded WebUI |
+| **Control Plane Headless** (`--no-default-features`) | **~5,6 MB** | **~14 MB** | 1 vCPU | 1 vCPU · 256 MB+ RAM | Control Plane API-only tanpa WebUI tertanam |
+| **Target VPS Agent (`vpanel-agent`)** | **4,5 MB** | **~8 MB** | 1 vCPU | 1 vCPU · 256 MB+ RAM | **0 KB WebUI**; daemon super ringan khusus VPS target (`:9443`) |
+
+### Plugin Sidecar Resmi (`.vpkg`, Pasang Sesuai Kebutuhan)
+
+Setiap plugin sidecar hanyalah binary Rust kecil (**~1,4–2,0 MB**) dengan konsumsi RAM **~4–7 MB** lewat Unix Domain Socket — terpisah dari daemon layanan Linux yang dikelolanya:
+
+| Plugin (`id`) | Ukuran Sidecar | RAM Sidecar (RSS) | RAM Layanan Dasar | Min / Rek. CPU | Stack yang Dikelola |
+| --- | ---: | ---: | ---: | :---: | --- |
+| **Nginx & Auto-SSL** (`nginx-proxy`) | **1,6 MB** | **~4,1 MB** | ~15–40 MB | 1 / 1 vCPU | `nginx`, TLS 1.3/HSTS, X.509 Inspector, WAF, ACME DNS-01 |
+| **Docker & Compose** (`docker-engine`) | **1,5 MB** | **~7,3 MB** | ~80 MB + container | 1 / 2+ vCPU | `/var/run/docker.sock`, Compose YAML stacks, CIS Audit |
+| **PostgreSQL Studio** (`postgres-db`) | **1,5 MB** | **~4,0 MB** | ~128–512 MB | 1 / 2 vCPU | `postgresql`, SCRAM-SHA-256 roles, `pg_dump`/`pg_restore` |
+| **S3 / R2 Encrypted Backup** (`s3-backup`) | **1,5 MB** | **~4,0 MB** | ~30–120 MB (saat jalan) | 1 / 1 vCPU | `restic` snapshot terenkripsi AES-256 (S3/R2/SFTP/Local) |
+| **Mail Server & Webmail** (`mail-suite`) | **2,0 MB** | **~4,7 MB** | ~200–450 MB | 1 / 2 vCPU | Postfix + Dovecot `mail_crypt` + OpenDKIM + Rspamd + `/webmail` |
+| **Authoritative DNS** (`powerdns`) | **1,5 MB** | **~3,9 MB** | ~30–60 MB | 1 / 1 vCPU | BIND9 (`named`), DNSSEC ECDSA P-256, `named-checkzone`, `dig` |
+| **Fail2Ban Shield** (`fail2ban-shield`) | **1,4 MB** | **~3,9 MB** | ~20–35 MB | 1 / 1 vCPU | `fail2ban-client`, jails, allowlist & loopback guard |
+| **Redis Cache & Queue** (`redis-cache`) | **1,4 MB** | **~4,0 MB** | Sesuai `maxmemory` | 1 / 1 vCPU | Klien RESP2 murni ke `redis-server`, Redis 7 ACL, `BGSAVE` |
+| **MariaDB / MySQL Studio** (`mariadb-db`) | **1,5 MB** | **~4,0 MB** | ~160–1024 MB | 1 / 2 vCPU | `mariadb`, `mariadb-dump`, least-privilege grants, tuning InnoDB |
+| **PHP & WordPress Toolkit** (`php-wordpress`) | **1,4 MB** | **~4,0 MB** | ~35–256 MB | 1 / 2 vCPU | Multi-versi `php-fpm`, Nginx FastCGI, WP hardening & staging |
+| **Hosting Accounts (WHM)** (`hosting-tenants`) | **0 MB** *(di `vpaneld`)* | **0 MB** *(di `vpaneld`)* | — | 1 / 1 vCPU | Paket/akun multi-tenant SQLite bawaan & Customer Portal `:2083` |
+
+> **Panduan Cepat Pilih Spesifikasi VPS**:
+> - **Node Agent / Edge Ringan** (`vpanel-agent` + Nginx): **1 vCPU · 512 MB RAM · 10 GB SSD**
+> - **Single-VPS Produksi Standar** (`vpaneld` + Nginx + MariaDB/PostgreSQL + PHP + Redis + Backup): **2 vCPU · 2 GB RAM · 25 GB SSD**
+> - **All-in-One Hosting + Mail Server + Docker**: **2–4 vCPU · 4 GB+ RAM · 50 GB+ SSD**
 
 ---
 
@@ -52,9 +90,16 @@ vpanel/
     ├── vpanel-core/              # Shared engine: sysinfo, auth, PTY, systemd, SafeFs, firewall, cron, audit keamanan, .vpkg engine
     ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite, Fleet Proxy, Alerts/Mailer/HMAC Webhooks
     ├── vpanel-agent/             # Headless Target VPS Agent (0 KB WebUI, Bearer auth di :9443)
-    ├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx nyata, TLS 1.3/HSTS, WAF & reload
-    ├── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
-    └── vpanel-plugin-postgres/   # Sidecar Resmi #3: PostgreSQL Studio nyata (DB, SCRAM Roles, pg_dump, tuning)
+    ├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx nyata, TLS 1.3/HSTS, X.509 Inspector, WAF & ACME DNS-01
+    ├── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung, Compose YAML & CIS Image Audit
+    ├── vpanel-plugin-postgres/   # Sidecar Resmi #3: PostgreSQL Studio nyata (DB, SCRAM Roles, pg_dump/pg_restore, tuning)
+    ├── vpanel-plugin-backup/     # Sidecar Resmi #4: Backup terenkripsi Restic AES-256 (S3/R2/SFTP/Local)
+    ├── vpanel-plugin-mail/       # Sidecar Resmi #5: Postfix + Dovecot mail_crypt + OpenDKIM + Rspamd + Zero-Trust Webmail
+    ├── vpanel-plugin-dns/        # Sidecar Resmi #6: Authoritative BIND9 zones, DNSSEC & live dig tester
+    ├── vpanel-plugin-fail2ban/   # Sidecar Resmi #7: Fail2Ban jails, ban/unban, allowlist & loopback guard
+    ├── vpanel-plugin-redis/      # Sidecar Resmi #8: Klien RESP2 murni, Redis 7 ACL, CONFIG SET & BGSAVE
+    ├── vpanel-plugin-mariadb/    # Sidecar Resmi #9: MariaDB/MySQL Studio nyata, mariadb-dump & tuning InnoDB
+    └── vpanel-plugin-php/        # Sidecar Resmi #10: Multi-versi PHP-FPM, Nginx FastCGI, WP hardening & staging
 ```
 
 ---

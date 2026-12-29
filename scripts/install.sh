@@ -100,7 +100,8 @@ do_uninstall() {
         /usr/local/bin/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-docker \
         /usr/local/bin/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-backup \
         /usr/local/bin/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-dns \
-        /usr/local/bin/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-fail2ban
+        /usr/local/bin/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-fail2ban \
+        /usr/local/bin/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-php
   if [[ "$PURGE" == "true" ]]; then
     warn "Purging /etc/vpanel and /var/lib/vpanel..."
     rm -rf /etc/vpanel /var/lib/vpanel
@@ -187,7 +188,7 @@ EOF
   fi
 else
   install -m 0755 "${TMP_DIR}/vpaneld" /usr/local/bin/vpaneld
-  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban; do
+  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban vpanel-plugin-mariadb vpanel-plugin-php; do
     if [[ -f "${TMP_DIR}/${sidecar}" ]]; then
       install -m 0755 "${TMP_DIR}/${sidecar}" "/usr/local/bin/${sidecar}"
     fi

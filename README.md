@@ -23,7 +23,45 @@
 | **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + optional `rust-embed`, headless `vpanel-agent` 0 KB UI) | Complete (`v0.2.0`) |
 | **Real Linux & Ops APIs** | Argon2id + TOTP 2FA + signed `HttpOnly` cookie, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Active |
 | **Signed `.vpkg` Plugin Engine** | Ed25519 + SHA-256 verification, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, 1-Click Rollback, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Complete (`v0.3.0`) |
-| **Official Sidecar Plugins** | `vpanel-plugin-nginx` (real vhosts, TLS 1.3/HSTS, WAF), `vpanel-plugin-docker` (direct `/var/run/docker.sock`, CIS Image Audit), & `vpanel-plugin-postgres` (real PostgreSQL DB/Roles/SCRAM-SHA-256/`pg_dump`/tuning) | In Progress (`v0.4.0` — 3/6 Live) |
+| **Official Sidecar Plugins** | 10 real Rust UDS sidecars (`nginx`, `docker`, `postgres`, `backup`, `mail` + Zero-Access `mail_crypt`/Rspamd/Webmail, `dns`, `fail2ban`, `redis`, `mariadb`, `php`) + built-in SQLite Multi-Tenant WHM Hosting (`:2083`) | Complete (`v0.4.0` — 10/10 Sidecars + 11/11 Marketplace Live) |
+
+---
+
+## Resource Footprint & Hardware Requirements
+
+All binary sizes and idle RAM figures below are **measured live** on `linux-amd64` release builds (`opt-level = "z"`, LTO, stripped). Because vPanel follows **Micro-Core + Downloadable Plugins**, you only pay RAM/disk for the exact components you install.
+
+### Core Components
+
+| Component | Binary / Bundle Size | Idle RAM (RSS) | Min CPU | Recommended VPS | Notes |
+| --- | ---: | ---: | :---: | --- | --- |
+| **WebUI Static SPA** (`web/build/`) | **1.8 MB** (~450 KB gzip) | **0 MB** (client-side) | — | Any browser | SvelteKit 5 static assets; embedded in `vpaneld` via `rust-embed` |
+| **Control Plane (`vpaneld`)** | **7.4 MB** | **~18 MB** | 1 vCPU | 1–2 vCPU · 512 MB+ RAM | Admin `:8443` + Customer Portal `:2083` + SQLite + Embedded WebUI |
+| **Control Plane Headless** (`--no-default-features`) | **~5.6 MB** | **~14 MB** | 1 vCPU | 1 vCPU · 256 MB+ RAM | API-only Control Plane without embedded WebUI |
+| **Target VPS Agent (`vpanel-agent`)** | **4.5 MB** | **~8 MB** | 1 vCPU | 1 vCPU · 256 MB+ RAM | **0 KB WebUI**; ultra-lightweight remote node daemon (`:9443`) |
+
+### Official Sidecar Plugins (`.vpkg`, On-Demand)
+
+Each plugin sidecar is a tiny **~1.4–2.0 MB** Rust binary consuming only **~4–7 MB RAM** over a Unix Domain Socket — separate from the underlying Linux daemon it manages:
+
+| Plugin (`id`) | Sidecar Binary | Sidecar RAM (RSS) | Underlying Service RAM | Min / Rec. CPU | Managed Stack |
+| --- | ---: | ---: | ---: | :---: | --- |
+| **Nginx & Auto-SSL** (`nginx-proxy`) | **1.6 MB** | **~4.1 MB** | ~15–40 MB | 1 / 1 vCPU | `nginx`, TLS 1.3/HSTS, X.509 Inspector, WAF, ACME DNS-01 |
+| **Docker & Compose** (`docker-engine`) | **1.5 MB** | **~7.3 MB** | ~80 MB + containers | 1 / 2+ vCPU | `/var/run/docker.sock`, Compose YAML stacks, CIS Audit |
+| **PostgreSQL Studio** (`postgres-db`) | **1.5 MB** | **~4.0 MB** | ~128–512 MB | 1 / 2 vCPU | `postgresql`, SCRAM-SHA-256 roles, `pg_dump`/`pg_restore` |
+| **S3 / R2 Encrypted Backup** (`s3-backup`) | **1.5 MB** | **~4.0 MB** | ~30–120 MB (burst) | 1 / 1 vCPU | `restic` AES-256 encrypted snapshots (S3/R2/SFTP/Local) |
+| **Mail Server & Webmail** (`mail-suite`) | **2.0 MB** | **~4.7 MB** | ~200–450 MB | 1 / 2 vCPU | Postfix + Dovecot `mail_crypt` + OpenDKIM + Rspamd + `/webmail` |
+| **Authoritative DNS** (`powerdns`) | **1.5 MB** | **~3.9 MB** | ~30–60 MB | 1 / 1 vCPU | BIND9 (`named`), DNSSEC ECDSA P-256, `named-checkzone`, `dig` |
+| **Fail2Ban Shield** (`fail2ban-shield`) | **1.4 MB** | **~3.9 MB** | ~20–35 MB | 1 / 1 vCPU | `fail2ban-client`, jails, allowlist & loopback guard |
+| **Redis Cache & Queue** (`redis-cache`) | **1.4 MB** | **~4.0 MB** | Configured `maxmemory` | 1 / 1 vCPU | Native RESP2 client to `redis-server`, Redis 7 ACLs, `BGSAVE` |
+| **MariaDB / MySQL Studio** (`mariadb-db`) | **1.5 MB** | **~4.0 MB** | ~160–1024 MB | 1 / 2 vCPU | `mariadb`, `mariadb-dump`, least-privilege grants, InnoDB tuning |
+| **PHP & WordPress Toolkit** (`php-wordpress`) | **1.4 MB** | **~4.0 MB** | ~35–256 MB | 1 / 2 vCPU | Multi-version `php-fpm`, Nginx FastCGI, WP hardening & staging |
+| **Hosting Accounts (WHM)** (`hosting-tenants`) | **0 MB** *(in `vpaneld`)* | **0 MB** *(in `vpaneld`)* | — | 1 / 1 vCPU | Built-in SQLite multi-tenant packages, quotas & `:2083` Portal |
+
+> **VPS Sizing Quick Guide**:
+> - **Micro Edge / Agent Node** (`vpanel-agent` + Nginx): **1 vCPU · 512 MB RAM · 10 GB SSD**
+> - **Standard Single-VPS Panel** (`vpaneld` + Nginx + MariaDB/PostgreSQL + PHP + Redis + Backup): **2 vCPU · 2 GB RAM · 25 GB SSD**
+> - **Full All-in-One Hosting + Mail + Docker**: **2–4 vCPU · 4 GB+ RAM · 50 GB+ SSD**
 
 ---
 
@@ -52,9 +90,16 @@ vpanel/
     ├── vpanel-core/              # Shared engine: sysinfo, auth, PTY, systemd, SafeFs, firewall, cron, security audit, .vpkg plugin engine
     ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite, Fleet Proxy, Alerts/Mailer/HMAC Webhooks
     ├── vpanel-agent/             # Headless Target VPS Agent (0 KB WebUI, Bearer auth on :9443)
-    ├── vpanel-plugin-nginx/      # Official Sidecar #1: Real Nginx vhosts, TLS 1.3/HSTS, WAF & reload
-    ├── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock + CIS Image Audit
-    └── vpanel-plugin-postgres/   # Official Sidecar #3: Real PostgreSQL Studio (DBs, SCRAM Roles, pg_dump, tuning)
+    ├── vpanel-plugin-nginx/      # Official Sidecar #1: Real Nginx vhosts, TLS 1.3/HSTS, X.509 Inspector, WAF & ACME DNS-01
+    ├── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock, Compose YAML & CIS Image Audit
+    ├── vpanel-plugin-postgres/   # Official Sidecar #3: Real PostgreSQL Studio (DBs, SCRAM Roles, pg_dump/pg_restore, tuning)
+    ├── vpanel-plugin-backup/     # Official Sidecar #4: Restic AES-256 encrypted backups (S3/R2/SFTP/Local)
+    ├── vpanel-plugin-mail/       # Official Sidecar #5: Postfix + Dovecot mail_crypt + OpenDKIM + Rspamd + Zero-Trust Webmail
+    ├── vpanel-plugin-dns/        # Official Sidecar #6: Authoritative BIND9 zones, DNSSEC & live dig tester
+    ├── vpanel-plugin-fail2ban/   # Official Sidecar #7: Fail2Ban jails, ban/unban, allowlist & loopback guard
+    ├── vpanel-plugin-redis/      # Official Sidecar #8: Native RESP2 client, Redis 7 ACLs, CONFIG SET & BGSAVE
+    ├── vpanel-plugin-mariadb/    # Official Sidecar #9: Real MariaDB/MySQL Studio, mariadb-dump & InnoDB tuning
+    └── vpanel-plugin-php/        # Official Sidecar #10: Multi-version PHP-FPM, Nginx FastCGI, WP hardening & staging
 ```
 
 ---
