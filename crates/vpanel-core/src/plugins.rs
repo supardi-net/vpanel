@@ -13,6 +13,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1299,7 +1300,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
         }
     }
 
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = generate_signing_key();
     let _ = fs::write(&key_path, signing_key.to_bytes());
     let verifying_key = signing_key.verifying_key();
 
@@ -1498,6 +1499,12 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
     (verifying_key, index)
 }
 
+fn generate_signing_key() -> SigningKey {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    SigningKey::from_bytes(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1513,8 +1520,8 @@ mod tests {
 
     #[test]
     fn ed25519_and_sha256_reject_tampered_and_forged_vpkg() {
-        let key_good = SigningKey::generate(&mut OsRng);
-        let key_other = SigningKey::generate(&mut OsRng);
+        let key_good = generate_signing_key();
+        let key_other = generate_signing_key();
         let manifest = PluginToml {
             plugin: PluginMetaSection {
                 id: "demo-plugin".into(),

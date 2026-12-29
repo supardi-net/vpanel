@@ -17,5 +17,6 @@ regexes = [
   '''replace-with-64-char-random-token''',
   '''whsec_super_secret_key''',
   '''whsec_0123456789abcdef''',
+  '''whsec_0123\.\.\.cdef''',
   '''super-secret-node-token''',
 ]
