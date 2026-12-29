@@ -1,11 +1,13 @@
 <script lang="ts">
+	import { updateLiveBackupTarget } from '#lib/api/client';
 	import type { BackupTarget } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { CheckCircle2, HardDrive, Plus, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { CheckCircle2, HardDrive, KeyRound, Plus, Save, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let name = $state('');
@@ -14,6 +16,61 @@
 	let bucket = $state('');
 	let accessKey = $state('');
 	let secretKey = $state('');
+
+	let editingTgt = $state<BackupTarget | null>(null);
+	let editName = $state('');
+	let editEndpoint = $state('');
+	let editBucket = $state('');
+	let editAccessKey = $state('');
+	let editSecretKey = $state('');
+	let savingTgt = $state(false);
+
+	function openEditTarget(tgt: BackupTarget) {
+		editingTgt = tgt;
+		editName = tgt.name;
+		editEndpoint = tgt.endpoint;
+		editBucket = tgt.bucket;
+		editAccessKey = '';
+		editSecretKey = '';
+	}
+
+	async function handleSaveTarget(e: SubmitEvent) {
+		e.preventDefault();
+		if (!editingTgt || !editName.trim() || !editBucket.trim()) return;
+		const patch = {
+			name: editName.trim(),
+			endpoint: editingTgt.provider === 'local' ? undefined : editEndpoint.trim(),
+			bucket: editBucket.trim(),
+			accessKey: editAccessKey.trim() || undefined,
+			secretKey: editSecretKey.trim() || undefined
+		};
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingTgt = true;
+			const res = await updateLiveBackupTarget(
+				panelStore.liveApiBase,
+				editingTgt.id,
+				patch,
+				panelStore.liveNodeId()
+			);
+			savingTgt = false;
+			if (!res.ok) {
+				toastStore.push('Target update failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			editingTgt = null;
+			return;
+		}
+		const found = panelStore.backup.targets.find((x) => x.id === editingTgt?.id);
+		if (found) {
+			found.name = patch.name;
+			found.bucket = patch.bucket;
+			if (patch.endpoint) found.endpoint = patch.endpoint;
+		}
+		toastStore.push(`Updated target '${patch.name}'`, { tone: 'ok' });
+		editingTgt = null;
+	}
 
 	function handleAdd(e: SubmitEvent) {
 		e.preventDefault();
@@ -88,6 +145,15 @@
 					</button>
 					<button
 						type="button"
+						class="vp-btn vp-btn-ghost p-1.5"
+						aria-label="Edit target & credentials for {tgt.name}"
+						title="Edit / Rotate Credentials"
+						onclick={() => openEditTarget(tgt)}
+					>
+						<KeyRound size={14} />
+					</button>
+					<button
+						type="button"
 						class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
 						onclick={() => panelStore.testBackupTarget(tgt.id, tgt.name)}
 					>
@@ -153,6 +219,52 @@
 		</button>
 		<button type="submit" form="add-backup-target-form" class="vp-btn vp-btn-primary">
 			Connect Target
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal
+	open={editingTgt !== null}
+	title={editingTgt ? `Edit Target — ${editingTgt.name}` : 'Edit Target'}
+	subtitle="Update endpoint/bucket or rotate S3/R2/B2 credentials (stored chmod 0600)."
+	onclose={() => (editingTgt = null)}
+>
+	<form id="edit-backup-target-form" onsubmit={handleSaveTarget} class="space-y-3.5">
+		<label class="block space-y-1 text-xs font-medium">
+			<span>Target Name</span>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input type="text" required autofocus bind:value={editName} class="vp-input w-full" />
+		</label>
+		{#if editingTgt && editingTgt.provider !== 'local'}
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Endpoint URL</span>
+				<input type="text" required bind:value={editEndpoint} class="vp-input w-full font-mono text-xs" />
+			</label>
+		{/if}
+		<label class="block space-y-1 text-xs font-medium">
+			<span>{editingTgt?.provider === 'local' ? 'Local Repository Directory' : 'Bucket / Path'}</span>
+			<input type="text" required bind:value={editBucket} class="vp-input w-full font-mono" />
+		</label>
+		{#if editingTgt && (editingTgt.provider === 'cloudflare-r2' || editingTgt.provider === 'aws-s3' || editingTgt.provider === 'backblaze-b2')}
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>New Access Key ID (optional)</span>
+					<input type="text" bind:value={editAccessKey} placeholder="Leave blank to keep" class="vp-input w-full font-mono text-xs" />
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>New Secret Access Key</span>
+					<input type="password" bind:value={editSecretKey} placeholder="Leave blank to keep" class="vp-input w-full font-mono text-xs" />
+				</label>
+			</div>
+		{/if}
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editingTgt = null)}>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="edit-backup-target-form" class="vp-btn vp-btn-primary" disabled={savingTgt}>
+			<Save size={14} />
+			{savingTgt ? 'Saving…' : 'Save Changes'}
 		</button>
 	{/snippet}
 </Modal>

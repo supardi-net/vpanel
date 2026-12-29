@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import {
+		changeLiveMailMailboxPassword,
+		toggleLiveMailAlias,
+		updateLiveMailMailboxQuota
+	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
@@ -54,6 +59,129 @@
 	let addMailboxOpen = $state(false);
 	let addAliasOpen = $state(false);
 	let clientSetupEmail = $state<string | null>(null);
+
+	// Change Password & Edit Quota Modals
+	let changePassTarget = $state<{ id: string; address: string } | null>(null);
+	let newMailboxPassword = $state('');
+	let generatedNewPassword = $state<string | null>(null);
+	let changingPass = $state(false);
+	let editQuotaTarget = $state<{ id: string; address: string; quotaGb: number } | null>(null);
+	let editQuotaGb = $state(5);
+	let savingQuota = $state(false);
+
+	function openChangePassword(mb: { id: string; address: string }) {
+		changePassTarget = mb;
+		newMailboxPassword = '';
+		generatedNewPassword = null;
+	}
+
+	function generateModalPass() {
+		const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+		newMailboxPassword = Array.from(
+			{ length: 18 },
+			() => chars[Math.floor(Math.random() * chars.length)]
+		).join('');
+	}
+
+	async function handleChangePassword(e: SubmitEvent) {
+		e.preventDefault();
+		if (!changePassTarget) return;
+		const pw = newMailboxPassword.trim();
+		if (pw && pw.length < 8) {
+			toastStore.push('Password too short', {
+				description: 'Use at least 8 characters or leave blank to auto-generate.',
+				tone: 'warn'
+			});
+			return;
+		}
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			changingPass = true;
+			const res = await changeLiveMailMailboxPassword(
+				panelStore.liveApiBase,
+				changePassTarget.id,
+				pw || undefined,
+				panelStore.liveNodeId()
+			);
+			changingPass = false;
+			if (!res.ok) {
+				toastStore.push('Password update failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.generatedPassword) {
+				generatedNewPassword = res.generatedPassword;
+				toastStore.push(`Password rotated for ${changePassTarget.address}`, {
+					description: 'Copy the one-time password below — it is never shown again.',
+					tone: 'ok'
+				});
+			} else {
+				toastStore.push(`Password updated for ${changePassTarget.address}`, {
+					description: res.message,
+					tone: 'ok'
+				});
+				changePassTarget = null;
+			}
+			return;
+		}
+		// Mock mode
+		const out = pw || 'MockPass!2026#Mail';
+		if (!pw) {
+			generatedNewPassword = out;
+		} else {
+			changePassTarget = null;
+		}
+		toastStore.push(`Password updated for ${changePassTarget?.address ?? 'mailbox'}`, {
+			description: 'Argon2id hash updated in Dovecot virtual users.',
+			tone: 'ok'
+		});
+	}
+
+	async function handleSaveQuota(e: SubmitEvent) {
+		e.preventDefault();
+		if (!editQuotaTarget) return;
+		const q = Math.min(500, Math.max(1, Number(editQuotaGb) || 5));
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingQuota = true;
+			const res = await updateLiveMailMailboxQuota(
+				panelStore.liveApiBase,
+				editQuotaTarget.id,
+				q,
+				panelStore.liveNodeId()
+			);
+			savingQuota = false;
+			if (!res.ok) {
+				toastStore.push('Quota update failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			editQuotaTarget = null;
+			return;
+		}
+		const target = panelStore.mail.mailboxes.find((m) => m.id === editQuotaTarget?.id);
+		if (target) target.quotaGb = q;
+		toastStore.push(`Updated quota for ${editQuotaTarget.address} to ${q} GB`, { tone: 'ok' });
+		editQuotaTarget = null;
+	}
+
+	async function handleToggleAlias(alId: string, source: string) {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const ok = await toggleLiveMailAlias(
+				panelStore.liveApiBase,
+				alId,
+				panelStore.liveNodeId()
+			);
+			if (ok) {
+				await panelStore.refreshLiveServer(panelStore.activeServerId);
+				toastStore.push(`Toggled alias ${source}`, { tone: 'ok' });
+			}
+			return;
+		}
+		const found = panelStore.mail.aliases.find((a) => a.id === alId);
+		if (found) {
+			found.enabled = !found.enabled;
+			toastStore.push(`Alias ${source} ${found.enabled ? 'enabled' : 'paused'}`, { tone: 'info' });
+		}
+	}
 
 	// Mailbox form (auto-scoped to current domain!)
 	let mbLocalPart = $state('');
@@ -345,6 +473,27 @@
 											<button
 												type="button"
 												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label="Change password for {mb.address}"
+												title="Change Password"
+												onclick={() => openChangePassword({ id: mb.id, address: mb.address })}
+											>
+												<KeyRound size={14} />
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label="Edit quota for {mb.address}"
+												title="Edit Quota"
+												onclick={() => {
+													editQuotaTarget = { id: mb.id, address: mb.address, quotaGb: mb.quotaGb };
+													editQuotaGb = mb.quotaGb;
+												}}
+											>
+												<SlidersHorizontal size={14} />
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
 												aria-label="Toggle {mb.address}"
 												onclick={() => panelStore.toggleMailMailboxStatus(mb.id)}
 											>
@@ -407,9 +556,22 @@
 									<td class="font-mono text-xs" style="color: var(--text-secondary);">
 										{al.destination}
 									</td>
-									<td><Badge tone="ok" dot>Active</Badge></td>
 									<td>
-										<div class="flex justify-end">
+										<Badge tone={al.enabled ? 'ok' : 'warn'} dot>
+											{al.enabled ? 'Active' : 'Paused'}
+										</Badge>
+									</td>
+									<td>
+										<div class="flex justify-end gap-1">
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label="Toggle alias {al.source}"
+												title={al.enabled ? 'Pause Alias' : 'Enable Alias'}
+												onclick={() => void handleToggleAlias(al.id, al.source)}
+											>
+												<Power size={14} />
+											</button>
 											<button
 												type="button"
 												class="vp-btn vp-btn-ghost p-1.5"
@@ -796,6 +958,134 @@
 				onclick={() => (clientSetupEmail = null)}
 			>
 				Done
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- Change Mailbox Password Modal -->
+	<Modal
+		open={changePassTarget !== null}
+		title={changePassTarget ? `Change Password — ${changePassTarget.address}` : 'Change Password'}
+		subtitle="Re-hashes credentials with Argon2id in Dovecot virtual users & reloads immediately."
+		onclose={() => {
+			changePassTarget = null;
+			generatedNewPassword = null;
+		}}
+	>
+		{#if generatedNewPassword}
+			<div class="space-y-3 text-xs">
+				<div
+					class="rounded-xl border p-3.5 space-y-2"
+					style="background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent);"
+				>
+					<p class="font-semibold" style="color: var(--ok);">
+						New One-Time Password Generated
+					</p>
+					<p style="color: var(--text-secondary);">
+						Copy this password now — only the Argon2id hash is stored on disk.
+					</p>
+					<div class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-xs" style="background: var(--bg-surface); border-color: var(--border-subtle);">
+						<span class="select-all break-all font-semibold">{generatedNewPassword}</span>
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary px-2 py-1 text-xs shrink-0"
+							onclick={() => generatedNewPassword && void copyText(generatedNewPassword, 'Mailbox password')}
+						>
+							<Copy size={12} />
+							Copy
+						</button>
+					</div>
+				</div>
+			</div>
+		{:else}
+			<form id="change-mailbox-pass-form" onsubmit={handleChangePassword} class="space-y-3.5 text-xs">
+				<div class="space-y-1.5">
+					<div class="flex items-center justify-between">
+						<label for="mb-new-pass" class="font-medium">New Password (leave blank to auto-generate)</label>
+						<button
+							type="button"
+							class="font-medium hover:underline"
+							style="color: var(--accent);"
+							onclick={generateModalPass}
+						>
+							Generate strong
+						</button>
+					</div>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						id="mb-new-pass"
+						type="text"
+						autofocus
+						bind:value={newMailboxPassword}
+						placeholder="At least 8 characters (or leave blank)"
+						class="vp-input w-full font-mono"
+					/>
+				</div>
+			</form>
+		{/if}
+		{#snippet footer()}
+			{#if generatedNewPassword}
+				<button
+					type="button"
+					class="vp-btn vp-btn-primary"
+					onclick={() => {
+						changePassTarget = null;
+						generatedNewPassword = null;
+					}}
+				>
+					Done
+				</button>
+			{:else}
+				<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (changePassTarget = null)}>
+					{t('common.cancel')}
+				</button>
+				<button
+					type="submit"
+					form="change-mailbox-pass-form"
+					class="vp-btn vp-btn-primary"
+					disabled={changingPass}
+				>
+					<KeyRound size={13} />
+					{changingPass ? 'Updating…' : 'Update Password'}
+				</button>
+			{/if}
+		{/snippet}
+	</Modal>
+
+	<!-- Edit Mailbox Quota Modal -->
+	<Modal
+		open={editQuotaTarget !== null}
+		title={editQuotaTarget ? `Edit Quota — ${editQuotaTarget.address}` : 'Edit Quota'}
+		subtitle="Adjusts Dovecot storage quota without interrupting mail delivery."
+		onclose={() => (editQuotaTarget = null)}
+	>
+		<form id="edit-mailbox-quota-form" onsubmit={handleSaveQuota} class="space-y-3.5 text-xs">
+			<label class="block space-y-1.5 font-medium">
+				<span>Storage Quota (GB)</span>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input
+					type="number"
+					min="1"
+					max="500"
+					required
+					autofocus
+					bind:value={editQuotaGb}
+					class="vp-input w-full font-mono"
+				/>
+			</label>
+		</form>
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editQuotaTarget = null)}>
+				{t('common.cancel')}
+			</button>
+			<button
+				type="submit"
+				form="edit-mailbox-quota-form"
+				class="vp-btn vp-btn-primary"
+				disabled={savingQuota}
+			>
+				<Save size={13} />
+				{savingQuota ? 'Saving…' : 'Save Quota'}
 			</button>
 		{/snippet}
 	</Modal>

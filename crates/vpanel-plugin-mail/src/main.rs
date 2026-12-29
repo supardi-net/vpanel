@@ -20,7 +20,7 @@ use argon2::{
 };
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use rand::{rngs::OsRng, Rng};
@@ -1647,6 +1647,169 @@ async fn toggle_mailbox_handler(
     (StatusCode::OK, Json(json!({ "ok": true, "mailbox": updated })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeMailboxPasswordRequest {
+    password: Option<String>,
+}
+
+async fn change_mailbox_password_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<ChangeMailboxPasswordRequest>,
+) -> (StatusCode, Json<Value>) {
+    let (pw_plain, generated_password) = match req.password.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() => {
+            if p.len() < 8 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "New password must be at least 8 characters" })),
+                );
+            }
+            (p.to_string(), None)
+        }
+        _ => {
+            let gen_pw = generate_strong_password(18);
+            (gen_pw.clone(), Some(gen_pw))
+        }
+    };
+
+    let pw_hash = match hash_mailbox_password(&pw_plain) {
+        Ok(h) => h,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": err })),
+            )
+        }
+    };
+
+    let address = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard.mailboxes.iter().find(|m| m.id == id || m.address == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        let addr = mb.address.clone();
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Rotated Argon2id password for virtual mailbox {addr}"),
+        );
+        let _ = state.persist_state(&guard);
+        addr
+    };
+
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.hashes.insert(address.clone(), pw_hash);
+        let _ = state.persist_secrets(&sec);
+    }
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "address": address,
+            "generatedPassword": generated_password,
+            "message": format!("Updated Argon2id password for {address} and reloaded Dovecot")
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateMailboxRequest {
+    quota_gb: Option<u32>,
+}
+
+async fn update_mailbox_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateMailboxRequest>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard.mailboxes.iter_mut().find(|m| m.id == id || m.address == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        if let Some(q) = req.quota_gb {
+            mb.quota_gb = q.clamp(1, 500);
+        }
+        let cloned = mb.clone();
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Updated mailbox {} quota -> {} GB", cloned.address, cloned.quota_gb),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "mailbox": updated,
+            "message": format!("Updated quota for {} to {} GB", updated.address, updated.quota_gb)
+        })),
+    )
+}
+
+async fn toggle_alias_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(al) = guard.aliases.iter_mut().find(|a| a.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Alias not found" })),
+            );
+        };
+        al.enabled = !al.enabled;
+        let cloned = al.clone();
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            format!(
+                "Alias {} -> {} {}",
+                cloned.source,
+                cloned.destination,
+                if cloned.enabled { "enabled" } else { "paused" }
+            ),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+    (StatusCode::OK, Json(json!({ "ok": true, "alias": updated })))
+}
+
 async fn delete_mailbox_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -1962,8 +2125,13 @@ fn build_router(state: AppState) -> Router {
         .route("/domains/{id}/rotate-dkim", post(rotate_dkim_handler))
         .route("/mailboxes", post(create_mailbox_handler))
         .route("/mailboxes/{id}/toggle", post(toggle_mailbox_handler))
-        .route("/mailboxes/{id}", delete(delete_mailbox_handler))
+        .route("/mailboxes/{id}/password", put(change_mailbox_password_handler))
+        .route(
+            "/mailboxes/{id}",
+            patch(update_mailbox_handler).delete(delete_mailbox_handler),
+        )
         .route("/aliases", post(create_alias_handler))
+        .route("/aliases/{id}/toggle", post(toggle_alias_handler))
         .route("/aliases/{id}", delete(delete_alias_handler))
         .route("/queue/flush", post(flush_queue_handler))
         .route("/queue/{id}", delete(delete_queue_item_handler))

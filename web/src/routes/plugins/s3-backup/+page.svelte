@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { updateLiveBackupPolicy } from '#lib/api/client';
+	import type { BackupPolicy } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Play, Plus, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { Pencil, Play, Plus, Save, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let name = $state('');
@@ -13,6 +16,57 @@
 	let schedule = $state('0 2 * * *');
 	let retentionDaily = $state(7);
 	let retentionWeekly = $state(4);
+
+	let editingPol = $state<BackupPolicy | null>(null);
+	let editName = $state('');
+	let editSources = $state('');
+	let editSchedule = $state('0 2 * * *');
+	let editDaily = $state(7);
+	let editWeekly = $state(4);
+	let savingEdit = $state(false);
+
+	function openEditPolicy(pol: BackupPolicy) {
+		editingPol = pol;
+		editName = pol.name;
+		editSources = pol.sources;
+		editSchedule = pol.schedule;
+		editDaily = pol.retentionDaily;
+		editWeekly = pol.retentionWeekly;
+	}
+
+	async function handleSavePolicy(e: SubmitEvent) {
+		e.preventDefault();
+		if (!editingPol || !editName.trim() || !editSources.trim()) return;
+		const patch = {
+			name: editName.trim(),
+			sources: editSources.trim(),
+			schedule: editSchedule,
+			retentionDaily: Number(editDaily) || 7,
+			retentionWeekly: Number(editWeekly) || 4
+		};
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingEdit = true;
+			const res = await updateLiveBackupPolicy(
+				panelStore.liveApiBase,
+				editingPol.id,
+				patch,
+				panelStore.liveNodeId()
+			);
+			savingEdit = false;
+			if (!res.ok) {
+				toastStore.push('Policy update failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			editingPol = null;
+			return;
+		}
+		const found = panelStore.backup.policies.find((p) => p.id === editingPol?.id);
+		if (found) Object.assign(found, patch);
+		toastStore.push(`Updated policy '${patch.name}'`, { tone: 'ok' });
+		editingPol = null;
+	}
 
 	function targetNameFor(id: string): string {
 		return panelStore.backup.targets.find((t) => t.id === id)?.name ?? 'S3 Target';
@@ -92,6 +146,15 @@
 								<button
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
+									aria-label="Edit policy {pol.name}"
+									title="Edit Policy"
+									onclick={() => openEditPolicy(pol)}
+								>
+									<Pencil size={14} />
+								</button>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
 									aria-label="Delete policy {pol.name}"
 									onclick={async () => {
@@ -164,6 +227,47 @@
 		<button type="submit" form="add-backup-policy-form" class="vp-btn vp-btn-primary">
 			<Plus size={14} />
 			Create Policy
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal open={editingPol !== null} title="Edit Backup Policy" onclose={() => (editingPol = null)}>
+	<form id="edit-backup-policy-form" onsubmit={handleSavePolicy} class="space-y-4">
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>Policy Name</span>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input type="text" required autofocus bind:value={editName} class="vp-input w-full font-mono" />
+		</label>
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>Source Paths</span>
+			<input type="text" required bind:value={editSources} class="vp-input w-full font-mono" />
+		</label>
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>Schedule</span>
+			<select bind:value={editSchedule} class="vp-input w-full font-mono">
+				<option value="0 * * * *">Hourly (0 * * * *)</option>
+				<option value="0 2 * * *">Daily 02:00 (0 2 * * *)</option>
+				<option value="0 4 * * 0">Weekly Sun 04:00</option>
+			</select>
+		</label>
+		<div class="grid grid-cols-2 gap-3">
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>Keep Daily</span>
+				<input type="number" min="1" max="365" bind:value={editDaily} class="vp-input w-full font-mono" />
+			</label>
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>Keep Weekly</span>
+				<input type="number" min="0" max="104" bind:value={editWeekly} class="vp-input w-full font-mono" />
+			</label>
+		</div>
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editingPol = null)}>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="edit-backup-policy-form" class="vp-btn vp-btn-primary" disabled={savingEdit}>
+			<Save size={14} />
+			{savingEdit ? 'Saving…' : 'Save Policy'}
 		</button>
 	{/snippet}
 </Modal>

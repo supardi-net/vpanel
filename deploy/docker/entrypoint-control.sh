@@ -19,10 +19,14 @@ for pair in \
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"
-  dst="${PLUGINS_DIR}/installed/${pid}/current/bin/${bin}"
-  if [[ -f "$src" && -f "$dst" ]]; then
-    cp -f "$src" "$dst"
-    chmod +x "$dst"
+  bin_dir="${PLUGINS_DIR}/installed/${pid}/current/bin"
+  if [[ -f "$src" && -d "$bin_dir" ]]; then
+    for dst in "${bin_dir}/${bin}" "${bin_dir}/vpanel-${pid}d"; do
+      if [[ -f "$dst" ]]; then
+        cp -f "$src" "$dst"
+        chmod +x "$dst"
+      fi
+    done
   fi
 done
 

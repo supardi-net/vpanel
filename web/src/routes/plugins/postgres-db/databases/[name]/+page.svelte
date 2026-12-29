@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { deleteLivePgBackup, restoreLivePgBackup } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Archive, ArrowLeft, Copy, Database, KeyRound, Puzzle } from '@lucide/svelte';
+	import { Archive, ArrowLeft, Copy, Database, KeyRound, Puzzle, Trash2 } from '@lucide/svelte';
 
 	const dbParam = $derived(decodeURIComponent(page.params.name ?? ''));
 	const db = $derived(panelStore.postgres.databases.find((d) => d.name === dbParam) ?? null);
@@ -19,6 +21,63 @@
 		{ name: 'pg_stat_statements', desc: 'Track execution statistics of all SQL statements.' },
 		{ name: 'postgis', desc: 'Spatial and geographic objects for location queries.' }
 	];
+
+	let busyBackupId = $state<string | null>(null);
+
+	async function handleRestoreBackup(id: string, filename: string, database: string) {
+		const ok = await confirmStore.ask({
+			title: 'Restore PostgreSQL Backup?',
+			description: `Restores ${filename} into database '${database}' using pg_restore --clean --if-exists.`,
+			target: `${database} ← ${filename}`,
+			consequence: 'Existing tables and rows in this database will be overwritten by the backup snapshot.',
+			confirmLabel: 'Hold to Restore DB',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			busyBackupId = id;
+			const res = await restoreLivePgBackup(
+				panelStore.liveApiBase,
+				id,
+				panelStore.liveNodeId()
+			);
+			busyBackupId = null;
+			if (!res.ok) {
+				toastStore.push('Restore failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			return;
+		}
+		toastStore.push(`Restored ${filename} into ${database}`, { tone: 'ok' });
+	}
+
+	async function handleDeleteBackup(id: string, filename: string) {
+		const ok = await confirmStore.ask({
+			title: 'Delete Backup Archive?',
+			description: 'Permanently deletes this PostgreSQL dump file from disk.',
+			target: filename,
+			confirmLabel: 'Delete Backup'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLivePgBackup(
+				panelStore.liveApiBase,
+				id,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Delete failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'info' });
+			return;
+		}
+		panelStore.postgres.backups = panelStore.postgres.backups.filter((b) => b.id !== id);
+		toastStore.push(`Deleted backup ${filename}`, { tone: 'info' });
+	}
 
 	async function copyText(val: string, label: string) {
 		try {
@@ -139,15 +198,24 @@
 									<td class="font-mono text-xs" style="color: var(--text-secondary);">{b.sizeMb} MB</td>
 									<td class="text-xs" style="color: var(--text-muted);">{b.createdAt}</td>
 									<td>
-										<div class="flex justify-end">
+										<div class="flex justify-end gap-1">
 											<button
 												type="button"
 												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-												onclick={() =>
-													toastStore.push(`Restore simulated from ${b.filename}`, { tone: 'ok' })}
+												disabled={busyBackupId === b.id}
+												onclick={() => void handleRestoreBackup(b.id, b.filename, b.database)}
 											>
 												<Database size={12} />
-												Restore
+												{busyBackupId === b.id ? 'Restoring…' : 'Restore'}
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label="Delete backup {b.filename}"
+												onclick={() => void handleDeleteBackup(b.id, b.filename)}
+											>
+												<Trash2 size={14} />
 											</button>
 										</div>
 									</td>

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -683,6 +683,73 @@ async fn delete_policy(
     Ok(Json(json!({ "ok": true, "id": id })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdatePolicyRequest {
+    name: Option<String>,
+    sources: Option<String>,
+    schedule: Option<String>,
+    retention_daily: Option<u32>,
+    retention_weekly: Option<u32>,
+    enabled: Option<bool>,
+}
+
+async fn update_policy(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdatePolicyRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if let Some(ref src) = req.sources {
+        parse_and_validate_sources(src)
+            .map_err(|(code, msg)| (code, Json(json!({ "ok": false, "message": msg }))))?;
+    }
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            ));
+        };
+        let Some(p) = guard.policies.iter_mut().find(|p| p.id == id) else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Backup policy not found" })),
+            ));
+        };
+        if let Some(n) = req.name {
+            let trimmed = n.trim();
+            if !trimmed.is_empty() && trimmed.len() <= 80 {
+                p.name = trimmed.to_string();
+            }
+        }
+        if let Some(src) = req.sources {
+            p.sources = src.trim().to_string();
+        }
+        if let Some(sched) = req.schedule {
+            let trimmed = sched.trim();
+            if !trimmed.is_empty() {
+                p.schedule = trimmed.to_string();
+            }
+        }
+        if let Some(d) = req.retention_daily {
+            p.retention_daily = d.clamp(1, 365);
+        }
+        if let Some(w) = req.retention_weekly {
+            p.retention_weekly = w.clamp(0, 104);
+        }
+        if let Some(en) = req.enabled {
+            p.enabled = en;
+        }
+        p.clone()
+    };
+    state.save_state();
+    Ok(Json(json!({
+        "ok": true,
+        "policy": updated,
+        "message": format!("Updated backup policy '{}'", updated.name)
+    })))
+}
+
 async fn run_policy_now(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -984,6 +1051,65 @@ async fn delete_snapshot(
     })))
 }
 
+async fn list_snapshot_files(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let short_id = validate_snapshot_id(&id)
+        .map_err(|(code, msg)| (code, Json(json!({ "ok": false, "message": msg }))))?;
+
+    let snap = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| {
+            g.snapshots
+                .iter()
+                .find(|s| s.id == id || s.short_id == short_id)
+                .cloned()
+        })
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Snapshot not found" })),
+            )
+        })?;
+
+    let target = state
+        .get_target(&snap.target_id)
+        .or_else(|| state.inner.read().ok().and_then(|g| g.targets.first().cloned()))
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "message": "No backup target available" })),
+            )
+        })?;
+
+    let (stdout, _) = run_restic(&state, &target, &["ls".to_string(), short_id.clone()])
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": e })),
+            )
+        })?;
+
+    let files: Vec<String> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('/'))
+        .take(250)
+        .map(ToString::to_string)
+        .collect();
+
+    Ok(Json(json!({
+        "ok": true,
+        "snapshotId": short_id,
+        "count": files.len(),
+        "files": files
+    })))
+}
+
 async fn create_target(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateTargetRequest>,
@@ -1078,6 +1204,80 @@ async fn delete_target(
     state.save_state();
     state.save_secrets();
     Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateTargetRequest {
+    name: Option<String>,
+    endpoint: Option<String>,
+    bucket: Option<String>,
+    access_key: Option<String>,
+    secret_key: Option<String>,
+}
+
+async fn update_target(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateTargetRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut candidate = state.get_target(&id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": "Backup target not found" })),
+        )
+    })?;
+
+    if let Some(n) = req.name {
+        let trimmed = n.trim();
+        if !trimmed.is_empty() && trimmed.len() <= 80 {
+            candidate.name = trimmed.to_string();
+        }
+    }
+    if let Some(ep) = req.endpoint {
+        if candidate.provider != "local" && !ep.trim().is_empty() {
+            candidate.endpoint = ep.trim().to_string();
+        }
+    }
+    if let Some(b) = req.bucket {
+        if !b.trim().is_empty() {
+            candidate.bucket = b.trim().to_string();
+        }
+    }
+
+    build_restic_repo_uri(&candidate)
+        .map_err(|(code, msg)| (code, Json(json!({ "ok": false, "message": msg }))))?;
+
+    if let Ok(mut guard) = state.inner.write() {
+        if let Some(t) = guard.targets.iter_mut().find(|t| t.id == id) {
+            *t = candidate.clone();
+        }
+    }
+    state.save_state();
+
+    if req.access_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || req.secret_key.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        if let Ok(mut guard) = state.secrets.write() {
+            let entry = guard.entry(id.clone()).or_insert_with(|| TargetSecret {
+                access_key: String::new(),
+                secret_key: String::new(),
+            });
+            if let Some(ak) = req.access_key.filter(|s| !s.trim().is_empty()) {
+                entry.access_key = ak.trim().to_string();
+            }
+            if let Some(sk) = req.secret_key.filter(|s| !s.trim().is_empty()) {
+                entry.secret_key = sk.trim().to_string();
+            }
+        }
+        state.save_secrets();
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "target": candidate,
+        "message": format!("Updated backup target '{}' (credentials persisted 0600)", candidate.name)
+    })))
 }
 
 async fn test_target(
@@ -1210,12 +1410,13 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/state", get(get_state))
         .route("/policies", post(create_policy))
-        .route("/policies/{id}", delete(delete_policy))
+        .route("/policies/{id}", put(update_policy).delete(delete_policy))
         .route("/policies/{id}/run", post(run_policy_now))
+        .route("/snapshots/{id}/files", get(list_snapshot_files))
         .route("/snapshots/{id}/restore", post(restore_snapshot))
         .route("/snapshots/{id}", delete(delete_snapshot))
         .route("/targets", post(create_target))
-        .route("/targets/{id}", delete(delete_target))
+        .route("/targets/{id}", put(update_target).delete(delete_target))
         .route("/targets/{id}/test", post(test_target))
         .route("/vault/recovery-key", get(get_recovery_key))
         .route("/vault/check", post(check_vault_integrity))

@@ -752,7 +752,11 @@ fn build_router(state: AppState) -> Router {
         .route("/containers/{id}", delete(delete_container_handler))
         .route("/containers/{id}/{action}", post(control_container_handler))
         .route("/containers/{id}/logs", get(container_logs_handler))
+        .route("/containers/{id}/inspect", get(inspect_container_handler))
         .route("/images/scan", post(scan_images_handler))
+        .route("/images/pull", post(pull_image_handler))
+        .route("/images/{id}", delete(delete_image_handler))
+        .route("/volumes/{name}", delete(delete_volume_handler))
         .route("/prune", post(prune_handler))
         .route("/security", put(update_security_handler))
         .with_state(state)
@@ -1028,6 +1032,233 @@ async fn container_logs_handler(
             }),
         )
             .into_response(),
+        Err(message) => (StatusCode::BAD_GATEWAY, Json(ApiMessage { ok: false, message })).into_response(),
+    }
+}
+
+fn is_sensitive_env_key(key: &str) -> bool {
+    let up = key.to_ascii_uppercase();
+    ["PASS", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL", "PRIVATE"]
+        .iter()
+        .any(|needle| up.contains(needle))
+}
+
+async fn inspect_container_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let valid_id = match validate_container_id_or_name(&id) {
+        Ok(v) => v,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg.into() }))
+                .into_response();
+        }
+    };
+    match docker_unix_http(&state.docker_sock, "GET", &format!("/containers/{valid_id}/json"), None).await {
+        Ok((code, body)) if code < 400 => {
+            let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}));
+            let env: Vec<Value> = val
+                .pointer("/Config/Env")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| item.as_str())
+                        .map(|pair| {
+                            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                            let redacted = is_sensitive_env_key(k);
+                            serde_json::json!({
+                                "key": k,
+                                "value": if redacted { "•••••••• (redacted)" } else { v },
+                                "redacted": redacted
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mounts: Vec<Value> = val
+                .get("Mounts")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|m| {
+                            serde_json::json!({
+                                "type": m.get("Type").and_then(|x| x.as_str()).unwrap_or("bind"),
+                                "source": m.get("Source").and_then(|x| x.as_str()).unwrap_or(""),
+                                "destination": m.get("Destination").and_then(|x| x.as_str()).unwrap_or(""),
+                                "rw": m.get("RW").and_then(|x| x.as_bool()).unwrap_or(true)
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let networks: Vec<String> = val
+                .pointer("/NetworkSettings/Networks")
+                .and_then(|v| v.as_object())
+                .map(|obj| obj.keys().cloned().collect())
+                .unwrap_or_default();
+
+            Json(serde_json::json!({
+                "ok": true,
+                "id": val.get("Id").and_then(|v| v.as_str()).unwrap_or(&valid_id),
+                "name": val.get("Name").and_then(|v| v.as_str()).unwrap_or(&valid_id).trim_start_matches('/'),
+                "image": val.pointer("/Config/Image").and_then(|v| v.as_str()).unwrap_or(""),
+                "user": val.pointer("/Config/User").and_then(|v| v.as_str()).unwrap_or("root"),
+                "restartPolicy": val.pointer("/HostConfig/RestartPolicy/Name").and_then(|v| v.as_str()).unwrap_or("no"),
+                "env": env,
+                "mounts": mounts,
+                "networks": networks
+            }))
+            .into_response()
+        }
+        Ok((code, _)) => (
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Failed inspecting container (HTTP {code})"),
+            }),
+        )
+            .into_response(),
+        Err(message) => (StatusCode::BAD_GATEWAY, Json(ApiMessage { ok: false, message })).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PullImageRequest {
+    image: String,
+}
+
+async fn pull_image_handler(
+    State(state): State<AppState>,
+    Json(req): Json<PullImageRequest>,
+) -> Response {
+    let image = req.image.trim();
+    if image.is_empty()
+        || image.len() > 200
+        || !image.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@')
+        })
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "Invalid Docker image reference (e.g. nginx:1.27-alpine)".into(),
+            }),
+        )
+            .into_response();
+    }
+    let query = format!("/images/create?fromImage={image}");
+    match docker_unix_http(&state.docker_sock, "POST", &query, None).await {
+        Ok((code, _)) if code < 400 => Json(ApiMessage {
+            ok: true,
+            message: format!("Pulled image {image}"),
+        })
+        .into_response(),
+        Ok((code, body)) => {
+            let msg = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .unwrap_or_else(|| format!("Docker image pull failed (HTTP {code})"));
+            (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+                Json(ApiMessage { ok: false, message: msg }),
+            )
+                .into_response()
+        }
+        Err(message) => (StatusCode::BAD_GATEWAY, Json(ApiMessage { ok: false, message })).into_response(),
+    }
+}
+
+async fn delete_image_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let clean = id.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains("..")
+        || !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '_' | '-'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message: "Invalid image identifier".into() }),
+        )
+            .into_response();
+    }
+    if clean.contains("vpanel") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage {
+                ok: false,
+                message: "Self-Protection Guard: removing vPanel core image is blocked".into(),
+            }),
+        )
+            .into_response();
+    }
+    match docker_unix_http(&state.docker_sock, "DELETE", &format!("/images/{clean}"), None).await {
+        Ok((code, _)) if code < 400 => Json(ApiMessage {
+            ok: true,
+            message: format!("Removed Docker image {clean}"),
+        })
+        .into_response(),
+        Ok((code, body)) => {
+            let msg = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .unwrap_or_else(|| format!("Cannot delete image (HTTP {code})"));
+            (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT),
+                Json(ApiMessage { ok: false, message: msg }),
+            )
+                .into_response()
+        }
+        Err(message) => (StatusCode::BAD_GATEWAY, Json(ApiMessage { ok: false, message })).into_response(),
+    }
+}
+
+async fn delete_volume_handler(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let clean = name.trim();
+    if clean.is_empty()
+        || clean.contains('/')
+        || clean.contains("..")
+        || !clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message: "Invalid volume name".into() }),
+        )
+            .into_response();
+    }
+    if clean.contains("vpanel-control") || clean.contains("vpanel_control") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage {
+                ok: false,
+                message: "Self-Protection Guard: removing vPanel control plane volume is blocked".into(),
+            }),
+        )
+            .into_response();
+    }
+    match docker_unix_http(&state.docker_sock, "DELETE", &format!("/volumes/{clean}"), None).await {
+        Ok((code, _)) if code < 400 => Json(ApiMessage {
+            ok: true,
+            message: format!("Removed Docker volume {clean}"),
+        })
+        .into_response(),
+        Ok((code, body)) => {
+            let msg = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(ToString::to_string))
+                .unwrap_or_else(|| format!("Cannot delete volume (HTTP {code})"));
+            (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT),
+                Json(ApiMessage { ok: false, message: msg }),
+            )
+                .into_response()
+        }
         Err(message) => (StatusCode::BAD_GATEWAY, Json(ApiMessage { ok: false, message })).into_response(),
     }
 }

@@ -858,6 +858,125 @@ async fn create_backup_handler(
     Ok((StatusCode::CREATED, Json(snap)))
 }
 
+async fn restore_backup_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let snap = {
+        let guard = state.meta.read().expect("pg state lock");
+        guard.backups.iter().find(|b| b.id == id).cloned()
+    }
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": "Backup snapshot not found." })),
+        )
+    })?;
+
+    if is_protected_database(&snap.database) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "ok": false,
+                "message": format!("Self-Protection Guard: restoring over system database '{}' is blocked.", snap.database)
+            })),
+        ));
+    }
+    if snap.filename.contains('/') || snap.filename.contains('\\') || snap.filename.contains("..") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Invalid backup filename." })),
+        ));
+    }
+    let archive_path = state.backups_dir.join(&snap.filename);
+    if !archive_path.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "ok": false,
+                "message": format!("Backup archive '{}' not found on disk.", snap.filename)
+            })),
+        ));
+    }
+
+    if state.is_pg_connected() {
+        let output = if snap.format == "custom" || snap.filename.ends_with(".dump") {
+            let mut cmd = build_postgres_command("pg_restore");
+            cmd.args([
+                "--clean",
+                "--if-exists",
+                "--no-owner",
+                "-d",
+                &snap.database,
+                archive_path.to_str().unwrap_or_default(),
+            ]);
+            cmd.output()
+        } else {
+            let mut cmd = build_postgres_command("psql");
+            cmd.args([
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-d",
+                &snap.database,
+                "-f",
+                archive_path.to_str().unwrap_or_default(),
+            ]);
+            cmd.output()
+        }
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": format!("Restore tool failed to start: {e}") })),
+            )
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "message": format!("PostgreSQL restore failed: {stderr}")
+                })),
+            ));
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "database": snap.database,
+        "filename": snap.filename,
+        "message": format!("Restored '{}' into database '{}'.", snap.filename, snap.database)
+    })))
+}
+
+async fn delete_backup_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let removed = {
+        let mut guard = state.meta.write().expect("pg state lock");
+        let Some(pos) = guard.backups.iter().position(|b| b.id == id) else {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Backup snapshot not found." })),
+            ));
+        };
+        guard.backups.remove(pos)
+    };
+    if !removed.filename.contains('/')
+        && !removed.filename.contains('\\')
+        && !removed.filename.contains("..")
+    {
+        let _ = fs::remove_file(state.backups_dir.join(&removed.filename));
+    }
+    state.persist();
+    Ok(Json(json!({
+        "ok": true,
+        "message": format!("Deleted backup '{}'.", removed.filename)
+    })))
+}
+
 async fn create_role_handler(
     State(state): State<PgPluginState>,
     Json(req): Json<CreateRoleRequest>,
@@ -951,6 +1070,95 @@ async fn drop_role_handler(
     }
     state.persist();
     Ok(Json(json!({ "ok": true, "message": format!("Dropped role '{clean}'.") })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRoleRequest {
+    password: Option<String>,
+    connection_limit: Option<i32>,
+    create_db: Option<bool>,
+}
+
+async fn update_role_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<UpdateRoleRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let clean = name.trim().to_lowercase();
+    if clean.starts_with("pg_") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "message": format!("Self-Protection Guard: system role '{clean}' cannot be modified.") })),
+        ));
+    }
+    if !is_valid_pg_ident(&clean) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Invalid role name." })),
+        ));
+    }
+
+    let mut clauses: Vec<String> = Vec::new();
+    if let Some(ref pw) = req.password {
+        let trimmed = pw.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() < 8 {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "Password must be at least 8 characters." })),
+                ));
+            }
+            let escaped_pw = trimmed.replace('\'', "''");
+            clauses.push(format!("WITH PASSWORD '{escaped_pw}'"));
+        }
+    }
+    if let Some(limit) = req.connection_limit {
+        let clamped = if limit < 0 { -1 } else { limit.clamp(1, 500) };
+        clauses.push(format!("CONNECTION LIMIT {clamped}"));
+    }
+    if let Some(cdb) = req.create_db {
+        if clean != "postgres" {
+            clauses.push(if cdb { "CREATEDB" } else { "NOCREATEDB" }.to_string());
+        }
+    }
+
+    if clauses.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "No role changes provided." })),
+        ));
+    }
+
+    if state.is_pg_connected() {
+        let sql = format!(
+            "SET password_encryption = 'scram-sha-256'; ALTER ROLE \"{clean}\" {};",
+            clauses.join(" ")
+        );
+        state
+            .run_psql("postgres", &sql)
+            .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": e }))))?;
+    }
+
+    {
+        let mut guard = state.meta.write().expect("pg state lock");
+        if let Some(r) = guard.fallback_roles.iter_mut().find(|r| r.name == clean) {
+            if let Some(limit) = req.connection_limit {
+                r.connection_limit = if limit < 0 { -1 } else { limit.clamp(1, 500) };
+            }
+            if let Some(cdb) = req.create_db {
+                if clean != "postgres" {
+                    r.create_db = cdb;
+                }
+            }
+        }
+    }
+    state.persist();
+    Ok(Json(json!({
+        "ok": true,
+        "role": clean,
+        "message": format!("Updated PostgreSQL role '{clean}' (SCRAM-SHA-256).")
+    })))
 }
 
 async fn add_hba_rule_handler(
@@ -1073,8 +1281,13 @@ pub fn build_router(state: PgPluginState) -> Router {
         .route("/databases/{name}", delete(drop_database_handler))
         .route("/databases/{name}/extensions", post(toggle_extension_handler))
         .route("/databases/{name}/backup", post(create_backup_handler))
+        .route("/backups/{id}/restore", post(restore_backup_handler))
+        .route("/backups/{id}", delete(delete_backup_handler))
         .route("/roles", post(create_role_handler))
-        .route("/roles/{name}", delete(drop_role_handler))
+        .route(
+            "/roles/{name}",
+            put(update_role_handler).delete(drop_role_handler),
+        )
         .route("/hba", post(add_hba_rule_handler))
         .route("/hba/{id}", delete(delete_hba_rule_handler))
         .route("/tuning", put(update_tuning_handler))

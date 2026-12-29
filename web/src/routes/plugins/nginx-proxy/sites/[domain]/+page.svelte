@@ -1,17 +1,127 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import {
+		fetchLiveNginxSiteConfig,
+		fetchLiveNginxSiteLogs,
+		reloadLiveNginx,
+		saveLiveNginxSiteConfig
+	} from '#lib/api/client';
 	import type { NginxSite } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { ArrowLeft, CheckCircle2, Lock, Save, Shield, SlidersHorizontal, Trash2 } from '@lucide/svelte';
+	import {
+		ArrowLeft,
+		CheckCircle2,
+		Code2,
+		FileText,
+		Lock,
+		RefreshCw,
+		Save,
+		Shield,
+		SlidersHorizontal,
+		Trash2
+	} from '@lucide/svelte';
 
 	const domainParam = $derived(decodeURIComponent(page.params.domain ?? ''));
 	const site = $derived(panelStore.nginx.sites.find((s) => s.domain === domainParam) ?? null);
 
-	let activeTab = $state<'routing' | 'ssl' | 'security' | 'advanced'>('routing');
+	let activeTab = $state<'routing' | 'ssl' | 'security' | 'advanced' | 'raw' | 'logs'>('routing');
+	let testingNginx = $state(false);
+	let rawConfigPath = $state('');
+	let rawConfigBody = $state('');
+	let loadingRawConfig = $state(false);
+	let savingRawConfig = $state(false);
+	let accessLogs = $state<string[]>([]);
+	let errorLogs = $state<string[]>([]);
+	let loadingLogs = $state(false);
+
+	async function handleTestNginx() {
+		if (!site) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			testingNginx = true;
+			const res = await reloadLiveNginx(panelStore.liveApiBase, panelStore.liveNodeId());
+			testingNginx = false;
+			toastStore.push(res.ok ? 'nginx -t passed & reloaded' : 'nginx -t failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			return;
+		}
+		toastStore.push('nginx -t passed', {
+			description: `Syntax for ${site.domain} is valid.`,
+			tone: 'ok'
+		});
+	}
+
+	async function loadRawConfig() {
+		if (!site) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			loadingRawConfig = true;
+			const res = await fetchLiveNginxSiteConfig(
+				panelStore.liveApiBase,
+				site.id,
+				untrack(() => panelStore.liveNodeId())
+			);
+			loadingRawConfig = false;
+			if (res.ok && res.config !== undefined) {
+				rawConfigPath = res.path ?? `/etc/nginx/conf.d/vpanel-${site.domain}.conf`;
+				rawConfigBody = res.config;
+			}
+			return;
+		}
+		rawConfigPath = `/etc/nginx/conf.d/vpanel-${site.domain}.conf`;
+		rawConfigBody = `server {\n    listen 443 ssl http2;\n    server_name ${site.domain};\n    location / {\n        proxy_pass ${site.upstream};\n    }\n}\n`;
+	}
+
+	async function handleSaveRawConfig() {
+		if (!site || !rawConfigBody.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingRawConfig = true;
+			const res = await saveLiveNginxSiteConfig(
+				panelStore.liveApiBase,
+				site.id,
+				rawConfigBody,
+				panelStore.liveNodeId()
+			);
+			savingRawConfig = false;
+			toastStore.push(res.ok ? 'Raw vhost saved & reloaded' : 'Validation failed (rolled back)', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			return;
+		}
+		toastStore.push('Raw vhost config saved (nginx -t passed)', { tone: 'ok' });
+	}
+
+	async function loadSiteLogs() {
+		if (!site) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			loadingLogs = true;
+			const res = await fetchLiveNginxSiteLogs(
+				panelStore.liveApiBase,
+				site.id,
+				untrack(() => panelStore.liveNodeId())
+			);
+			loadingLogs = false;
+			accessLogs = res.accessLines;
+			errorLogs = res.errorLines;
+			return;
+		}
+		accessLogs = [`127.0.0.1 - GET https://${site.domain}/ HTTP/2 200`];
+		errorLogs = [];
+	}
+
+	$effect(() => {
+		if (activeTab === 'raw' && site) {
+			untrack(() => void loadRawConfig());
+		} else if (activeTab === 'logs' && site) {
+			untrack(() => void loadSiteLogs());
+		}
+	});
 
 	let type = $state<NginxSite['type']>('reverse-proxy');
 	let upstream = $state('');
@@ -113,14 +223,11 @@
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary self-start sm:self-auto"
-				onclick={() =>
-					toastStore.push('nginx -t passed', {
-						description: `Syntax for ${site.domain} is valid.`,
-						tone: 'ok'
-					})}
+				disabled={testingNginx}
+				onclick={() => void handleTestNginx()}
 			>
 				<CheckCircle2 size={14} />
-				Test Config (nginx -t)
+				{testingNginx ? 'Testing…' : 'Test Config (nginx -t)'}
 			</button>
 		</div>
 
@@ -133,7 +240,9 @@
 				{ id: 'routing', label: 'Routing & Upstream', icon: SlidersHorizontal },
 				{ id: 'ssl', label: 'SSL & TLS', icon: Lock },
 				{ id: 'security', label: 'WAF & Headers', icon: Shield },
-				{ id: 'advanced', label: 'Custom Directives', icon: SlidersHorizontal }
+				{ id: 'advanced', label: 'Custom Directives', icon: SlidersHorizontal },
+				{ id: 'raw', label: 'Raw Vhost Editor', icon: Code2 },
+				{ id: 'logs', label: 'Site Logs', icon: FileText }
 			] as tab (tab.id)}
 				<button
 					type="button"
@@ -227,6 +336,89 @@
 							<span style="color: var(--text-secondary);">Drops automated probes targeting /.env, /wp-login.php, and /.git.</span>
 						</span>
 					</label>
+				</div>
+			{:else if activeTab === 'raw'}
+				<div class="space-y-3">
+					<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+						<span class="font-mono" style="color: var(--text-secondary);">
+							{rawConfigPath || `/etc/nginx/conf.d/vpanel-${site.domain}.conf`}
+						</span>
+						<div class="flex items-center gap-2">
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+								disabled={loadingRawConfig}
+								onclick={() => void loadRawConfig()}
+							>
+								<RefreshCw size={12} class={loadingRawConfig ? 'animate-spin' : ''} />
+								Reload File
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+								disabled={savingRawConfig || loadingRawConfig}
+								onclick={() => void handleSaveRawConfig()}
+							>
+								<Save size={12} />
+								{savingRawConfig ? 'Validating…' : 'Save & Validate (nginx -t)'}
+							</button>
+						</div>
+					</div>
+					<textarea
+						rows="16"
+						bind:value={rawConfigBody}
+						spellcheck="false"
+						class="w-full rounded-lg border p-3 font-mono text-xs leading-relaxed"
+						style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+					></textarea>
+					<p class="text-[11px]" style="color: var(--text-muted);">
+						Saving runs <code class="font-mono">nginx -t</code> automatically and rolls back to the previous file if any syntax error is detected.
+					</p>
+				</div>
+			{:else if activeTab === 'logs'}
+				<div class="space-y-4">
+					<div class="flex items-center justify-between">
+						<p class="text-xs font-semibold">Live Nginx Access &amp; Error Logs ({site.domain})</p>
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+							disabled={loadingLogs}
+							onclick={() => void loadSiteLogs()}
+						>
+							<RefreshCw size={12} class={loadingLogs ? 'animate-spin' : ''} />
+							Refresh Logs
+						</button>
+					</div>
+					<div class="space-y-1.5">
+						<p class="text-[11px] font-medium" style="color: var(--text-secondary);">Access Log</p>
+						<div
+							class="max-h-56 overflow-auto rounded-lg border p-3 font-mono text-[11px] leading-relaxed"
+							style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+						>
+							{#if accessLogs.length === 0}
+								<p style="color: #71717a;">No access log entries yet for {site.domain}.</p>
+							{:else}
+								{#each accessLogs as line, idx (idx)}
+									<div class="py-0.5 break-all">{line}</div>
+								{/each}
+							{/if}
+						</div>
+					</div>
+					<div class="space-y-1.5">
+						<p class="text-[11px] font-medium" style="color: var(--text-secondary);">Error Log</p>
+						<div
+							class="max-h-40 overflow-auto rounded-lg border p-3 font-mono text-[11px] leading-relaxed"
+							style="background: var(--bg-terminal); color: #fca5a5; border-color: #27272a; color-scheme: dark;"
+						>
+							{#if errorLogs.length === 0}
+								<p style="color: #71717a;">0 error log entries.</p>
+							{:else}
+								{#each errorLogs as line, idx (idx)}
+									<div class="py-0.5 break-all">{line}</div>
+								{/each}
+							{/if}
+						</div>
+					</div>
 				</div>
 			{:else}
 				<div class="space-y-4">

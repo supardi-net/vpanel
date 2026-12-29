@@ -755,7 +755,11 @@ fn build_router(state: AppState) -> Router {
             "/sites/{id}",
             patch(update_site_handler).delete(delete_site_handler),
         )
-        .route("/sites/{id}/config", get(site_config_handler))
+        .route(
+            "/sites/{id}/config",
+            get(site_config_handler).put(update_site_config_handler),
+        )
+        .route("/sites/{id}/logs", get(site_logs_handler))
         .route("/security", put(update_security_handler))
         .route("/tls/check", post(check_tls_handler))
         .route("/reload", post(reload_handler))
@@ -1140,6 +1144,144 @@ async fn site_config_handler(
         "domain": site.domain,
         "path": conf_path.display().to_string(),
         "config": config
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct UpdateRawConfigRequest {
+    config: String,
+}
+
+async fn update_site_config_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateRawConfigRequest>,
+) -> Response {
+    let site = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(site) = site else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                ok: false,
+                message: format!("Site '{id}' not found"),
+            }),
+        )
+            .into_response();
+    };
+
+    if req.config.trim().is_empty() || req.config.len() > 131_072 || req.config.contains('\0') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                ok: false,
+                message: "Nginx vhost config must be non-empty UTF-8 under 128 KB".to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    let conf_path = state.conf_file_for(&site.domain);
+    let backup = fs::read_to_string(&conf_path).ok();
+    if let Err(err) = fs::write(&conf_path, &req.config) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError {
+                ok: false,
+                message: format!("Failed writing vhost config: {err}"),
+            }),
+        )
+            .into_response();
+    }
+
+    if let Err(err) = state.test_and_reload_nginx().await {
+        if let Some(prev) = backup {
+            let _ = fs::write(&conf_path, prev);
+        }
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError {
+                ok: false,
+                message: format!("nginx -t failed (rolled back): {err}"),
+            }),
+        )
+            .into_response();
+    }
+
+    state.append_log(
+        &site.domain,
+        "CONFIG",
+        "/",
+        200,
+        "access",
+        "Saved raw Nginx vhost config (nginx -t passed & reloaded)",
+    );
+    state.persist();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "domain": site.domain,
+        "path": conf_path.display().to_string(),
+        "message": format!("Saved raw vhost config for {} (nginx -t passed & reloaded)", site.domain)
+    }))
+    .into_response()
+}
+
+fn read_tail_matching(path: &str, needle: &str, limit: usize) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let lower = needle.to_lowercase();
+    let matched: Vec<String> = raw
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty() && l.to_lowercase().contains(&lower))
+        .take(limit)
+        .map(|s| s.to_string())
+        .collect();
+    if !matched.is_empty() {
+        return matched;
+    }
+    raw.lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(limit.min(20))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+async fn site_logs_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let site = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(site) = site else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                ok: false,
+                message: format!("Site '{id}' not found"),
+            }),
+        )
+            .into_response();
+    };
+
+    let access_lines = read_tail_matching("/var/log/nginx/access.log", &site.domain, 80);
+    let error_lines = read_tail_matching("/var/log/nginx/error.log", &site.domain, 80);
+
+    Json(serde_json::json!({
+        "ok": true,
+        "domain": site.domain,
+        "accessLines": access_lines,
+        "errorLines": error_lines
     }))
     .into_response()
 }

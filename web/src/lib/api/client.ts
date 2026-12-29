@@ -3713,3 +3713,540 @@ export async function updateLiveDnsConfig(
 		return { ok: false, message: 'Network error saving DNS config' };
 	}
 }
+
+// ---------- Phase 4 Daily Ops Essentials (All 6 Official Sidecars) ----------
+
+export async function changeLiveMailMailboxPassword(
+	base: string,
+	id: string,
+	password?: string,
+	nodeId?: string
+): Promise<{ ok: boolean; generatedPassword?: string | null; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(id)}/password`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(password ? { password } : {})
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			generatedPassword?: string | null;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			generatedPassword: data.generatedPassword,
+			message: data.message ?? (res.ok ? 'Mailbox password updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error changing mailbox password' };
+	}
+}
+
+export async function updateLiveMailMailboxQuota(
+	base: string,
+	id: string,
+	quotaGb: number,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(id)}`,
+			{
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ quotaGb })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Quota updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating mailbox quota' };
+	}
+}
+
+export async function toggleLiveMailAlias(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/aliases/${encodeURIComponent(id)}/toggle`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function updateLivePgRole(
+	base: string,
+	name: string,
+	patch: { password?: string; connectionLimit?: number; createDb?: boolean },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/roles/${encodeURIComponent(name)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Role updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating PostgreSQL role' };
+	}
+}
+
+export async function restoreLivePgBackup(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/backups/${encodeURIComponent(id)}/restore`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Database restored' : `Restore failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error restoring PostgreSQL backup' };
+	}
+}
+
+export async function deleteLivePgBackup(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/backups/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Backup deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting PostgreSQL backup' };
+	}
+}
+
+export async function updateLiveDnsRecord(
+	base: string,
+	zoneId: string,
+	recordId: string,
+	record: Omit<DnsRecord, 'id'>,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(zoneId)}/records/${encodeURIComponent(recordId)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(record)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'DNS record updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating DNS record' };
+	}
+}
+
+export async function exportLiveDnsZone(
+	base: string,
+	zoneId: string,
+	nodeId?: string
+): Promise<{ ok: boolean; filename?: string; content?: string; message?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/zones/${encodeURIComponent(zoneId)}/export`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			filename?: string;
+			content?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			filename: data.filename,
+			content: data.content,
+			message: data.message
+		};
+	} catch {
+		return { ok: false, message: 'Network error exporting DNS zone' };
+	}
+}
+
+export async function queryLiveDnsRecord(
+	base: string,
+	domain: string,
+	type: string,
+	nodeId?: string
+): Promise<{ ok: boolean; server?: string; answers: string[]; message?: string }> {
+	try {
+		const params = new URLSearchParams({ domain, type });
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/powerdns/proxy/query?${params.toString()}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			server?: string;
+			answers?: string[];
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			server: data.server,
+			answers: data.answers ?? [],
+			message: data.message
+		};
+	} catch {
+		return { ok: false, answers: [], message: 'Network error running live dig query' };
+	}
+}
+
+export async function fetchLiveNginxSiteConfig(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<{ ok: boolean; path?: string; config?: string; message?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/config`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			path?: string;
+			config?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && typeof data.config === 'string',
+			path: data.path,
+			config: data.config,
+			message: data.message
+		};
+	} catch {
+		return { ok: false, message: 'Network error loading Nginx vhost config' };
+	}
+}
+
+export async function saveLiveNginxSiteConfig(
+	base: string,
+	siteId: string,
+	config: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/config`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ config })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Nginx config saved' : `Save failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving Nginx config' };
+	}
+}
+
+export async function fetchLiveNginxSiteLogs(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<{ ok: boolean; accessLines: string[]; errorLines: string[] }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/logs`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			accessLines?: string[];
+			errorLines?: string[];
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			accessLines: data.accessLines ?? [],
+			errorLines: data.errorLines ?? []
+		};
+	} catch {
+		return { ok: false, accessLines: [], errorLines: [] };
+	}
+}
+
+export async function reloadLiveNginx(base: string, nodeId?: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/reload`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'nginx -t passed & reloaded' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx' };
+	}
+}
+
+export interface LiveDockerContainerInspect {
+	id: string;
+	name: string;
+	image: string;
+	user: string;
+	restartPolicy: string;
+	env: { key: string; value: string; redacted: boolean }[];
+	mounts: { type: string; source: string; destination: string; rw: boolean }[];
+	networks: string[];
+}
+
+export async function inspectLiveDockerContainer(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveDockerContainerInspect | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/containers/${encodeURIComponent(id)}/inspect`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		const data = (await res.json()) as LiveDockerContainerInspect & { ok?: boolean };
+		return data.ok ? data : null;
+	} catch {
+		return null;
+	}
+}
+
+export async function pullLiveDockerImage(
+	base: string,
+	image: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/images/pull`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ image })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? `Pulled ${image}` : `Pull failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error pulling Docker image' };
+	}
+}
+
+export async function deleteLiveDockerImage(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/images/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Image deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting Docker image' };
+	}
+}
+
+export async function deleteLiveDockerVolume(
+	base: string,
+	name: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/volumes/${encodeURIComponent(name)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Volume deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting Docker volume' };
+	}
+}
+
+export async function updateLiveBackupPolicy(
+	base: string,
+	id: string,
+	patch: {
+		name?: string;
+		sources?: string;
+		schedule?: string;
+		retentionDaily?: number;
+		retentionWeekly?: number;
+		enabled?: boolean;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/policies/${encodeURIComponent(id)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Policy updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating backup policy' };
+	}
+}
+
+export async function updateLiveBackupTarget(
+	base: string,
+	id: string,
+	patch: {
+		name?: string;
+		endpoint?: string;
+		bucket?: string;
+		accessKey?: string;
+		secretKey?: string;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/targets/${encodeURIComponent(id)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Target updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating backup target' };
+	}
+}
+
+export async function listLiveBackupSnapshotFiles(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{ ok: boolean; files: string[]; message?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/snapshots/${encodeURIComponent(id)}/files`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			files?: string[];
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			files: data.files ?? [],
+			message: data.message
+		};
+	} catch {
+		return { ok: false, files: [], message: 'Network error listing snapshot files' };
+	}
+}

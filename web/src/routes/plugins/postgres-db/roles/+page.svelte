@@ -1,10 +1,13 @@
 <script lang="ts">
+	import { updateLivePgRole } from '#lib/api/client';
+	import type { PgRole } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Plus, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { KeyRound, Plus, Save, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let name = $state('');
@@ -12,6 +15,70 @@
 	let createDb = $state(false);
 	let superuser = $state(false);
 	let connectionLimit = $state(30);
+
+	// Edit Role / Rotate Password modal
+	let editingRole = $state<PgRole | null>(null);
+	let editPassword = $state('');
+	let editConnLimit = $state(30);
+	let editCreateDb = $state(false);
+	let savingRole = $state(false);
+
+	function openEditRole(role: PgRole) {
+		editingRole = role;
+		editPassword = '';
+		editConnLimit = role.connectionLimit;
+		editCreateDb = role.createDb;
+	}
+
+	function generateEditPass() {
+		const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
+		editPassword = Array.from(
+			{ length: 18 },
+			() => chars[Math.floor(Math.random() * chars.length)]
+		).join('');
+	}
+
+	async function handleSaveRole(e: SubmitEvent) {
+		e.preventDefault();
+		if (!editingRole) return;
+		const pw = editPassword.trim();
+		if (pw && pw.length < 8) {
+			toastStore.push('Password must be at least 8 characters', { tone: 'warn' });
+			return;
+		}
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingRole = true;
+			const res = await updateLivePgRole(
+				panelStore.liveApiBase,
+				editingRole.name,
+				{
+					password: pw || undefined,
+					connectionLimit: Number(editConnLimit),
+					createDb: editingRole.name === 'postgres' ? undefined : editCreateDb
+				},
+				panelStore.liveNodeId()
+			);
+			savingRole = false;
+			if (!res.ok) {
+				toastStore.push('Role update failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			editingRole = null;
+			return;
+		}
+		const found = panelStore.postgres.roles.find((r) => r.id === editingRole?.id);
+		if (found) {
+			found.connectionLimit = Number(editConnLimit);
+			if (found.name !== 'postgres') found.createDb = editCreateDb;
+		}
+		toastStore.push(`Updated PostgreSQL role '${editingRole.name}'`, {
+			description: pw ? 'Password rotated with SCRAM-SHA-256.' : 'Privileges updated.',
+			tone: 'ok'
+		});
+		editingRole = null;
+	}
 
 	function generatePass() {
 		const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%';
@@ -77,7 +144,16 @@
 							{role.connectionLimit < 0 ? 'Unlimited' : role.connectionLimit}
 						</td>
 						<td>
-							<div class="flex justify-end">
+							<div class="flex justify-end gap-1">
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
+									aria-label="Edit password & limits for {role.name}"
+									title="Change Password & Limits"
+									onclick={() => openEditRole(role)}
+								>
+									<KeyRound size={14} />
+								</button>
 								<button
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
@@ -151,6 +227,58 @@
 		<button type="submit" form="add-pg-role-form" class="vp-btn vp-btn-primary">
 			<Plus size={14} />
 			Create Role
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal
+	open={editingRole !== null}
+	title={editingRole ? `Update Role — ${editingRole.name}` : 'Update Role'}
+	subtitle="Rotates SCRAM-SHA-256 password or adjusts connection caps via ALTER ROLE."
+	onclose={() => (editingRole = null)}
+>
+	<form id="edit-pg-role-form" onsubmit={handleSaveRole} class="space-y-4">
+		<div class="space-y-1.5">
+			<div class="flex items-center justify-between text-xs">
+				<span class="font-medium">New Password (leave blank to keep current)</span>
+				<button
+					type="button"
+					class="font-medium hover:underline"
+					style="color: var(--accent);"
+					onclick={generateEditPass}
+				>
+					Generate strong
+				</button>
+			</div>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input
+				type="text"
+				autofocus
+				bind:value={editPassword}
+				placeholder="At least 8 characters"
+				class="vp-input w-full font-mono"
+			/>
+		</div>
+
+		<label class="block max-w-[14rem] space-y-1.5 text-xs font-medium">
+			<span>Connection Limit (-1 = Unlimited)</span>
+			<input type="number" min="-1" max="500" bind:value={editConnLimit} class="vp-input w-full font-mono" />
+		</label>
+
+		{#if editingRole && editingRole.name !== 'postgres'}
+			<label class="flex items-center gap-2 text-xs">
+				<input type="checkbox" bind:checked={editCreateDb} class="size-4 accent-indigo-500" />
+				<span>Allow creating databases (CREATEDB)</span>
+			</label>
+		{/if}
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editingRole = null)}>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="edit-pg-role-form" class="vp-btn vp-btn-primary" disabled={savingRole}>
+			<Save size={14} />
+			{savingRole ? 'Saving…' : 'Save Changes'}
 		</button>
 	{/snippet}
 </Modal>

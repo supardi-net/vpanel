@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { listLiveBackupSnapshotFiles } from '#lib/api/client';
 	import type { BackupSnapshot } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import HoldToConfirmButton from '#lib/components/ui/HoldToConfirmButton.svelte';
@@ -6,10 +7,38 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { RotateCcw, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { FolderOpen, RotateCcw, Trash2 } from '@lucide/svelte';
 
 	let restoring = $state<BackupSnapshot | null>(null);
 	let restoreMode = $state<'sandbox' | 'original'>('sandbox');
+	let browsingSnap = $state<BackupSnapshot | null>(null);
+	let browsingFiles = $state<string[]>([]);
+	let loadingFiles = $state(false);
+
+	async function openBrowseFiles(snap: BackupSnapshot) {
+		browsingSnap = snap;
+		browsingFiles = [];
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			loadingFiles = true;
+			const res = await listLiveBackupSnapshotFiles(
+				panelStore.liveApiBase,
+				snap.id,
+				panelStore.liveNodeId()
+			);
+			loadingFiles = false;
+			if (res.ok) {
+				browsingFiles = res.files;
+			} else if (res.message) {
+				toastStore.push('Failed listing snapshot files', { description: res.message, tone: 'danger' });
+			}
+			return;
+		}
+		browsingFiles = [
+			'/srv/vpanel-sandbox/sites/tokobagus.test/index.html',
+			'/etc/nginx/conf.d/vpanel-tokobagus.test.conf'
+		];
+	}
 
 	function confirmRestore() {
 		if (!restoring) return;
@@ -51,6 +80,14 @@
 						<td class="text-xs" style="color: var(--text-muted);">{snap.createdAt}</td>
 						<td>
 							<div class="flex items-center justify-end gap-1">
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+									onclick={() => void openBrowseFiles(snap)}
+								>
+									<FolderOpen size={12} />
+									Files
+								</button>
 								<button
 									type="button"
 									class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
@@ -135,5 +172,39 @@
 				Start Restore
 			</button>
 		{/if}
+	{/snippet}
+</Modal>
+
+<Modal
+	open={browsingSnap !== null}
+	title={browsingSnap ? `Snapshot Files — ${browsingSnap.shortId}` : 'Snapshot Files'}
+	subtitle="Live listing from restic ls (up to 250 entries)"
+	size="lg"
+	onclose={() => (browsingSnap = null)}
+>
+	{#if loadingFiles}
+		<div class="space-y-2" aria-busy="true">
+			{#each [1, 2, 3, 4] as row (row)}
+				<div class="vp-skeleton h-6 w-full rounded"></div>
+			{/each}
+		</div>
+	{:else if browsingFiles.length === 0}
+		<p class="py-6 text-center text-xs" style="color: var(--text-muted);">
+			No files listed in this snapshot.
+		</p>
+	{:else}
+		<div
+			class="max-h-72 overflow-auto rounded-lg border p-3 font-mono text-[11px] leading-relaxed"
+			style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+		>
+			{#each browsingFiles as file, idx (idx)}
+				<div class="py-0.5 break-all">{file}</div>
+			{/each}
+		</div>
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-primary" onclick={() => (browsingSnap = null)}>
+			Close
+		</button>
 	{/snippet}
 </Modal>

@@ -914,6 +914,100 @@ async fn delete_record_handler(
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
+async fn update_record_handler(
+    State(state): State<AppState>,
+    AxumPath((zone_id, rec_id)): AxumPath<(String, String)>,
+    Json(req): Json<AddRecordRequest>,
+) -> (StatusCode, Json<Value>) {
+    let (rtype, rname, rcontent) = match validate_record(&req.record_type, &req.name, &req.content) {
+        Ok(v) => v,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+
+    let (prev, updated_rec) = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let snapshot = guard.clone();
+        let default_ttl = guard.config.default_ttl;
+        let Some(z) = guard
+            .zones
+            .iter_mut()
+            .find(|z| z.id == zone_id || z.domain == zone_id)
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "DNS zone not found" })),
+            );
+        };
+        let Some(rec) = z.records.iter_mut().find(|r| r.id == rec_id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "DNS record not found" })),
+            );
+        };
+        rec.record_type = rtype;
+        rec.name = rname;
+        rec.content = rcontent;
+        rec.ttl = req.ttl.unwrap_or(default_ttl).clamp(60, 86400);
+        rec.priority = req.priority;
+        let cloned = rec.clone();
+        z.serial = next_serial(&z.serial);
+        (snapshot, cloned)
+    };
+
+    if let Err(err) = state.sync_all_zones() {
+        if let Ok(mut guard) = state.inner.write() {
+            *guard = prev;
+        }
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": err })),
+        );
+    }
+    if let Ok(guard) = state.inner.read() {
+        let _ = state.persist(&guard);
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "record": updated_rec })),
+    )
+}
+
+async fn export_zone_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let Ok(guard) = state.inner.read() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": "Lock poisoned" })),
+        );
+    };
+    let Some(z) = guard.zones.iter().find(|z| z.id == id || z.domain == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": "DNS zone not found" })),
+        );
+    };
+    let zone_path = state.data_dir.join("zones").join(format!("db.{}", z.domain));
+    let content = fs::read_to_string(&zone_path)
+        .unwrap_or_else(|_| render_rfc1035_zone(z, &guard.config));
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "domain": z.domain,
+            "filename": format!("db.{}.zone", z.domain),
+            "content": content
+        })),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateConfigRequest {
@@ -1066,9 +1160,13 @@ fn build_router(state: AppState) -> Router {
         .route("/query", get(live_query_handler))
         .route("/zones", post(create_zone_handler))
         .route("/zones/{id}", delete(delete_zone_handler))
+        .route("/zones/{id}/export", get(export_zone_handler))
         .route("/zones/{id}/dnssec", post(toggle_dnssec_handler))
         .route("/zones/{id}/records", post(add_record_handler))
-        .route("/zones/{id}/records/{rec_id}", delete(delete_record_handler))
+        .route(
+            "/zones/{id}/records/{rec_id}",
+            put(update_record_handler).delete(delete_record_handler),
+        )
         .route("/config", put(update_config_handler))
         .with_state(state)
 }

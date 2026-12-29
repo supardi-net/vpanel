@@ -1,12 +1,20 @@
 <script lang="ts">
+	import {
+		deleteLiveDockerImage,
+		deleteLiveDockerVolume,
+		pullLiveDockerImage
+	} from '#lib/api/client';
 	import type { DockerImage } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		ArrowUpCircle,
 		CheckCircle2,
+		Download,
 		RefreshCw,
 		Search,
 		ShieldAlert,
@@ -15,6 +23,90 @@
 	} from '@lucide/svelte';
 
 	let inspectingImageId = $state<string | null>(null);
+	let pullOpen = $state(false);
+	let pullImageRef = $state('');
+	let pulling = $state(false);
+
+	async function handlePullImage(e: SubmitEvent) {
+		e.preventDefault();
+		const ref = pullImageRef.trim();
+		if (!ref) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			pulling = true;
+			const res = await pullLiveDockerImage(
+				panelStore.liveApiBase,
+				ref,
+				panelStore.liveNodeId()
+			);
+			pulling = false;
+			if (!res.ok) {
+				toastStore.push('Image pull failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			pullImageRef = '';
+			pullOpen = false;
+			return;
+		}
+		toastStore.push(`Pulled Docker image ${ref}`, { tone: 'ok' });
+		pullImageRef = '';
+		pullOpen = false;
+	}
+
+	async function handleDeleteImage(img: DockerImage) {
+		const ok = await confirmStore.ask({
+			title: 'Delete Docker Image?',
+			description: 'Removes this image from the local Docker Engine storage.',
+			target: `${img.repository}:${img.tag} (${img.sizeMb} MB)`,
+			confirmLabel: 'Delete Image'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLiveDockerImage(
+				panelStore.liveApiBase,
+				img.id,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Cannot delete image', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'info' });
+			return;
+		}
+		panelStore.docker.images = panelStore.docker.images.filter((i) => i.id !== img.id);
+		toastStore.push(`Removed ${img.repository}:${img.tag}`, { tone: 'info' });
+	}
+
+	async function handleDeleteVolume(name: string) {
+		const ok = await confirmStore.ask({
+			title: 'Delete Docker Volume Permanently?',
+			description: 'Permanently erases all data inside this unmounted Docker volume.',
+			target: name,
+			consequence: 'Volume data cannot be recovered after deletion.',
+			confirmLabel: 'Hold to Delete Volume',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLiveDockerVolume(
+				panelStore.liveApiBase,
+				name,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Cannot delete volume', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'info' });
+			return;
+		}
+		panelStore.docker.volumes = panelStore.docker.volumes.filter((v) => v.name !== name);
+		toastStore.push(`Removed volume ${name}`, { tone: 'info' });
+	}
 
 	const images = $derived(panelStore.docker.images);
 	const inspectingImage = $derived<DockerImage | null>(
@@ -47,6 +139,14 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => (pullOpen = true)}
+			>
+				<Download size={14} />
+				Pull Image
+			</button>
 			<button
 				type="button"
 				class="vp-btn vp-btn-primary"
@@ -208,6 +308,17 @@
 											Patch → :{img.scan.recommendedTag}
 										</button>
 									{/if}
+									{#if !img.inUse}
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1.5"
+											style="color: var(--danger);"
+											aria-label="Delete image {img.repository}:{img.tag}"
+											onclick={() => void handleDeleteImage(img)}
+										>
+											<Trash2 size={14} />
+										</button>
+									{/if}
 								</div>
 							</td>
 						</tr>
@@ -231,6 +342,7 @@
 						<th>Driver</th>
 						<th>Size</th>
 						<th>Status</th>
+						<th class="text-right">Action</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -242,6 +354,20 @@
 							<td>
 								<Badge tone={vol.inUse ? 'ok' : 'warn'}>{vol.inUse ? 'Mounted' : 'Orphaned'}</Badge>
 							</td>
+							<td>
+								<div class="flex justify-end">
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										style="color: var(--danger);"
+										disabled={vol.inUse}
+										aria-label="Delete volume {vol.name}"
+										onclick={() => void handleDeleteVolume(vol.name)}
+									>
+										<Trash2 size={14} />
+									</button>
+								</div>
+							</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -249,6 +375,38 @@
 		</div>
 	</div>
 </div>
+
+<!-- Native <dialog> Modal: Pull Docker Image -->
+<Modal
+	open={pullOpen}
+	title="Pull Docker Image"
+	subtitle="Downloads an OCI image directly via /var/run/docker.sock (pin explicit tags recommended)."
+	onclose={() => (pullOpen = false)}
+>
+	<form id="pull-docker-image-form" onsubmit={handlePullImage} class="space-y-3 text-xs">
+		<label class="block space-y-1.5 font-medium">
+			<span>Image Reference</span>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input
+				type="text"
+				required
+				autofocus
+				bind:value={pullImageRef}
+				placeholder="redis:7.4-alpine"
+				class="vp-input w-full font-mono"
+			/>
+		</label>
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (pullOpen = false)}>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="pull-docker-image-form" class="vp-btn vp-btn-primary" disabled={pulling}>
+			<Download size={14} />
+			{pulling ? 'Pulling…' : 'Pull Image'}
+		</button>
+	{/snippet}
+</Modal>
 
 <!-- Native <dialog> Modal: Image CVE & Supply-Chain Report -->
 <Modal

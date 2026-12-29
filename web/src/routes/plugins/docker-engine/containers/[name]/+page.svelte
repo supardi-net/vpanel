@@ -1,18 +1,54 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
+	import {
+		inspectLiveDockerContainer,
+		type LiveDockerContainerInspect
+	} from '#lib/api/client';
 	import type { DockerContainer } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { ArrowLeft, Eye, EyeOff, FileText, KeyRound, Plus, RotateCw, Save, Shield, Trash2 } from '@lucide/svelte';
+	import {
+		ArrowLeft,
+		Eye,
+		EyeOff,
+		FileText,
+		HardDrive,
+		KeyRound,
+		Plus,
+		RotateCw,
+		Save,
+		Shield,
+		Trash2
+	} from '@lucide/svelte';
 
 	const nameParam = $derived(decodeURIComponent(page.params.name ?? ''));
 	const container = $derived(
 		panelStore.docker.containers.find((c) => c.name === nameParam) ?? null
 	);
 
-	let activeTab = $state<'logs' | 'env' | 'limits'>('logs');
+	let activeTab = $state<'logs' | 'env' | 'mounts' | 'limits'>('logs');
 	let revealSecrets = $state(false);
+	let inspectData = $state<LiveDockerContainerInspect | null>(null);
+	let loadingInspect = $state(false);
+
+	async function loadLiveInspect() {
+		if (!container || panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		loadingInspect = true;
+		inspectData = await inspectLiveDockerContainer(
+			panelStore.liveApiBase,
+			container.id,
+			untrack(() => panelStore.liveNodeId())
+		);
+		loadingInspect = false;
+	}
+
+	$effect(() => {
+		if ((activeTab === 'mounts' || activeTab === 'env') && container && panelStore.backendMode === 'live') {
+			untrack(() => void loadLiveInspect());
+		}
+	});
 	let newEnvKey = $state('');
 	let newEnvVal = $state('');
 
@@ -100,7 +136,8 @@
 		>
 			{#each [
 				{ id: 'logs', label: 'Live Logs', icon: FileText },
-				{ id: 'env', label: `Env & Secrets (${container.envVars.length})`, icon: KeyRound },
+				{ id: 'env', label: `Env & Secrets (${inspectData ? inspectData.env.length : container.envVars.length})`, icon: KeyRound },
+				{ id: 'mounts', label: `Mounts & Networks`, icon: HardDrive },
 				{ id: 'limits', label: 'Limits & Security', icon: Shield }
 			] as tab (tab.id)}
 				<button
@@ -127,6 +164,53 @@
 				{#each container.logs as line, idx (idx)}
 					<div class="py-0.5">{line}</div>
 				{/each}
+			</div>
+		{:else if activeTab === 'mounts'}
+			<div class="space-y-4">
+				<div class="vp-card p-4 text-xs space-y-2">
+					<div class="flex items-center justify-between">
+						<h4 class="font-semibold">Live Container Mounts &amp; Networks</h4>
+						{#if panelStore.backendMode === 'live'}
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+								disabled={loadingInspect}
+								onclick={() => void loadLiveInspect()}
+							>
+								<RotateCw size={12} class={loadingInspect ? 'animate-spin' : ''} />
+								Inspect
+							</button>
+						{/if}
+					</div>
+					{#if inspectData}
+						<div class="flex flex-wrap gap-2">
+							<Badge tone="info">User: {inspectData.user || 'root'}</Badge>
+							<Badge tone="neutral">Restart: {inspectData.restartPolicy}</Badge>
+							{#each inspectData.networks as net (net)}
+								<Badge tone="ok">Net: {net}</Badge>
+							{/each}
+						</div>
+						<div class="space-y-1.5 pt-2">
+							{#if inspectData.mounts.length === 0}
+								<p style="color: var(--text-muted);">No mounted volumes or bind mounts.</p>
+							{:else}
+								{#each inspectData.mounts as m, idx (idx)}
+									<div
+										class="rounded-lg border p-2.5 font-mono text-[11px]"
+										style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+									>
+										<span class="font-semibold">{m.destination}</span>
+										<span style="color: var(--text-muted);"> ← {m.source} ({m.type}, {m.rw ? 'rw' : 'ro'})</span>
+									</div>
+								{/each}
+							{/if}
+						</div>
+					{:else}
+						<p style="color: var(--text-secondary);">
+							Networks: <span class="font-mono">vpanel-fleet</span> · Mounts inspected live from <code class="font-mono">/var/run/docker.sock</code> when connected to a live daemon.
+						</p>
+					{/if}
+				</div>
 			</div>
 		{:else if activeTab === 'env'}
 			<div class="space-y-4">
