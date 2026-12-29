@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { loginLive } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import BrandLogo from '#lib/components/ui/BrandLogo.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Fingerprint, KeyRound, Lock, ShieldCheck } from '@lucide/svelte';
 
@@ -82,10 +83,10 @@
 		<!-- Brand Header -->
 		<div class="text-center space-y-2">
 			<div
-				class="mx-auto flex size-12 items-center justify-center rounded-2xl border font-mono text-base font-bold"
-				style="background: var(--text-primary); color: var(--bg-canvas); border-color: var(--border-strong);"
+				class="mx-auto flex size-12 items-center justify-center rounded-2xl border shadow-sm"
+				style="background: #0B1324; color: #FFFFFF; border-color: var(--border-strong);"
 			>
-				vP
+				<BrandLogo size={34} />
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Sign in to vPanel</h1>
 			<p class="text-xs" style="color: var(--text-secondary);">

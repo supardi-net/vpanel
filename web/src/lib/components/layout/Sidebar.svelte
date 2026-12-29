@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import BrandLogo from '#lib/components/ui/BrandLogo.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
@@ -120,10 +121,10 @@
 				class="flex items-center gap-2.5"
 			>
 				<div
-					class="flex size-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold"
-					style="background: var(--text-primary); color: var(--bg-canvas); border-color: var(--border-strong);"
+					class="flex size-7 shrink-0 items-center justify-center rounded-lg border"
+					style="background: #0B1324; color: #FFFFFF; border-color: var(--border-strong);"
 				>
-					vP
+					<BrandLogo size={20} />
 				</div>
 				{#if !compact}
 					<div class="leading-none">

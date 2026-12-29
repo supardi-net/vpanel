@@ -8,9 +8,10 @@
 	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import BrandLogo from '#lib/components/ui/BrandLogo.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Copy, Globe, KeyRound, Lock, ShieldAlert, ShieldCheck } from '@lucide/svelte';
+	import { Copy, KeyRound, Lock, ShieldAlert, ShieldCheck } from '@lucide/svelte';
 
 	let identifier = $state('');
 	let password = $state('');
@@ -136,14 +137,14 @@
 		<!-- White-Label Hosting Brand -->
 		<div class="text-center space-y-2">
 			<div
-				class="mx-auto flex size-12 items-center justify-center rounded-2xl border"
-				style="background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);"
+				class="mx-auto flex size-12 items-center justify-center rounded-2xl border shadow-sm"
+				style="background: #0B1324; color: #FFFFFF; border-color: var(--border-strong);"
 			>
-				<Globe size={22} />
+				<BrandLogo size={34} />
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Customer Hosting Portal</h1>
 			<p class="text-xs" style="color: var(--text-secondary);">
-				Customer Portal · <span class="font-mono">{liveServerHost ?? panelStore.system.hostname}:{livePortalPort ?? panelStore.settings.customerPortalPort}</span> · Isolated cPanel Mode
+				Customer Portal · <span class="font-mono">{liveServerHost ?? panelStore.system.hostname}:{livePortalPort ?? panelStore.settings.customerPortalPort}</span> · Isolated Hosting Mode
 			</p>
 		</div>
 

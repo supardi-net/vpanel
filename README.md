@@ -1,11 +1,17 @@
-# vPanel
+<div align="center">
+  <img src="web/static/favicon.svg" alt="vPanel Logo" width="92" height="92" />
+  <h1>vPanel</h1>
+  <p><strong>Ultra-Lightweight Modular Rust VPS Control Panel &amp; Multi-Tenant Hosting Suite</strong></p>
 
-[![CI](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml)
-[![Security Scan](https://github.com/supardi-net/vpanel/actions/workflows/security.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/security.yml)
-[![Release](https://github.com/supardi-net/vpanel/actions/workflows/release.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+  <p>
+    <a href="https://github.com/supardi-net/vpanel/actions/workflows/ci.yml"><img src="https://github.com/supardi-net/vpanel/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/supardi-net/vpanel/actions/workflows/security.yml"><img src="https://github.com/supardi-net/vpanel/actions/workflows/security.yml/badge.svg" alt="Security Scan" /></a>
+    <a href="https://github.com/supardi-net/vpanel/actions/workflows/release.yml"><img src="https://github.com/supardi-net/vpanel/actions/workflows/release.yml/badge.svg" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  </p>
 
-> **English** | [Bahasa Indonesia](README.id.md)
+  <p><strong>English</strong> | <a href="README.id.md">Bahasa Indonesia</a></p>
+</div>
 
 **vPanel** is a modern, ultra-lightweight VPS Control Panel built with **Rust** + **SvelteKit SPA** following a **Micro-Core + Downloadable Signed Plugins** architecture.
 

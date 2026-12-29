@@ -21,6 +21,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
   - Menambahkan skeleton loader pada **Active Plugins** di `Sidebar` (baik mode penuh maupun mini icon-rail), **Active Plugin Widgets** di Dashboard (`/`), serta status `isHydratingLive` selama hidrasi awal daemon live agar tidak ada flash data mock/lama, lengkap dengan `aria-busy`, `inert`, live region `role="status"`, warna `color-mix(in oklab, ...)`, dukungan `forced-colors`, dan `prefers-reduced-motion`.
 
 ### Added
+- **Official Geometric Vector Logo & Complete Favicon Pack (`web/static/`, `BrandLogo.svelte`, `README.md`, `README.id.md`)**:
+  - Membuat logo SVG vektor simetri 6-lipat presisi tinggi ([logo.svg](web/static/logo.svg) `1.3 KB`, [favicon.svg](web/static/favicon.svg) `1.2 KB`), paket favicon lengkap (`favicon.ico` 16/32/48px, `favicon-32x32.png`, `apple-touch-icon.png` 180px, `icon-192.png`, `icon-512.png`, `site.webmanifest`), komponen `<BrandLogo />` di Sidebar & halaman Login Admin/Portal, serta memperbarui header hero `README.md` & `README.id.md`.
 - **Security Policy & Trivy IaC Compliance (`SECURITY.md`, `.trivyignore.yaml`, `deploy/docker/Dockerfile`)**:
   - Menambahkan kebijakan pelaporan kerentanan privat (`SECURITY.md`) lengkap dengan daftar versi yang didukung, SLA respons, serta cakupan keamanan kontrol panel & isolasi multi-tenant.
   - Mendokumentasikan dan menyelesaikan temuan Trivy IaC `DS-0002` secara terukur (khusus `deploy/docker/Dockerfile` sandbox multi-daemon VPS simulator) agar pemindaian kerentanan/secret/IaC lainnya tetap aktif 100%.
