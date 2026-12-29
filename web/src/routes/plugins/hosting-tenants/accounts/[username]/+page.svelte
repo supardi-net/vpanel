@@ -1,14 +1,17 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		Archive,
 		ArrowLeft,
 		CheckCircle2,
+		Copy,
 		Globe,
 		KeyRound,
+		Mail,
 		Plus,
 		ShieldCheck,
 		Trash2,
@@ -25,6 +28,32 @@
 
 	let activeTab = $state<'overview' | 'domains' | 'features'>('overview');
 	let newAddonDomain = $state('');
+	let resetModalOpen = $state(false);
+	let resetResult = $state<{
+		delivery: 'email' | 'manual-link';
+		resetUrl: string;
+		via: string;
+	} | null>(null);
+
+	function openResetModal() {
+		resetResult = null;
+		resetModalOpen = true;
+	}
+
+	function triggerReset() {
+		if (!tenant) return;
+		resetResult = panelStore.resetHostingTenantPassword(tenant.id);
+	}
+
+	async function copyResetUrl() {
+		if (!resetResult) return;
+		try {
+			await navigator.clipboard.writeText(resetResult.resetUrl);
+		} catch {
+			// headless fallback
+		}
+		toastStore.push('One-time reset link copied', { tone: 'ok' });
+	}
 
 	function pct(used: number, max: number): number {
 		return Math.min(100, Math.round((used / Math.max(1, max)) * 100));
@@ -74,8 +103,7 @@
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary text-xs"
-					onclick={() =>
-						toastStore.push(`Password reset link sent to ${tenant.ownerEmail}`, { tone: 'ok' })}
+					onclick={openResetModal}
 				>
 					<KeyRound size={13} />
 					Reset Password
@@ -336,4 +364,79 @@
 			</section>
 		{/if}
 	</div>
+
+	<!-- Smart Reset Password Modal (Uses Core System Mailer OR Manual Fallback Link) -->
+	<Modal
+		open={resetModalOpen}
+		title={`Reset Password — ${tenant.username}`}
+		subtitle={`Customer email: ${tenant.ownerEmail}`}
+		onclose={() => (resetModalOpen = false)}
+	>
+		<div class="space-y-4 text-xs">
+			{#if panelStore.isSystemMailerReady()}
+				<div
+					class="rounded-xl border p-3.5 flex items-start gap-2.5"
+					style="background: var(--ok-soft); border-color: transparent;"
+				>
+					<Mail size={15} class="mt-0.5 shrink-0" style="color: var(--ok);" />
+					<div>
+						<p class="font-semibold" style="color: var(--ok);">
+							Core System Outbound Mailer Active
+						</p>
+						<p class="mt-0.5" style="color: var(--text-secondary);">
+							Will email a single-use 30-minute reset link to <strong class="font-mono">{tenant.ownerEmail}</strong> via {panelStore.mailer.mode === 'local-mail-plugin' ? 'Local Mail Server Suite (127.0.0.1:587)' : `${panelStore.mailer.host}:${panelStore.mailer.port}`}.
+						</p>
+					</div>
+				</div>
+			{:else}
+				<div
+					class="rounded-xl border p-3.5 space-y-1.5"
+					style="background: var(--warn-soft); border-color: transparent;"
+				>
+					<p class="font-semibold" style="color: var(--warn);">
+						System Outbound SMTP Not Configured — Manual Link Fallback
+					</p>
+					<p style="color: var(--text-secondary);">
+						vPanel uses one central SMTP mailer for Core &amp; all plugins. You can configure Resend/SES/local Mail Server in <a href="/settings/notifications" class="underline font-medium">Settings → Alerts &amp; Notifications</a>, or generate a copyable one-time link below to send via WhatsApp/Telegram.
+					</p>
+				</div>
+			{/if}
+
+			{#if resetResult}
+				<div class="vp-card-subtle p-3.5 space-y-2">
+					<p class="font-semibold">
+						{resetResult.delivery === 'email'
+							? `Reset email dispatched via ${resetResult.via}`
+							: 'One-Time Password Reset Link (expires in 30 mins)'}
+					</p>
+					<div class="flex items-center gap-2">
+						<input
+							type="text"
+							readonly
+							class="vp-input flex-1 font-mono text-[11px]"
+							value={resetResult.resetUrl}
+						/>
+						<button type="button" class="vp-btn vp-btn-secondary shrink-0 text-xs" onclick={() => void copyResetUrl()}>
+							<Copy size={12} />
+							Copy
+						</button>
+					</div>
+				</div>
+			{/if}
+		</div>
+
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (resetModalOpen = false)}>
+				Close
+			</button>
+			{#if !resetResult}
+				<button type="button" class="vp-btn vp-btn-primary" onclick={triggerReset}>
+					<KeyRound size={13} />
+					{panelStore.isSystemMailerReady()
+						? 'Send Reset Email Now'
+						: 'Generate One-Time Reset Link'}
+				</button>
+			{/if}
+		{/snippet}
+	</Modal>
 {/if}

@@ -29,6 +29,7 @@ import type {
 	S3BackupData,
 	ServerNodeState,
 	SshKey,
+	SystemMailerConfig,
 	SystemService,
 	SystemSummary
 } from './types';
@@ -1735,6 +1736,17 @@ export const INITIAL_OS_UPDATES: OsPackageUpdate[] = [
 	}
 ];
 
+export const INITIAL_SYSTEM_MAILER: SystemMailerConfig = {
+	mode: 'disabled',
+	providerPreset: 'resend',
+	host: 'smtp.resend.com',
+	port: 587,
+	encryption: 'starttls',
+	username: 'resend',
+	fromAddress: 'noreply@vpanel.dev',
+	fromName: 'vPanel Control Plane'
+};
+
 export const INITIAL_ALERT_CHANNELS: AlertChannel[] = [
 	{
 		id: 'alrt-1',
@@ -3337,6 +3349,7 @@ export function createBlankServerNode(input: {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		mailer: structuredClone(INITIAL_SYSTEM_MAILER),
 		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
 		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
@@ -3400,6 +3413,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		mailer: structuredClone(INITIAL_SYSTEM_MAILER),
 		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
 		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: structuredClone(INITIAL_SETTINGS),
@@ -3520,6 +3534,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES).slice(0, 1),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		mailer: structuredClone(INITIAL_SYSTEM_MAILER),
 		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
 		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
@@ -3621,6 +3636,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		mailer: structuredClone(INITIAL_SYSTEM_MAILER),
 		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
 		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
@@ -3733,6 +3749,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		mailer: structuredClone(INITIAL_SYSTEM_MAILER),
 		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
 		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {

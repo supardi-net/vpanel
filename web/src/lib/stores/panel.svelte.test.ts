@@ -230,5 +230,15 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		);
 		const rotated = panelStore.rotateHostingBillingKey();
 		expect(rotated).toMatch(/^vp_whm_/);
+
+		// Core System Mailer: disabled -> manual fallback link; enabled -> direct email delivery
+		expect(panelStore.isSystemMailerReady()).toBe(false);
+		const manualReset = panelStore.resetHostingTenantPassword(tenant!.id);
+		expect(manualReset?.delivery).toBe('manual-link');
+
+		panelStore.updateSystemMailer({ mode: 'local-mail-plugin' });
+		expect(panelStore.isSystemMailerReady()).toBe(true);
+		const emailReset = panelStore.resetHostingTenantPassword(tenant!.id);
+		expect(emailReset?.delivery).toBe('email');
 	});
 });

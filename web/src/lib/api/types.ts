@@ -259,6 +259,18 @@ export interface OsPackageUpdate {
 	sizeKb: number;
 }
 
+export interface SystemMailerConfig {
+	mode: 'disabled' | 'external-smtp' | 'local-mail-plugin';
+	providerPreset: 'resend' | 'ses' | 'postmark' | 'brevo' | 'custom';
+	host: string;
+	port: number;
+	encryption: 'starttls' | 'tls';
+	username: string;
+	fromAddress: string;
+	fromName: string;
+	lastTested?: string;
+}
+
 export interface AlertChannel {
 	id: string;
 	name: string;
@@ -965,6 +977,7 @@ export interface ServerNodeState {
 	auditLogs: AuditLogEntry[];
 	osUpdates: OsPackageUpdate[];
 	alertChannels: AlertChannel[];
+	mailer: SystemMailerConfig;
 	ftpAccounts: FtpAccount[];
 	deployWebhooks: DeployWebhook[];
 	settings: PanelSettings;

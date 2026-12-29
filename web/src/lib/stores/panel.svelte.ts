@@ -60,12 +60,13 @@ import type {
 	ServerConnectionMode,
 	ServerNodeState,
 	SshKey,
+	SystemMailerConfig,
 	SystemService,
 	SystemSummary
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v15';
+const STORAGE_KEY = 'vpanel:mock-state:v16';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -160,6 +161,7 @@ class PanelStore {
 	auditLogs = $derived<AuditLogEntry[]>(this.activeServer.auditLogs);
 	osUpdates = $derived<OsPackageUpdate[]>(this.activeServer.osUpdates);
 	alertChannels = $derived<AlertChannel[]>(this.activeServer.alertChannels);
+	mailer = $derived<SystemMailerConfig>(this.activeServer.mailer);
 	ftpAccounts = $derived<FtpAccount[]>(this.activeServer.ftpAccounts);
 	deployWebhooks = $derived<DeployWebhook[]>(this.activeServer.deployWebhooks);
 	pendingSecurityOsUpdatesCount = $derived(
@@ -3329,6 +3331,114 @@ class PanelStore {
 			description: `${log.account} · HTTP 200 OK`,
 			tone: 'ok'
 		});
+	}
+
+	// ==================== SYSTEM OUTBOUND TRANSACTIONAL MAILER ====================
+
+	isSystemMailerReady(): boolean {
+		const m = this.mailer;
+		if (m.mode === 'disabled') return false;
+		if (m.mode === 'local-mail-plugin') {
+			return this.plugins.some(
+				(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
+			);
+		}
+		return Boolean(m.host.trim() && m.fromAddress.trim());
+	}
+
+	updateSystemMailer(patch: Partial<SystemMailerConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			mailer: { ...srv.mailer, ...patch }
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'system',
+			`Updated System Outbound Mailer (mode: ${this.mailer.mode})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push('System Outbound Mailer saved', {
+			description:
+				this.mailer.mode === 'disabled'
+					? 'Manual reset links will be generated instead of emails.'
+					: this.mailer.mode === 'local-mail-plugin'
+						? 'Using local Mail Server Suite (127.0.0.1:587).'
+						: `Using external SMTP ${this.mailer.host}:${this.mailer.port}.`,
+			tone: 'ok'
+		});
+	}
+
+	sendSystemTestEmail(recipient: string) {
+		if (!this.isSystemMailerReady()) {
+			toastStore.push('System Mailer is not active', {
+				description: 'Configure External SMTP or enable local Mail Server Suite first.',
+				tone: 'warn'
+			});
+			return;
+		}
+		const target = recipient.trim() || 'admin@vpanel.dev';
+		this.updateActive((srv) => ({
+			...srv,
+			mailer: { ...srv.mailer, lastTested: `Today, ${nowHHMM()}` }
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'system',
+			`Sent transactional test email to ${target} via ${this.mailer.mode}`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Test email delivered to ${target}`, {
+			description:
+				this.mailer.mode === 'local-mail-plugin'
+					? 'Dispatched via local Postfix (127.0.0.1:587).'
+					: `Dispatched via ${this.mailer.host}:${this.mailer.port} (${this.mailer.encryption.toUpperCase()}).`,
+			tone: 'ok'
+		});
+	}
+
+	resetHostingTenantPassword(tenantId: string): {
+		delivery: 'email' | 'manual-link';
+		resetUrl: string;
+		via: string;
+	} | null {
+		const target = this.hosting.tenants.find((t) => t.id === tenantId);
+		if (!target) return null;
+		const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2, 10);
+		const resetUrl = `https://${this.system.hostname}:${this.settings.panelPort}/login?reset=${token}&user=${encodeURIComponent(target.username)}`;
+
+		if (this.isSystemMailerReady()) {
+			const via =
+				this.mailer.mode === 'local-mail-plugin'
+					? 'Local Mail Server Suite (127.0.0.1:587)'
+					: `${this.mailer.host}:${this.mailer.port}`;
+			this.logActivity(
+				this.activeServerId,
+				'security',
+				`Emailed password reset link to ${target.ownerEmail} via ${via}`,
+				'ok'
+			);
+			this.persist();
+			toastStore.push(`Reset email sent to ${target.ownerEmail}`, {
+				description: `Dispatched via ${via} (expires in 30 mins).`,
+				tone: 'ok'
+			});
+			return { delivery: 'email', resetUrl, via };
+		}
+
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Generated one-time manual password reset link for ${target.username} (SMTP disabled)`,
+			'info'
+		);
+		this.persist();
+		toastStore.push(`One-time reset link generated for ${target.username}`, {
+			description: 'System SMTP is disabled — copy and send link manually.',
+			tone: 'info'
+		});
+		return { delivery: 'manual-link', resetUrl, via: 'Manual Copy (SMTP Disabled)' };
 	}
 
 	// ==================== ENTERPRISE AUTH, SESSIONS, TOKENS, OS UPDATES & ALERTS ====================

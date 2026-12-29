@@ -617,6 +617,14 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByRole('button', { name: /Create Migration Archive/i }).click();
 		await expect(page.getByRole('main').getByText(/cpmove-e2e_client/)).toBeVisible();
 
+		// Smart Reset Password modal uses fallback link when SMTP disabled
+		await page.getByRole('button', { name: /Reset Password/i }).click();
+		const resetDialog = page.locator('dialog[open]');
+		await expect(resetDialog).toContainText('Manual Link Fallback');
+		await resetDialog.getByRole('button', { name: /Generate One-Time Reset Link/i }).click();
+		await expect(resetDialog).toContainText('One-Time Password Reset Link');
+		await resetDialog.getByRole('button', { name: /^Close$/i }).click();
+
 		await page.getByRole('tab', { name: /Domains/i }).click();
 		await page.getByLabel('New addon domain').fill('shop.e2eclient.id');
 		await page.getByRole('button', { name: /Add Addon Domain/i }).click();
