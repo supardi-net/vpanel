@@ -502,11 +502,11 @@ pub fn render_site_conf(
     out
 }
 
-fn scaffold_static_site(sites_root: &Path, domain: &str) -> PathBuf {
-    let dir = sites_root.join(domain);
-    let _ = fs::create_dir_all(&dir);
+fn scaffold_static_dir(dir: &Path, domain: &str) {
+    let _ = fs::create_dir_all(dir);
     let index = dir.join("index.html");
-    if !index.exists() {
+    let index_htm = dir.join("index.htm");
+    if !index.exists() && !index_htm.exists() {
         let html = format!(
             r#"<!doctype html>
 <html lang="en">
@@ -536,6 +536,11 @@ fn scaffold_static_site(sites_root: &Path, domain: &str) -> PathBuf {
         );
         let _ = fs::write(&index, html);
     }
+}
+
+fn scaffold_static_site(sites_root: &Path, domain: &str) -> PathBuf {
+    let dir = sites_root.join(domain);
+    scaffold_static_dir(&dir, domain);
     dir
 }
 
@@ -617,7 +622,7 @@ async fn create_site_handler(
     let upstream = if site_type == "static" {
         let provided = req.upstream.as_deref().unwrap_or("").trim();
         if provided.starts_with('/') && validate_upstream(provided).is_ok() {
-            let _ = fs::create_dir_all(provided);
+            scaffold_static_dir(Path::new(provided), &domain);
             provided.to_string()
         } else {
             scaffold_static_site(&state.sites_root, &domain)
