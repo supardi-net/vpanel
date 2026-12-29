@@ -1,8 +1,10 @@
 <script lang="ts">
 	import type { BackupSnapshot } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import HoldToConfirmButton from '#lib/components/ui/HoldToConfirmButton.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { RotateCcw, Trash2 } from '@lucide/svelte';
@@ -71,7 +73,19 @@
 									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
 									aria-label="Prune snapshot {snap.shortId}"
-									onclick={() => panelStore.removeBackupSnapshot(snap.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Delete Encrypted Backup Snapshot?',
+											description:
+												'Permanently prunes this encrypted snapshot from the backup repository.',
+											target: `${snap.shortId} (${snap.policyName} · ${snap.sizeMb} MB)`,
+											consequence:
+												'Once pruned, this point-in-time recovery snapshot cannot be restored.',
+											confirmLabel: 'Hold to Prune Snapshot',
+											mode: 'hold'
+										});
+										if (ok) panelStore.removeBackupSnapshot(snap.id);
+									}}
 								>
 									<Trash2 size={14} />
 								</button>
@@ -115,9 +129,17 @@
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (restoring = null)}>
 			{t('common.cancel')}
 		</button>
-		<button type="button" class="vp-btn vp-btn-primary" onclick={confirmRestore}>
-			<RotateCcw size={14} />
-			Start Restore
-		</button>
+		{#if restoreMode === 'original'}
+			<HoldToConfirmButton
+				label="Hold to Overwrite Live Files"
+				tone="danger"
+				onconfirm={confirmRestore}
+			/>
+		{:else}
+			<button type="button" class="vp-btn vp-btn-primary" onclick={confirmRestore}>
+				<RotateCcw size={14} />
+				Start Restore
+			</button>
+		{/if}
 	{/snippet}
 </Modal>

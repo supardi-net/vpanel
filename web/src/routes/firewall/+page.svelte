@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Lock, Plus, Power, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/svelte';
 
@@ -202,7 +203,21 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label="{t('common.delete')} rule {rule.port}"
-										onclick={() => panelStore.deleteFirewallRule(rule.id)}
+										onclick={async () => {
+											const isCrucialPort = /\b(80|443|2083|8443|22|5432|3306)\b/.test(rule.port);
+											const ok = await confirmStore.ask({
+												title: 'Delete Firewall Rule?',
+												description:
+													'Removes this rule from the server firewall immediately, altering inbound/outbound traffic filtering.',
+												target: `${rule.action.toUpperCase()} ${rule.port}/${rule.protocol} (${rule.source})`,
+												consequence: isCrucialPort
+													? 'This rule governs a critical web/service port. Removing it may drop live user traffic.'
+													: undefined,
+												confirmLabel: isCrucialPort ? 'Hold to Delete Rule' : 'Delete Rule',
+												mode: isCrucialPort ? 'hold' : 'click'
+											});
+											if (ok) panelStore.deleteFirewallRule(rule.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

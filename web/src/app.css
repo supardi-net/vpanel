@@ -104,6 +104,10 @@ dialog.vp-dialog.vp-dialog-lg {
 	max-width: min(94vw, 52rem);
 }
 
+dialog.vp-dialog.vp-dialog-sm {
+	max-width: min(92vw, 29rem);
+}
+
 dialog.vp-dialog[open] {
 	display: flex;
 	flex-direction: column;
@@ -224,6 +228,100 @@ dialog::backdrop {
 	.vp-btn-danger:hover:not(:disabled) {
 		background: var(--danger);
 		color: #ffffff;
+	}
+
+	.vp-btn-warn {
+		background: var(--warn-soft);
+		color: var(--warn);
+		border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+	}
+
+	.vp-btn-warn:hover:not(:disabled) {
+		background: var(--warn);
+		color: #ffffff;
+	}
+
+	/* Hold-to-Confirm tactile progress button for crucial/irreversible actions */
+	.vp-hold-btn {
+		position: relative;
+		overflow: hidden;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		min-height: 2.35rem;
+		padding: 0.48rem 1rem;
+		border-radius: 0.5rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		border: 1px solid transparent;
+		user-select: none;
+		-webkit-user-select: none;
+		touch-action: pan-y;
+		transition:
+			transform 0.12s ease,
+			box-shadow 0.15s ease,
+			border-color 0.15s ease,
+			background-color 0.15s ease,
+			color 0.15s ease;
+	}
+
+	.vp-hold-btn-danger {
+		background: var(--danger-soft);
+		color: var(--danger);
+		border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+	}
+
+	.vp-hold-btn-danger:hover:not(:disabled) {
+		border-color: var(--danger);
+	}
+
+	.vp-hold-btn-danger.is-holding,
+	.vp-hold-btn-danger.is-completed {
+		color: #ffffff;
+		border-color: var(--danger);
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 24%, transparent);
+		transform: scale(0.985);
+	}
+
+	.vp-hold-btn-warn {
+		background: var(--warn-soft);
+		color: var(--warn);
+		border-color: color-mix(in srgb, var(--warn) 42%, transparent);
+	}
+
+	.vp-hold-btn-warn:hover:not(:disabled) {
+		border-color: var(--warn);
+	}
+
+	.vp-hold-btn-warn.is-holding,
+	.vp-hold-btn-warn.is-completed {
+		color: #ffffff;
+		border-color: var(--warn);
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 24%, transparent);
+		transform: scale(0.985);
+	}
+
+	.vp-hold-fill {
+		position: absolute;
+		inset: 0;
+		transform-origin: left center;
+		pointer-events: none;
+		z-index: 0;
+		will-change: transform;
+	}
+
+	.vp-hold-btn-danger .vp-hold-fill {
+		background: var(--danger);
+	}
+
+	.vp-hold-btn-warn .vp-hold-fill {
+		background: var(--warn);
+	}
+
+	.vp-hold-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
 	}
 }
 

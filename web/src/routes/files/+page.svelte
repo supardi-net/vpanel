@@ -11,6 +11,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -312,6 +313,21 @@
 	}
 
 	async function handleDeleteEntry(entry: FileEntry) {
+		const isDir = entry.type === 'dir';
+		const ok = await confirmStore.ask({
+			title: isDir ? 'Delete Directory Permanently?' : 'Delete File Permanently?',
+			description: isDir
+				? 'This permanently deletes the directory and everything inside it from disk.'
+				: 'This permanently deletes the selected file from disk.',
+			target: entry.path,
+			consequence: isDir
+				? 'Recursive directory deletion cannot be undone. Make sure a recent backup exists.'
+				: 'Deleted files cannot be recovered from a recycle bin.',
+			confirmLabel: isDir ? 'Hold to Delete Folder' : 'Delete File',
+			mode: isDir ? 'hold' : 'click'
+		});
+		if (!ok) return;
+
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
 			const res = await deleteLiveFile(
 				panelStore.liveApiBase,
@@ -660,7 +676,16 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label={`Delete ${acc.username}`}
-										onclick={() => panelStore.removeFtpAccount(acc.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Delete SFTP / FTPS Account?',
+												description:
+													'Removes login access for this chrooted file transfer account. Existing files on disk remain intact.',
+												target: `${acc.username} (${acc.rootDirectory})`,
+												confirmLabel: 'Delete Account'
+											});
+											if (ok) panelStore.removeFtpAccount(acc.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

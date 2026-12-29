@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Plus, ShieldAlert, Unlock } from '@lucide/svelte';
 
@@ -78,7 +79,17 @@
 									<button
 										type="button"
 										class="vp-btn vp-btn-secondary text-xs"
-										onclick={() => panelStore.unbanIp(ban.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Unban IP Address?',
+												description:
+													'Removes the kernel firewall drop rule and allows traffic from this IP address again.',
+												target: `${ban.ip} (jail: ${ban.jail})`,
+												confirmLabel: 'Unban IP',
+												tone: 'warn'
+											});
+											if (ok) panelStore.unbanIp(ban.id);
+										}}
 									>
 										<Unlock size={13} />
 										Unban

@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { FileText, Play, Plus, Power, Trash2 } from '@lucide/svelte';
 
@@ -141,7 +142,16 @@
 									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
 									aria-label="{t('common.delete')} {job.name}"
-									onclick={() => panelStore.deleteCronJob(job.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Delete Cron Job?',
+											description:
+												'Removes this scheduled task from crontab. Automated executions will stop immediately.',
+											target: `${job.name} (${job.schedule})`,
+											confirmLabel: 'Delete Job'
+										});
+										if (ok) panelStore.deleteCronJob(job.id);
+									}}
 								>
 									<Trash2 size={14} />
 								</button>

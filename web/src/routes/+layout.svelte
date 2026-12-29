@@ -5,6 +5,7 @@
 	import CommandPalette from '#lib/components/layout/CommandPalette.svelte';
 	import Sidebar from '#lib/components/layout/Sidebar.svelte';
 	import Topbar from '#lib/components/layout/Topbar.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import PageSkeleton from '#lib/components/ui/PageSkeleton.svelte';
 	import ToastRegion from '#lib/components/ui/ToastRegion.svelte';
 	import { i18n } from '#lib/i18n/index.svelte';
@@ -124,4 +125,5 @@
 	<CommandPalette open={paletteOpen} onclose={() => (paletteOpen = false)} />
 {/if}
 
+<ConfirmDialog />
 <ToastRegion />

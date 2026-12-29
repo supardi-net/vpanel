@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		Download,
@@ -55,6 +56,17 @@
 
 	async function handleUninstall() {
 		if (!plugin) return;
+		const ok = await confirmStore.ask({
+			title: `Uninstall ${plugin.name}?`,
+			description:
+				'Stops Postfix, Dovecot, and Rspamd plugin services and removes the Mail Server .vpkg package.',
+			target: `${plugin.name} (v${plugin.version})`,
+			consequence:
+				'Inbound and outbound mail delivery managed by this plugin will stop immediately.',
+			confirmLabel: 'Hold to Uninstall',
+			mode: 'hold'
+		});
+		if (!ok) return;
 		await panelStore.uninstallPlugin(plugin.id);
 		await goto('/plugins');
 	}

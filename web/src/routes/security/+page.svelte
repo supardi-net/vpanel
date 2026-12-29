@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { SecurityAuditCheck } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		CheckCircle2,
@@ -61,7 +62,19 @@
 		newPanelCidr = '';
 	}
 
-	function removePanelAllowCidr(cidr: string) {
+	async function removePanelAllowCidr(cidr: string) {
+		const isLast = sec.panelIpAllowlist.length <= 1;
+		const ok = await confirmStore.ask({
+			title: 'Remove Allowed Panel CIDR?',
+			description:
+				'IP addresses in this range will no longer be explicitly allowlisted for Admin Control Plane access.',
+			target: cidr,
+			consequence: isLast
+				? 'Removing the last allowlisted CIDR range may change your admin panel access policy.'
+				: undefined,
+			confirmLabel: 'Remove CIDR'
+		});
+		if (!ok) return;
 		panelStore.updateHostSecurity({
 			panelIpAllowlist: sec.panelIpAllowlist.filter((x) => x !== cidr)
 		});

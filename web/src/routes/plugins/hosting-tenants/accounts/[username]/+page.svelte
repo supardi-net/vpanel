@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -334,7 +335,15 @@
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"
 								aria-label={`Remove ${dom}`}
-								onclick={() => panelStore.removeTenantAddonDomain(tenant.id, dom)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Remove Addon Domain?',
+										description: `Detaches addon domain from customer account ${tenant.username}.`,
+										target: dom,
+										confirmLabel: 'Remove Domain'
+									});
+									if (ok) panelStore.removeTenantAddonDomain(tenant.id, dom);
+								}}
 							>
 								<Trash2 size={13} style="color: var(--danger);" />
 							</button>

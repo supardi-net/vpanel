@@ -2,6 +2,7 @@
 	import type { DockerImage } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowUpCircle,
@@ -58,7 +59,19 @@
 				type="button"
 				class="vp-btn vp-btn-danger"
 				disabled={reclaimableMb === 0}
-				onclick={() => panelStore.pruneDockerUnused()}
+				onclick={async () => {
+					const ok = await confirmStore.ask({
+						title: 'Prune Unused Docker Images & Volumes?',
+						description:
+							'Permanently removes all dangling/unused images and unmounted Docker volumes to reclaim disk space.',
+						target: `${reclaimableMb} MB reclaimable`,
+						consequence:
+							'Data stored in unattached volumes will be permanently erased and cannot be recovered.',
+						confirmLabel: 'Hold to Prune All',
+						mode: 'hold'
+					});
+					if (ok) panelStore.pruneDockerUnused();
+				}}
 			>
 				<Trash2 size={14} />
 				Prune Unused ({reclaimableMb} MB)

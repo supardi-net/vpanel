@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Box, ChevronRight, Play, Plus, RotateCw, ShieldCheck, Square, Trash2 } from '@lucide/svelte';
 
@@ -161,7 +162,17 @@
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
 									aria-label="Stop {c.name}"
-									onclick={() => panelStore.controlDockerContainer(c.id, 'stop')}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Stop Docker Container?',
+											description:
+												'Sends SIGTERM to stop this running container. Active requests handled by it will be interrupted.',
+											target: `${c.name} (${c.image})`,
+											confirmLabel: 'Stop Container',
+											tone: 'warn'
+										});
+										if (ok) panelStore.controlDockerContainer(c.id, 'stop');
+									}}
 								>
 									<Square size={14} />
 								</button>
@@ -180,7 +191,19 @@
 								class="vp-btn vp-btn-ghost p-1.5"
 								style="color: var(--danger);"
 								aria-label="Remove {c.name}"
-								onclick={() => panelStore.controlDockerContainer(c.id, 'remove')}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Remove Docker Container Permanently?',
+										description:
+											'Stops and deletes this container along with any writable container layer not stored on a named volume.',
+										target: `${c.name} (${c.image})`,
+										consequence:
+											'Unsaved container filesystem changes will be permanently lost.',
+										confirmLabel: 'Hold to Remove Container',
+										mode: 'hold'
+									});
+									if (ok) panelStore.controlDockerContainer(c.id, 'remove');
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

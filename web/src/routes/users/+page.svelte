@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -292,7 +293,21 @@
 								class="vp-btn vp-btn-ghost p-1.5"
 								style="color: var(--danger);"
 								aria-label="{t('common.delete')} {key.label}"
-								onclick={() => panelStore.deleteSshKey(key.id)}
+								onclick={async () => {
+									const isLastKey = panelStore.sshKeys.length <= 1;
+									const ok = await confirmStore.ask({
+										title: 'Remove Authorized SSH Key?',
+										description:
+											'Revokes SSH login access for this public key from ~/.ssh/authorized_keys.',
+										target: `${key.label} (${key.username})`,
+										consequence: isLastKey
+											? 'This is the last registered SSH key on this node. Removing it with SSH password login disabled may lock out SSH access.'
+											: undefined,
+										confirmLabel: isLastKey ? 'Hold to Remove Last Key' : 'Remove Key',
+										mode: isLastKey ? 'hold' : 'click'
+									});
+									if (ok) panelStore.deleteSshKey(key.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>
@@ -362,7 +377,16 @@
 										<button
 											type="button"
 											class="vp-btn vp-btn-danger px-2.5 py-1 text-xs"
-											onclick={() => panelStore.revokeSession(ses.id)}
+											onclick={async () => {
+												const ok = await confirmStore.ask({
+													title: 'Revoke Active Session?',
+													description:
+														'Immediately signs out this browser session and invalidates its session cookie.',
+													target: `${ses.username} · ${ses.device} (${ses.ip})`,
+													confirmLabel: 'Revoke Session'
+												});
+												if (ok) panelStore.revokeSession(ses.id);
+											}}
 										>
 											<LogOut size={12} />
 											Revoke
@@ -434,7 +458,16 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label={`Revoke ${tok.name}`}
-										onclick={() => panelStore.revokeApiToken(tok.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Revoke API Token?',
+												description:
+													'Any CI/CD pipeline or automation script using this bearer token will immediately receive HTTP 401.',
+												target: `${tok.name} (${tok.prefix})`,
+												confirmLabel: 'Revoke Token'
+											});
+											if (ok) panelStore.revokeApiToken(tok.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

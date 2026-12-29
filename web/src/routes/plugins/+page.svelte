@@ -4,6 +4,7 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowUpCircle,
@@ -118,9 +119,33 @@
 		void panelStore.installPlugin(id);
 	}
 
-	function handleUninstallConfirm(id: string) {
+	async function handleUninstallConfirm(id: string) {
+		const targetPlugin = panelStore.getPlugin(id);
 		inspectingId = null;
-		void panelStore.uninstallPlugin(id);
+		const ok = await confirmStore.ask({
+			title: `Uninstall ${targetPlugin?.name ?? id}?`,
+			description:
+				'Stops the plugin sidecar daemon and removes its signed .vpkg package from this server node.',
+			target: targetPlugin ? `${targetPlugin.name} (v${targetPlugin.version})` : id,
+			consequence:
+				'All management UI routes and sidecar APIs for this plugin will become unavailable immediately.',
+			confirmLabel: 'Hold to Uninstall',
+			mode: 'hold'
+		});
+		if (ok) void panelStore.uninstallPlugin(id);
+	}
+
+	async function handleRollbackConfirm(plugin: PluginManifest) {
+		if (!plugin.previousVersion) return;
+		const ok = await confirmStore.ask({
+			title: `Rollback ${plugin.name}?`,
+			description:
+				'Atomically restores the previous plugin release snapshot and restarts the sidecar.',
+			target: `v${plugin.version} → v${plugin.previousVersion}`,
+			confirmLabel: `Rollback to v${plugin.previousVersion}`,
+			tone: 'warn'
+		});
+		if (ok) void panelStore.rollbackPlugin(plugin.id);
 	}
 </script>
 
@@ -341,7 +366,7 @@
 									type="button"
 									class="inline-flex items-center gap-1 font-semibold hover:underline"
 									style="color: var(--warn);"
-									onclick={() => void panelStore.rollbackPlugin(plugin.id)}
+									onclick={() => void handleRollbackConfirm(plugin)}
 								>
 									<RotateCcw size={11} />
 									Rollback

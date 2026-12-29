@@ -3,6 +3,7 @@
 	import type { HostingTenant } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		CheckCircle2,
@@ -278,7 +279,19 @@
 									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
 									aria-label={`Terminate ${tenant.username}`}
-									onclick={() => panelStore.removeHostingTenant(tenant.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Terminate Customer Hosting Account?',
+											description:
+												'Permanently deletes this Linux tenant, its web files, PHP-FPM pool, databases, and email accounts.',
+											target: `${tenant.username} (${tenant.primaryDomain})`,
+											consequence:
+												'This termination is irreversible and wipes all customer data from this node.',
+											confirmLabel: 'Hold to Terminate Account',
+											mode: 'hold'
+										});
+										if (ok) panelStore.removeHostingTenant(tenant.id);
+									}}
 								>
 									<Trash2 size={14} />
 								</button>

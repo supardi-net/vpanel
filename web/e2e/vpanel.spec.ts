@@ -156,6 +156,19 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		await page.goto('/plugins/mail-suite');
 		await page.getByRole('button', { name: /Uninstall/i }).click();
+		// Crucial action requires Hold-to-Confirm: quick click must NOT uninstall!
+		const uninstallDialog = page.locator('dialog[open]');
+		await expect(uninstallDialog).toContainText('Crucial Action');
+		const holdUninstallBtn = uninstallDialog.getByRole('button', { name: /Hold to Uninstall/i });
+		await holdUninstallBtn.click();
+		await expect(uninstallDialog).toContainText(/Released too early/i);
+		// Press and hold for ~2s to complete uninstall
+		const box = await holdUninstallBtn.boundingBox();
+		expect(box).not.toBeNull();
+		await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+		await page.mouse.down();
+		await page.waitForTimeout(2000);
+		await page.mouse.up();
 		await expect(page).toHaveURL(/\/plugins$/);
 		await expect(page.locator('aside nav a', { hasText: 'Mail Server' })).toHaveCount(0);
 	});
@@ -369,6 +382,9 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		const bannedRow = page.locator('tr', { hasText: '203.0.113.77' });
 		await expect(bannedRow).toBeVisible();
 		await bannedRow.getByRole('button', { name: /Unban/i }).click();
+		const unbanDialog = page.locator('dialog[open]');
+		await expect(unbanDialog).toContainText('Unban IP Address?');
+		await unbanDialog.getByRole('button', { name: /^Unban IP$/i }).click();
 		await expect(page.locator('tr', { hasText: '203.0.113.77' })).toHaveCount(0);
 
 		await f2bNav.getByRole('link', { name: /Trusted Allowlist/i }).click();
@@ -404,6 +420,9 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(updatedNginxCard).toContainText('v1.4.0', { timeout: 8000 });
 		await expect(updatedNginxCard).toContainText('Previous release v1.3.0 kept');
 		await updatedNginxCard.getByRole('button', { name: /Rollback/i }).click();
+		const rollbackDialog = page.locator('dialog[open]');
+		await expect(rollbackDialog).toContainText('Rollback Nginx & Auto-SSL?');
+		await rollbackDialog.getByRole('button', { name: /Rollback to v1\.3\.0/i }).click();
 		await expect(updatedNginxCard).toContainText('v1.3.0', { timeout: 6000 });
 
 		// 2. Mail Server update with Permission Diff Guard (+port 4190, +/var/lib/rspamd)

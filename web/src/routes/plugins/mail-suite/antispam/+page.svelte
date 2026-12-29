@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { MailAntiSpamConfig } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Plus, Save, Shield, Trash2 } from '@lucide/svelte';
 
@@ -200,10 +201,19 @@
 							type="button"
 							style="color: var(--danger);"
 							aria-label="Remove {item}"
-							onclick={() =>
-								panelStore.updateMailAntiSpam({
-									allowlist: panelStore.mail.antiSpam.allowlist.filter((x) => x !== item)
-								})}
+							onclick={async () => {
+								const ok = await confirmStore.ask({
+									title: 'Remove Anti-Spam Allowlist Entry?',
+									description: 'Emails from this sender/CIDR will return to standard Rspamd spam scoring.',
+									target: item,
+									confirmLabel: 'Remove Entry'
+								});
+								if (ok) {
+									panelStore.updateMailAntiSpam({
+										allowlist: panelStore.mail.antiSpam.allowlist.filter((x) => x !== item)
+									});
+								}
+							}}
 						>
 							<Trash2 size={13} />
 						</button>
@@ -238,10 +248,19 @@
 							type="button"
 							style="color: var(--danger);"
 							aria-label="Remove {item}"
-							onclick={() =>
-								panelStore.updateMailAntiSpam({
-									blocklist: panelStore.mail.antiSpam.blocklist.filter((x) => x !== item)
-								})}
+							onclick={async () => {
+								const ok = await confirmStore.ask({
+									title: 'Remove Anti-Spam Blocklist Entry?',
+									description: 'Emails from this sender/CIDR will no longer be unconditionally rejected.',
+									target: item,
+									confirmLabel: 'Remove Entry'
+								});
+								if (ok) {
+									panelStore.updateMailAntiSpam({
+										blocklist: panelStore.mail.antiSpam.blocklist.filter((x) => x !== item)
+									});
+								}
+							}}
 						>
 							<Trash2 size={13} />
 						</button>

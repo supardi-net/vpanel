@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { CheckCircle2, RefreshCw, Trash2 } from '@lucide/svelte';
 </script>
@@ -65,7 +66,16 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label="Delete queued message {item.id}"
-										onclick={() => panelStore.deleteMailQueueItem(item.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Delete Queued Mail Message?',
+												description:
+													'Permanently discards this message from the Postfix queue without delivering it.',
+												target: `${item.id} (${item.sender} → ${item.recipient})`,
+												confirmLabel: 'Delete Message'
+											});
+											if (ok) panelStore.deleteMailQueueItem(item.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

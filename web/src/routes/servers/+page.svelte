@@ -5,6 +5,7 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Check, Copy, Globe, Plus, Server, Trash2 } from '@lucide/svelte';
@@ -231,7 +232,19 @@
 								class="vp-btn vp-btn-ghost p-1.5"
 								style="color: var(--danger);"
 								aria-label="{t('servers.removeServer')} {srv.name}"
-								onclick={() => panelStore.removeServer(srv.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Remove Server Node from Fleet?',
+										description:
+											'Disconnects this VPS node from the vPanel Control Plane and revokes its stored agent token.',
+										target: `${srv.name} (${srv.system.hostname})`,
+										consequence:
+											'Remote workloads keep running on the VPS, but you will need to re-pair the agent to manage it again.',
+										confirmLabel: 'Hold to Remove Node',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removeServer(srv.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

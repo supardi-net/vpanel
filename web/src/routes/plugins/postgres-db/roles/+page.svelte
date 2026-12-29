@@ -2,6 +2,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Plus, Trash2 } from '@lucide/svelte';
 
@@ -83,7 +84,19 @@
 									style="color: var(--danger);"
 									disabled={role.name === 'postgres'}
 									aria-label="Drop role {role.name}"
-									onclick={() => panelStore.removePgRole(role.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Drop PostgreSQL Role?',
+											description:
+												'Permanently removes this database role and immediately revokes its authentication credentials.',
+											target: role.name,
+											consequence:
+												'Any applications connecting with this PostgreSQL role will fail authentication immediately.',
+											confirmLabel: 'Hold to Drop Role',
+											mode: 'hold'
+										});
+										if (ok) panelStore.removePgRole(role.id);
+									}}
 								>
 									<Trash2 size={14} />
 								</button>

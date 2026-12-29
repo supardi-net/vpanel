@@ -2,6 +2,7 @@
 	import type { PhpWpSite } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -134,7 +135,19 @@
 							class="vp-btn vp-btn-ghost p-1.5"
 							style="color: var(--danger);"
 							aria-label={`Remove ${site.domain}`}
-							onclick={() => panelStore.removePhpWpSite(site.id)}
+							onclick={async () => {
+								const ok = await confirmStore.ask({
+									title: 'Delete PHP / WordPress Site?',
+									description:
+										'Removes the PHP-FPM pool, virtual host configuration, and site deployment for this domain.',
+									target: `${site.domain} (PHP ${site.phpVersion})`,
+									consequence:
+										'The website will immediately go offline. Verify your database and file backups first.',
+									confirmLabel: 'Hold to Delete Site',
+									mode: 'hold'
+								});
+								if (ok) panelStore.removePhpWpSite(site.id);
+							}}
 						>
 							<Trash2 size={14} />
 						</button>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -125,7 +126,16 @@
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5 text-xs"
 									aria-label={`Remove ACL user ${user.username}`}
-									onclick={() => panelStore.removeRedisAclUser(user.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Remove Redis ACL User?',
+											description:
+												'Revokes Redis 7 ACL credentials for this user immediately.',
+											target: `${user.username} (${user.keyPattern})`,
+											confirmLabel: 'Remove User'
+										});
+										if (ok) panelStore.removeRedisAclUser(user.id);
+									}}
 								>
 									<Trash2 size={14} style="color: var(--danger);" />
 								</button>

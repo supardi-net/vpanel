@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import type { DockerContainer } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { ArrowLeft, Eye, EyeOff, FileText, KeyRound, Plus, RotateCw, Save, Shield, Trash2 } from '@lucide/svelte';
 
@@ -186,10 +187,19 @@
 												class="vp-btn vp-btn-ghost p-1.5"
 												style="color: var(--danger);"
 												aria-label="Remove {env.key}"
-												onclick={() =>
-													panelStore.updateDockerContainer(container.id, {
-														envVars: container.envVars.filter((x) => x.key !== env.key)
-													})}
+												onclick={async () => {
+													const ok = await confirmStore.ask({
+														title: 'Remove Environment Variable?',
+														description: `Removes ${env.key} from container ${container.name}.`,
+														target: env.key,
+														confirmLabel: 'Remove Variable'
+													});
+													if (ok) {
+														panelStore.updateDockerContainer(container.id, {
+															envVars: container.envVars.filter((x) => x.key !== env.key)
+														});
+													}
+												}}
 											>
 												<Trash2 size={13} />
 											</button>

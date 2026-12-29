@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Info, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -14,8 +15,16 @@
 		newCidr = '';
 	}
 
-	function removeAllowIp(cidr: string) {
+	async function removeAllowIp(cidr: string) {
 		if (cidr === '127.0.0.1/8' || cidr === '::1') return;
+		const ok = await confirmStore.ask({
+			title: 'Remove Trusted Allowlist IP?',
+			description:
+				'This IP/CIDR will no longer be exempt from Fail2Ban intrusion jails.',
+			target: cidr,
+			confirmLabel: 'Remove IP'
+		});
+		if (!ok) return;
 		panelStore.updateFail2BanIgnoreIps(ignoreIps.filter((i) => i !== cidr));
 	}
 </script>

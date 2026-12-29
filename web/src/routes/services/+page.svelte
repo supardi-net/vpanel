@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowUpCircle,
@@ -206,7 +207,20 @@
 										title="Stop"
 										aria-label="Stop {svc.name}"
 										disabled={svc.name === 'vpaneld.service'}
-										onclick={() => panelStore.controlService(svc.name, 'stop')}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Stop Systemd Service?',
+												description:
+													'Stopping a running daemon immediately interrupts active connections and workloads served by this unit.',
+												target: svc.name,
+												consequence:
+													'Any websites, databases, or background jobs depending on this service will go offline until started again.',
+												confirmLabel: 'Hold to Stop Service',
+												tone: 'warn',
+												mode: 'hold'
+											});
+											if (ok) panelStore.controlService(svc.name, 'stop');
+										}}
 									>
 										<Square size={14} />
 									</button>

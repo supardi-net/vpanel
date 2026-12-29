@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { RedisData } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
-	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Lock, Save, ShieldAlert, ShieldCheck, Trash2, Zap } from '@lucide/svelte';
 
@@ -12,8 +12,6 @@
 
 	let maxMemoryMb = $state(512);
 	let evictionPolicy = $state<RedisData['evictionPolicy']>('allkeys-lru');
-	let flushModalOpen = $state(false);
-	let flushConfirmText = $state('');
 
 	$effect(() => {
 		maxMemoryMb = redis.maxMemoryMb;
@@ -60,12 +58,18 @@
 		});
 	}
 
-	function confirmFlush(event: SubmitEvent) {
-		event.preventDefault();
-		if (flushConfirmText.trim().toUpperCase() !== 'FLUSHALL') return;
-		panelStore.flushRedisCache();
-		flushConfirmText = '';
-		flushModalOpen = false;
+	async function handleFlushCache() {
+		const ok = await confirmStore.ask({
+			title: 'Flush All Redis Cached Keys?',
+			description:
+				'Executes FLUSHALL ASYNC immediately across all Redis databases.',
+			target: `${redis.totalKeys.toLocaleString()} keys (${redis.memoryUsedMb} MB RAM)`,
+			consequence:
+				'Active user sessions, rate-limit counters, and job queues stored in Redis will be permanently wiped.',
+			confirmLabel: 'Hold to Flush All Keys',
+			mode: 'hold'
+		});
+		if (ok) panelStore.flushRedisCache();
 	}
 </script>
 
@@ -263,46 +267,9 @@
 				</p>
 			</div>
 		</div>
-		<button type="button" class="vp-btn vp-btn-danger shrink-0" onclick={() => (flushModalOpen = true)}>
+		<button type="button" class="vp-btn vp-btn-danger shrink-0" onclick={() => void handleFlushCache()}>
 			<Trash2 size={14} />
 			Flush Cache
 		</button>
 	</section>
 </div>
-
-<Modal
-	open={flushModalOpen}
-	title="Confirm Redis Cache Flush"
-	subtitle="This immediately removes all stored keys from memory."
-	onclose={() => (flushModalOpen = false)}
->
-	<form class="space-y-4" onsubmit={confirmFlush}>
-		<div class="space-y-1.5">
-			<label for="flush-confirm" class="block text-xs font-medium">
-				Type <code class="font-mono font-semibold">FLUSHALL</code> to confirm
-			</label>
-			<!-- svelte-ignore a11y_autofocus -->
-			<input
-				id="flush-confirm"
-				type="text"
-				class="vp-input font-mono"
-				placeholder="FLUSHALL"
-				autofocus
-				required
-				bind:value={flushConfirmText}
-			/>
-		</div>
-		<div class="flex justify-end gap-2 pt-2">
-			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (flushModalOpen = false)}>
-				Cancel
-			</button>
-			<button
-				type="submit"
-				class="vp-btn vp-btn-danger"
-				disabled={flushConfirmText.trim().toUpperCase() !== 'FLUSHALL'}
-			>
-				Flush All Keys
-			</button>
-		</div>
-	</form>
-</Modal>

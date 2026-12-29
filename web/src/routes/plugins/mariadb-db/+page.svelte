@@ -2,6 +2,7 @@
 	import type { MariaDbDatabase } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Database, Download, ExternalLink, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
@@ -91,7 +92,19 @@
 									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
 									aria-label={`Drop ${db.name}`}
-									onclick={() => panelStore.removeMariaDbDatabase(db.id)}
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Drop MariaDB Database?',
+											description:
+												'Executes DROP DATABASE permanently, erasing all tables and application data.',
+											target: `${db.name} (${db.sizeMb} MB · ${db.tablesCount} tables)`,
+											consequence:
+												'This action cannot be undone. Verify a fresh SQL dump exists before proceeding.',
+											confirmLabel: 'Hold to Drop Database',
+											mode: 'hold'
+										});
+										if (ok) panelStore.removeMariaDbDatabase(db.id);
+									}}
 								>
 									<Trash2 size={14} />
 								</button>

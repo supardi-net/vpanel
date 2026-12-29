@@ -2,6 +2,7 @@
 	import type { HostingPackage, HostingPackageFeatures } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { CheckCircle2, Layers, Plus, SlidersHorizontal, Trash2, XCircle } from '@lucide/svelte';
 
@@ -179,7 +180,19 @@
 						class="vp-btn vp-btn-ghost p-1.5"
 						style="color: var(--danger);"
 						aria-label={`Delete ${pkg.name}`}
-						onclick={() => panelStore.removeHostingPackage(pkg.id)}
+						onclick={async () => {
+							const ok = await confirmStore.ask({
+								title: 'Delete Hosting Package?',
+								description:
+									'Permanently removes this hosting plan template and its resource quota definition.',
+								target: `${pkg.name} (${pkg.diskQuotaGb} GB / ${pkg.bandwidthGb} GB)`,
+								consequence:
+									'New WHMCS/billing provisioning calls referencing this package ID will fail.',
+								confirmLabel: 'Hold to Delete Package',
+								mode: 'hold'
+							});
+							if (ok) panelStore.removeHostingPackage(pkg.id);
+						}}
 					>
 						<Trash2 size={14} />
 					</button>

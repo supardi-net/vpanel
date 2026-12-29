@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { ChevronRight, Globe, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -176,7 +177,19 @@
 								class="vp-btn vp-btn-ghost p-2"
 								style="color: var(--danger);"
 								aria-label="Delete domain {d.domain}"
-								onclick={() => panelStore.removeMailDomain(d.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Delete Mail Domain Permanently?',
+										description:
+											'Removes this mail domain along with all associated mailboxes, forwarding aliases, and DKIM keys.',
+										target: `${d.domain} (${mailboxCountFor(d.domain)} mailboxes · ${aliasCountFor(d.domain)} aliases)`,
+										consequence:
+											'Incoming emails for this domain will bounce and stored mailbox data will be removed.',
+										confirmLabel: 'Hold to Delete Domain',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removeMailDomain(d.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

@@ -2,6 +2,7 @@
 	import type { AlertChannel, SystemMailerConfig } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Bell, Mail, Play, Plus, Power, Save, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -376,7 +377,16 @@
 						type="button"
 						class="vp-btn vp-btn-ghost p-2"
 						aria-label={`Delete ${ch.name}`}
-						onclick={() => panelStore.removeAlertChannel(ch.id)}
+						onclick={async () => {
+							const ok = await confirmStore.ask({
+								title: 'Delete Alert Channel?',
+								description:
+									'Stops sending security, backup, and downtime alerts to this notification destination.',
+								target: `${ch.name} (${ch.type})`,
+								confirmLabel: 'Delete Channel'
+							});
+							if (ok) panelStore.removeAlertChannel(ch.id);
+						}}
 					>
 						<Trash2 size={14} style="color: var(--danger);" />
 					</button>

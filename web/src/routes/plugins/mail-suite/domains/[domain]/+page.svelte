@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -139,6 +140,17 @@
 
 	async function handleDeleteDomain() {
 		if (!mailDomain) return;
+		const ok = await confirmStore.ask({
+			title: 'Delete Mail Domain Permanently?',
+			description:
+				'Removes this mail domain along with all associated mailboxes, forwarding aliases, and DKIM keys.',
+			target: `${mailDomain.domain} (${mailboxes.length} mailboxes · ${aliases.length} aliases)`,
+			consequence:
+				'Incoming emails for this domain will bounce and stored mailbox data will be removed.',
+			confirmLabel: 'Hold to Delete Domain',
+			mode: 'hold'
+		});
+		if (!ok) return;
 		panelStore.removeMailDomain(mailDomain.id);
 		await goto('/plugins/mail-suite');
 	}
@@ -345,7 +357,19 @@
 												class="vp-btn vp-btn-ghost p-1.5"
 												style="color: var(--danger);"
 												aria-label="Delete {mb.address}"
-												onclick={() => panelStore.removeMailMailbox(mb.id)}
+												onclick={async () => {
+													const ok = await confirmStore.ask({
+														title: 'Delete Mailbox Permanently?',
+														description:
+															'Removes this IMAP/SMTP account and permanently deletes all stored emails in this mailbox.',
+														target: `${mb.address} (${mb.usedMb} MB used)`,
+														consequence:
+															'Deleted email messages cannot be recovered unless restored from a backup.',
+														confirmLabel: 'Hold to Delete Mailbox',
+														mode: 'hold'
+													});
+													if (ok) panelStore.removeMailMailbox(mb.id);
+												}}
 											>
 												<Trash2 size={14} />
 											</button>
@@ -393,7 +417,15 @@
 												class="vp-btn vp-btn-ghost p-1.5"
 												style="color: var(--danger);"
 												aria-label="Delete alias {al.source}"
-												onclick={() => panelStore.removeMailAlias(al.id)}
+												onclick={async () => {
+													const ok = await confirmStore.ask({
+														title: 'Delete Mail Forwarding Alias?',
+														description: 'Stops forwarding incoming mail from this alias address.',
+														target: `${al.source} → ${al.destination}`,
+														confirmLabel: 'Delete Alias'
+													});
+													if (ok) panelStore.removeMailAlias(al.id);
+												}}
 											>
 												<Trash2 size={14} />
 											</button>

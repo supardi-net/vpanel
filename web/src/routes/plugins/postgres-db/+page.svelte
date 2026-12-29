@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Archive, ChevronRight, Database, Plus, Trash2 } from '@lucide/svelte';
 
@@ -156,7 +157,19 @@
 								class="vp-btn vp-btn-ghost p-2"
 								style="color: var(--danger);"
 								aria-label="Drop {db.name}"
-								onclick={() => panelStore.removePgDatabase(db.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Drop PostgreSQL Database?',
+										description:
+											'Executes DROP DATABASE permanently, terminating active connections and deleting all tables, schemas, and rows.',
+										target: `${db.name} (${db.sizeMb} MB · owner: ${db.owner})`,
+										consequence:
+											'This action is irreversible. Make sure you have created and verified a pg_dump backup first.',
+										confirmLabel: 'Hold to Drop Database',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removePgDatabase(db.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

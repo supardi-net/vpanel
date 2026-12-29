@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { AlertTriangle, ChevronRight, Globe, Lock, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -189,7 +190,19 @@
 								class="vp-btn vp-btn-ghost p-2"
 								style="color: var(--danger);"
 								aria-label="Delete site {site.domain}"
-								onclick={() => panelStore.removeNginxSite(site.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Delete Nginx Virtual Host?',
+										description:
+											'Removes the Nginx vhost configuration and reloads Nginx immediately. Live HTTP/HTTPS traffic for this domain will stop.',
+										target: site.domain,
+										consequence:
+											'Visitors accessing this domain will immediately be rejected by the Zero-Trust default_server.',
+										confirmLabel: 'Hold to Delete Site',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removeNginxSite(site.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

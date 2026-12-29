@@ -2,6 +2,7 @@
 	import type { MariaDbUser } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { KeyRound, Plus, Trash2 } from '@lucide/svelte';
 
@@ -68,7 +69,19 @@
 								class="vp-btn vp-btn-ghost p-1.5"
 								style="color: var(--danger);"
 								aria-label={`Remove ${u.username}`}
-								onclick={() => panelStore.removeMariaDbUser(u.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Drop MariaDB User?',
+										description:
+											'Revokes all privileges and drops this MariaDB account immediately.',
+										target: `${u.username}@${u.host} (${u.database})`,
+										consequence:
+											'Websites or apps authenticating with this user will lose database connectivity immediately.',
+										confirmLabel: 'Hold to Drop User',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removeMariaDbUser(u.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

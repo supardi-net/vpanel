@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -124,7 +125,16 @@
 										style="color: var(--danger);"
 										disabled={rule.type === 'local'}
 										aria-label="Remove rule {rule.address}"
-										onclick={() => panelStore.removePgHbaRule(rule.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Delete pg_hba.conf Rule?',
+												description:
+													'Removes this client authentication rule and reloads PostgreSQL access control.',
+												target: `${rule.type} ${rule.database}/${rule.user} ${rule.address} (${rule.method})`,
+												confirmLabel: 'Delete Rule'
+											});
+											if (ok) panelStore.removePgHbaRule(rule.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

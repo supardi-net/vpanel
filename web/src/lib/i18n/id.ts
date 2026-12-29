@@ -25,6 +25,18 @@ export const id: Record<TranslationKey, string> = {
 	'common.closeNotification': 'Tutup notifikasi',
 	'common.notificationsLabel': 'Notifikasi vPanel',
 
+	// Confirmations & Hold-to-Confirm
+	'confirm.crucialBadge': 'Aksi Krusial',
+	'confirm.targetLabel': 'Target',
+	'confirm.holdDefault': 'Tahan untuk Konfirmasi',
+	'confirm.keepHolding': 'Tahan terus ({sec} dtk)...',
+	'confirm.confirmed': 'Terkonfirmasi',
+	'confirm.holdAriaHint': 'tekan dan tahan selama {sec} detik untuk konfirmasi',
+	'confirm.holdInstruction':
+		'Tekan dan tahan tombol (atau tahan Spasi/Enter) selama {sec} dtk untuk mengonfirmasi aksi krusial ini.',
+	'confirm.holdTooShort':
+		'Terlalu cepat dilepas — tahan tombol penuh selama {sec} dtk untuk menyelesaikan konfirmasi.',
+
 	// Navigation & Layout
 	'nav.coreSystem': 'Sistem Inti',
 	'nav.overview': 'Ringkasan',

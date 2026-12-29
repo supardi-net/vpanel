@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Download, Power, RotateCcw, RotateCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 	import type { Component, Snippet } from 'svelte';
@@ -31,8 +32,32 @@
 
 	async function handleUninstall() {
 		if (!plugin) return;
+		const ok = await confirmStore.ask({
+			title: `Uninstall ${plugin.name}?`,
+			description:
+				'Stops the plugin sidecar daemon and removes the .vpkg package from this server node.',
+			target: `${plugin.name} (v${plugin.version})`,
+			consequence:
+				'Plugin management endpoints and background workers will immediately stop. Underlying server data remains unless removed separately.',
+			confirmLabel: 'Hold to Uninstall',
+			mode: 'hold'
+		});
+		if (!ok) return;
 		await panelStore.uninstallPlugin(plugin.id);
 		await goto('/plugins');
+	}
+
+	async function handleRollback() {
+		if (!plugin || !plugin.previousVersion) return;
+		const ok = await confirmStore.ask({
+			title: `Rollback ${plugin.name}?`,
+			description:
+				'Atomically reverts this plugin binary back to the previous release snapshot and restarts its sidecar.',
+			target: `v${plugin.version} → v${plugin.previousVersion}`,
+			confirmLabel: `Rollback to v${plugin.previousVersion}`,
+			tone: 'warn'
+		});
+		if (ok) await panelStore.rollbackPlugin(plugin.id);
 	}
 </script>
 
@@ -125,7 +150,7 @@
 						<button
 							type="button"
 							class="vp-btn vp-btn-secondary"
-							onclick={() => void panelStore.rollbackPlugin(plugin.id)}
+							onclick={() => void handleRollback()}
 						>
 							<RotateCcw size={14} />
 							Rollback v{plugin.previousVersion}

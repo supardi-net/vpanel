@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { ChevronRight, Globe, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
@@ -112,7 +113,19 @@
 								class="vp-btn vp-btn-ghost p-2"
 								style="color: var(--danger);"
 								aria-label="Delete zone {z.domain}"
-								onclick={() => panelStore.removeDnsZone(z.id)}
+								onclick={async () => {
+									const ok = await confirmStore.ask({
+										title: 'Delete Authoritative DNS Zone?',
+										description:
+											'Permanently removes this DNS zone and all of its DNS records from PowerDNS.',
+										target: `${z.domain} (${z.records.length} records)`,
+										consequence:
+											'All websites, APIs, and email routing relying on this authoritative zone will stop resolving.',
+										confirmLabel: 'Hold to Delete Zone',
+										mode: 'hold'
+									});
+									if (ok) panelStore.removeDnsZone(z.id);
+								}}
 							>
 								<Trash2 size={14} />
 							</button>

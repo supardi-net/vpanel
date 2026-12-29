@@ -6,6 +6,7 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowLeft,
@@ -60,6 +61,17 @@
 
 	async function handleUninstall() {
 		if (!plugin) return;
+		const ok = await confirmStore.ask({
+			title: `Uninstall ${plugin.name}?`,
+			description:
+				'Stops the plugin sidecar daemon and removes the .vpkg package from this server node.',
+			target: `${plugin.name} (v${plugin.version})`,
+			consequence:
+				'Plugin management endpoints and workers will stop immediately.',
+			confirmLabel: 'Hold to Uninstall',
+			mode: 'hold'
+		});
+		if (!ok) return;
 		await panelStore.uninstallPlugin(plugin.id);
 		await goto('/plugins');
 	}
@@ -266,7 +278,15 @@
 											class="vp-btn vp-btn-ghost p-1.5"
 											style="color: var(--danger);"
 											aria-label={t('common.delete')}
-											onclick={() => panelStore.removePluginResourceRow(plugin.id, row.id)}
+											onclick={async () => {
+												const ok = await confirmStore.ask({
+													title: 'Delete Resource Entry?',
+													description: `Removes this resource from ${plugin.name}.`,
+													target: row.values[plugin.workspace.columns[0]?.key] ?? row.id,
+													confirmLabel: 'Delete Entry'
+												});
+												if (ok) panelStore.removePluginResourceRow(plugin.id, row.id);
+											}}
 										>
 											<Trash2 size={14} />
 										</button>

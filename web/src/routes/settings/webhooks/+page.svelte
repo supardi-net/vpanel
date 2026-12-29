@@ -2,6 +2,7 @@
 	import type { DeployWebhook } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
@@ -202,7 +203,16 @@ jobs:
 							class="vp-btn vp-btn-ghost p-1.5"
 							style="color: var(--danger);"
 							aria-label={`Delete ${wh.name}`}
-							onclick={() => panelStore.removeDeployWebhook(wh.id)}
+							onclick={async () => {
+								const ok = await confirmStore.ask({
+									title: 'Delete Deploy Webhook?',
+									description:
+										'Permanently invalidates this inbound webhook URL and its HMAC signing secret.',
+									target: `${wh.name} (${wh.targetName})`,
+									confirmLabel: 'Delete Webhook'
+								});
+								if (ok) panelStore.removeDeployWebhook(wh.id);
+							}}
 						>
 							<Trash2 size={13} />
 						</button>

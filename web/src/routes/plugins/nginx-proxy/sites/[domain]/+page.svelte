@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import type { NginxSite } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { ArrowLeft, CheckCircle2, Lock, Save, Shield, SlidersHorizontal, Trash2 } from '@lucide/svelte';
@@ -67,6 +68,17 @@
 
 	async function handleDelete() {
 		if (!site) return;
+		const ok = await confirmStore.ask({
+			title: 'Delete Nginx Virtual Host?',
+			description:
+				'Removes the Nginx vhost configuration and reloads Nginx immediately. Live HTTP/HTTPS traffic for this domain will stop.',
+			target: site.domain,
+			consequence:
+				'Visitors accessing this domain will immediately be rejected by the Zero-Trust default_server.',
+			confirmLabel: 'Hold to Delete Site',
+			mode: 'hold'
+		});
+		if (!ok) return;
 		panelStore.removeNginxSite(site.id);
 		await goto('/plugins/nginx-proxy');
 	}

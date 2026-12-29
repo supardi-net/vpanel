@@ -10,6 +10,7 @@ export default new Proxy(
 	}
 );
 
+export const AlertTriangle = MockIcon;
 export const Archive = MockIcon;
 export const ArrowDownLeft = MockIcon;
 export const ArrowLeft = MockIcon;

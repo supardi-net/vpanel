@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { ArrowLeft, Copy, Plus, Trash2 } from '@lucide/svelte';
@@ -128,7 +129,16 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label="Delete record {rec.name}"
-										onclick={() => panelStore.removeDnsRecord(zone.id, rec.id)}
+										onclick={async () => {
+											const ok = await confirmStore.ask({
+												title: 'Delete DNS Record?',
+												description:
+													'Removes this DNS record from the authoritative zone and increments the SOA serial.',
+												target: `${rec.type} ${rec.name} → ${rec.content}`,
+												confirmLabel: 'Delete Record'
+											});
+											if (ok) panelStore.removeDnsRecord(zone.id, rec.id);
+										}}
 									>
 										<Trash2 size={14} />
 									</button>

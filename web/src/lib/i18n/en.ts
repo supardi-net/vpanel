@@ -23,6 +23,18 @@ export const en = {
 	'common.closeNotification': 'Dismiss notification',
 	'common.notificationsLabel': 'vPanel Notifications',
 
+	// Confirmations & Hold-to-Confirm
+	'confirm.crucialBadge': 'Crucial Action',
+	'confirm.targetLabel': 'Target',
+	'confirm.holdDefault': 'Hold to Confirm',
+	'confirm.keepHolding': 'Keep holding ({sec}s)...',
+	'confirm.confirmed': 'Confirmed',
+	'confirm.holdAriaHint': 'press and hold for {sec} seconds to confirm',
+	'confirm.holdInstruction':
+		'Press and hold the button (or hold Space/Enter) for {sec}s to confirm this crucial action.',
+	'confirm.holdTooShort':
+		'Released too early — keep holding the button for {sec}s to complete confirmation.',
+
 	// Navigation & Layout
 	'nav.coreSystem': 'Core System',
 	'nav.overview': 'Overview',

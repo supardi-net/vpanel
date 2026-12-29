@@ -2,6 +2,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Layers, Plus, Trash2 } from '@lucide/svelte';
 
@@ -66,7 +67,19 @@
 							class="vp-btn vp-btn-ghost p-1.5"
 							style="color: var(--danger);"
 							aria-label="Remove stack {stack.name}"
-							onclick={() => panelStore.removeDockerStack(stack.id)}
+							onclick={async () => {
+								const ok = await confirmStore.ask({
+									title: 'Remove Docker Compose Stack?',
+									description:
+										'Tears down all services in this Compose stack and removes its stack definition.',
+									target: `${stack.name} (${stack.servicesCount} services)`,
+									consequence:
+										'All containers belonging to this stack will be stopped and removed immediately.',
+									confirmLabel: 'Hold to Remove Stack',
+									mode: 'hold'
+								});
+								if (ok) panelStore.removeDockerStack(stack.id);
+							}}
 						>
 							<Trash2 size={14} />
 						</button>
