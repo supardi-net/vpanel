@@ -46,17 +46,20 @@ RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,shar
     cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup && \
     cp /src/target/release/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-mail
 
-# ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx) ----------
+# ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx/PG/Postfix/Dovecot) ----------
 FROM debian:bookworm-slim AS control-plane
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     bash \
     ca-certificates \
     cron \
     curl \
+    dovecot-imapd \
+    dovecot-lmtpd \
     iproute2 \
     nano \
     nginx-light \
     openssl \
+    postfix \
     postgresql \
     postgresql-contrib \
     procps \
@@ -64,6 +67,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ufw \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default \
+    && groupadd -g 5000 vmail \
+    && useradd -u 5000 -g 5000 -s /usr/sbin/nologin -d /var/mail/vhosts -m vmail \
     && mkdir -p /usr/local/lib/vpanel/plugin-bins /etc/nginx/conf.d
 
 COPY --from=control-builder /usr/local/bin/vpaneld /usr/local/bin/vpaneld

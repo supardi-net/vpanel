@@ -117,4 +117,100 @@ if command -v pg_ctlcluster >/dev/null 2>&1; then
   fi
 fi
 
+# Configure & start real Postfix (SMTP :25/:587) + Dovecot (IMAP :143 + LMTP + SASL) wired directly
+# to vpanel-plugin-mail virtual domain/mailbox maps and Argon2id users file!
+if command -v postfix >/dev/null 2>&1 && command -v dovecot >/dev/null 2>&1; then
+  MAIL_DATA_DIR="${PLUGINS_DIR}/installed/mail-suite/data"
+  mkdir -p "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/maildirs"
+  chmod 755 "${PLUGINS_DIR}" "${PLUGINS_DIR}/installed" "${PLUGINS_DIR}/installed/mail-suite" \
+            "${MAIL_DATA_DIR}" "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
+  chown -R vmail:vmail "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
+
+  touch "${MAIL_DATA_DIR}/postfix/virtual_mailbox_domains" \
+        "${MAIL_DATA_DIR}/postfix/virtual_mailbox_maps" \
+        "${MAIL_DATA_DIR}/postfix/virtual_alias_maps" \
+        "${MAIL_DATA_DIR}/dovecot/users"
+  chown root:dovecot "${MAIL_DATA_DIR}/dovecot/users" 2>/dev/null || true
+  chmod 640 "${MAIL_DATA_DIR}/dovecot/users" 2>/dev/null || true
+
+  # Ensure /etc/resolv.conf is available in Postfix chroot if needed (disable chroot for simplicity in Docker)
+  postconf -e "myhostname = $(hostname -f 2>/dev/null || hostname)"
+  postconf -e "mydestination = localhost"
+  postconf -e "inet_interfaces = all"
+  postconf -e "inet_protocols = ipv4"
+  postconf -e "mynetworks = 127.0.0.0/8 [::1]/128 172.16.0.0/12 10.0.0.0/8"
+  postconf -e "virtual_mailbox_domains = texthash:${MAIL_DATA_DIR}/postfix/virtual_mailbox_domains"
+  postconf -e "virtual_mailbox_maps = texthash:${MAIL_DATA_DIR}/postfix/virtual_mailbox_maps"
+  postconf -e "virtual_alias_maps = texthash:${MAIL_DATA_DIR}/postfix/virtual_alias_maps"
+  postconf -e "virtual_transport = lmtp:unix:private/dovecot-lmtp"
+  postconf -e "smtpd_sasl_type = dovecot"
+  postconf -e "smtpd_sasl_path = private/auth"
+  postconf -e "smtpd_sasl_auth_enable = yes"
+  postconf -e "smtpd_recipient_restrictions = permit_sasl_authenticated, permit_mynetworks, reject_unauth_destination"
+  postconf -e "maillog_file = /var/log/mail.log"
+  if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
+    postconf -e "smtpd_tls_cert_file = ${CERTS_DIR}/wildcard.crt"
+    postconf -e "smtpd_tls_key_file = ${CERTS_DIR}/wildcard.key"
+    postconf -e "smtpd_tls_security_level = may"
+  fi
+  # Enable SMTP Submission on port 587 (non-chrooted inside Docker)
+  postconf -M submission/inet="submission inet n - n - - smtpd"
+  postconf -P "submission/inet/smtpd_sasl_auth_enable=yes"
+  postconf -P "submission/inet/smtpd_tls_security_level=may"
+  postconf -P "submission/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,permit_mynetworks,reject"
+  postconf -F '*/*/chroot = n'
+
+  # Write Dovecot config pointing directly at vpanel-plugin-mail Argon2id users & Maildirs
+  cat > /etc/dovecot/conf.d/99-vpanel-sandbox.conf <<EOF
+protocols = imap lmtp
+listen = *
+mail_location = maildir:%h
+mail_uid = vmail
+mail_gid = vmail
+disable_plaintext_auth = no
+auth_mechanisms = plain login
+log_path = /var/log/dovecot.log
+
+passdb {
+  driver = passwd-file
+  args = username_format=%Lu ${MAIL_DATA_DIR}/dovecot/users
+}
+
+userdb {
+  driver = passwd-file
+  args = username_format=%Lu ${MAIL_DATA_DIR}/dovecot/users
+}
+
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
+EOF
+  if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
+    cat >> /etc/dovecot/conf.d/99-vpanel-sandbox.conf <<EOF
+ssl = yes
+ssl_cert = <${CERTS_DIR}/wildcard.crt
+ssl_key = <${CERTS_DIR}/wildcard.key
+EOF
+  else
+    echo "ssl = no" >> /etc/dovecot/conf.d/99-vpanel-sandbox.conf
+  fi
+
+  mkdir -p /var/spool/postfix/private
+  chown postfix:postfix /var/spool/postfix/private 2>/dev/null || true
+  dovecot >/dev/null 2>&1 || true
+  postfix start >/dev/null 2>&1 || true
+fi
+
 exec /usr/local/bin/vpaneld "$@"

@@ -7,7 +7,7 @@
 //! DNS verification probes, and Postfix queue controls with zero `sh -c` shell interpolation.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{chown, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::{Arc, RwLock};
@@ -174,7 +174,7 @@ struct AppState {
 impl AppState {
     fn new(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&data_dir);
-        let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
+        let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o755));
         let state_path = data_dir.join("mail-state.json");
         let secrets_path = data_dir.join("dovecot-secrets.json");
 
@@ -249,6 +249,7 @@ impl AppState {
         let maildirs_root = self.data_dir.join("maildirs");
         for d in [&postfix_dir, &dovecot_dir, &rspamd_dir, &maildirs_root] {
             fs::create_dir_all(d).map_err(|e| format!("mkdir {} failed: {e}", d.display()))?;
+            let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o755));
         }
 
         // 1. Postfix virtual_mailbox_domains
@@ -259,17 +260,29 @@ impl AppState {
         fs::write(postfix_dir.join("virtual_mailbox_domains"), domains_buf)
             .map_err(|e| format!("write virtual_mailbox_domains failed: {e}"))?;
 
-        // 2. Postfix virtual_mailbox_maps & Dovecot virtual users (0600)
+        // 2. Postfix virtual_mailbox_maps & Dovecot virtual users (0640 root:dovecot or 0600)
         let mut vmaps_buf = String::from("# Managed by vpanel-plugin-mail\n");
         let mut dovecot_users_buf = String::new();
+        let dovecot_gid = lookup_group_gid("dovecot");
+        let vmail_ids = lookup_vmail_uid_gid();
         for mb in &data.mailboxes {
             if mb.status != "active" {
                 continue;
             }
             let maildir_rel = format!("{}/{}/Maildir/", mb.domain, mb.local_part);
-            let maildir_abs = maildirs_root.join(&mb.domain).join(&mb.local_part).join("Maildir");
+            let domain_dir = maildirs_root.join(&mb.domain);
+            let user_dir = domain_dir.join(&mb.local_part);
+            let maildir_abs = user_dir.join("Maildir");
             for sub in ["cur", "new", "tmp"] {
                 let _ = fs::create_dir_all(maildir_abs.join(sub));
+            }
+            if let Some((uid, gid)) = vmail_ids {
+                let _ = chown(&domain_dir, Some(uid), Some(gid));
+                let _ = chown(&user_dir, Some(uid), Some(gid));
+                let _ = chown(&maildir_abs, Some(uid), Some(gid));
+                for sub in ["cur", "new", "tmp"] {
+                    let _ = chown(maildir_abs.join(sub), Some(uid), Some(gid));
+                }
             }
             vmaps_buf.push_str(&format!("{} {}\n", mb.address, maildir_rel));
 
@@ -277,7 +290,7 @@ impl AppState {
                 .hashes
                 .get(&mb.address)
                 .cloned()
-                .unwrap_or_else(|| "{ARGON2ID}!locked".to_string());
+                .unwrap_or_else(|| "!locked".to_string());
             dovecot_users_buf.push_str(&format!(
                 "{}:{{ARGON2ID}}{}:5000:5000::{}::userdb_quota_rule=*:storage={}G\n",
                 mb.address,
@@ -292,7 +305,15 @@ impl AppState {
         let dovecot_users_path = dovecot_dir.join("users");
         fs::write(&dovecot_users_path, dovecot_users_buf)
             .map_err(|e| format!("write dovecot/users failed: {e}"))?;
-        let _ = fs::set_permissions(&dovecot_users_path, fs::Permissions::from_mode(0o600));
+        if let Some(dgid) = dovecot_gid {
+            if chown(&dovecot_users_path, Some(0), Some(dgid)).is_ok() {
+                let _ = fs::set_permissions(&dovecot_users_path, fs::Permissions::from_mode(0o640));
+            } else {
+                let _ = fs::set_permissions(&dovecot_users_path, fs::Permissions::from_mode(0o600));
+            }
+        } else {
+            let _ = fs::set_permissions(&dovecot_users_path, fs::Permissions::from_mode(0o600));
+        }
 
         // 3. Postfix virtual_alias_maps
         let mut alias_buf = String::from("# Managed by vpanel-plugin-mail\n");
@@ -616,6 +637,78 @@ fn command_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn lookup_group_gid(group_name: &str) -> Option<u32> {
+    let raw = fs::read_to_string("/etc/group").ok()?;
+    for line in raw.lines() {
+        let mut parts = line.split(':');
+        if parts.next()? == group_name {
+            let _ = parts.next();
+            return parts.next()?.parse::<u32>().ok();
+        }
+    }
+    None
+}
+
+fn lookup_vmail_uid_gid() -> Option<(u32, u32)> {
+    let raw = fs::read_to_string("/etc/passwd").ok()?;
+    for line in raw.lines() {
+        let mut parts = line.split(':');
+        if parts.next()? == "vmail" {
+            let _ = parts.next();
+            let uid = parts.next()?.parse::<u32>().ok()?;
+            let gid = parts.next()?.parse::<u32>().ok()?;
+            return Some((uid, gid));
+        }
+    }
+    None
+}
+
+fn read_live_postfix_queue() -> Option<Vec<MailQueueItem>> {
+    if !command_exists("postqueue") {
+        return None;
+    }
+    let out = StdCommand::new("postqueue").arg("-j").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut items = Vec::new();
+    for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let id = v["queue_id"].as_str().unwrap_or("unknown").to_string();
+        let sender = v["sender"].as_str().unwrap_or("<>").to_string();
+        let size_kb = (v["message_size"].as_u64().unwrap_or(0) + 1023) / 1024;
+        let queue_name = v["queue_name"].as_str().unwrap_or("deferred");
+        let status = match queue_name {
+            "active" => "active",
+            "hold" => "hold",
+            _ => "deferred",
+        }
+        .to_string();
+        let first_rcpt = v["recipients"].as_array().and_then(|arr| arr.first());
+        let recipient = first_rcpt
+            .and_then(|r| r["address"].as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let reason = first_rcpt
+            .and_then(|r| r["delay_reason"].as_str())
+            .unwrap_or("Queued for delivery")
+            .to_string();
+        items.push(MailQueueItem {
+            id,
+            sender,
+            recipient,
+            size_kb,
+            status,
+            reason,
+            queued_at: Utc::now().format("%H:%M UTC").to_string(),
+        });
+    }
+    Some(items)
+}
+
 fn probe_dns_record(record_type: &str, name: &str, needle: &str) -> bool {
     if !command_exists("dig") {
         return false;
@@ -687,6 +780,9 @@ async fn state_handler(State(state): State<AppState>) -> Json<MailServerData> {
         .map(|d| d.clone())
         .unwrap_or_else(|_| default_mail_state());
     state.refresh_live_disk_usage(&mut data);
+    if let Some(live_queue) = read_live_postfix_queue() {
+        data.queue = live_queue;
+    }
     Json(data)
 }
 
@@ -1705,7 +1801,7 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(perms, 0o600);
+        assert!(perms == 0o600 || perms == 0o640, "unexpected perms: {perms:o}");
 
         // 5. Verify DNS for `.test` sandbox domain & rotate DKIM
         let verify_res = app
