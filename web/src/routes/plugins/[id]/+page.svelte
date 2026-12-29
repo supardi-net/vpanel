@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowLeft,
@@ -34,13 +35,13 @@
 
 {#if !plugin}
 	<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
-		<h2 class="text-base font-semibold">Plugin tidak ditemukan</h2>
+		<h2 class="text-base font-semibold">{t('workspace.notFoundTitle')}</h2>
 		<p class="mt-1 text-xs" style="color: var(--text-secondary);">
-			ID plugin <code class="font-mono">{pluginId}</code> tidak ada di registry.
+			{t('workspace.notFoundDesc', { id: pluginId })}
 		</p>
 		<a href="/plugins" class="vp-btn vp-btn-primary mt-4">
 			<ArrowLeft size={14} />
-			Kembali ke Plugin Store
+			{t('workspace.backToStore')}
 		</a>
 	</div>
 {:else if plugin.status !== 'installed'}
@@ -51,37 +52,41 @@
 		>
 			<PluginIcon icon={plugin.icon} size={24} />
 		</div>
-		<h2 class="mt-4 text-base font-semibold">{plugin.name} belum terpasang</h2>
+		<h2 class="mt-4 text-base font-semibold">
+			{t('workspace.notInstalledTitle', { name: plugin.name })}
+		</h2>
 		<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
-			Fitur ini tidak dibundel dalam core vPanel agar server tetap ringan. Unduh plugin ({plugin.downloadSizeMb} MB) untuk membuka workspace ini.
+			{t('workspace.notInstalledDesc', { mb: plugin.downloadSizeMb })}
 		</p>
 		<div class="mt-5 flex items-center gap-2">
-			<a href="/plugins" class="vp-btn vp-btn-secondary">Kembali</a>
+			<a href="/plugins" class="vp-btn vp-btn-secondary">{t('workspace.backToStore')}</a>
 			<button
 				type="button"
 				class="vp-btn vp-btn-primary"
 				onclick={() => void panelStore.installPlugin(plugin.id)}
 			>
 				<Download size={14} />
-				Install Sekarang ({plugin.downloadSizeMb} MB)
+				{t('workspace.installNow', { mb: plugin.downloadSizeMb })}
 			</button>
 		</div>
 	</div>
 {:else if !plugin.enabled}
 	<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
-		<h2 class="text-base font-semibold">{plugin.name} sedang dinonaktifkan</h2>
+		<h2 class="text-base font-semibold">
+			{t('workspace.disabledTitle', { name: plugin.name })}
+		</h2>
 		<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
-			Service plugin berhenti dan tidak memakan RAM. Aktifkan kembali untuk mengelola {plugin.shortName}.
+			{t('workspace.disabledDesc', { shortName: plugin.shortName })}
 		</p>
 		<div class="mt-5 flex items-center gap-2">
-			<a href="/plugins" class="vp-btn vp-btn-secondary">Plugin Store</a>
+			<a href="/plugins" class="vp-btn vp-btn-secondary">{t('nav.pluginStore')}</a>
 			<button
 				type="button"
 				class="vp-btn vp-btn-primary"
 				onclick={() => panelStore.togglePluginEnabled(plugin.id)}
 			>
 				<Power size={14} />
-				Aktifkan Plugin
+				{t('workspace.enablePlugin')}
 			</button>
 		</div>
 	</div>
@@ -100,13 +105,16 @@
 					<div>
 						<div class="flex flex-wrap items-center gap-2">
 							<h2 class="text-lg font-semibold tracking-tight">{plugin.name}</h2>
-							<Badge tone="ok" dot>Plugin Aktif</Badge>
+							<Badge tone="ok" dot>{t('workspace.activeBadge')}</Badge>
 							<span class="font-mono text-xs" style="color: var(--text-muted);">
 								v{plugin.version}
 							</span>
 						</div>
 						<p class="mt-1 text-xs" style="color: var(--text-secondary);">{plugin.tagline}</p>
-						<div class="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px]" style="color: var(--text-muted);">
+						<div
+							class="mt-2 flex flex-wrap items-center gap-3 font-mono text-[11px]"
+							style="color: var(--text-muted);"
+						>
 							<span class="inline-flex items-center gap-1">
 								<ShieldCheck size={12} style="color: var(--ok);" />
 								IPC: /run/vpanel/plugins/{plugin.id}.sock
@@ -124,11 +132,11 @@
 						onclick={() => panelStore.togglePluginEnabled(plugin.id)}
 					>
 						<Power size={14} />
-						Nonaktifkan
+						{t('plugins.disable')}
 					</button>
 					<button type="button" class="vp-btn vp-btn-danger" onclick={() => void handleUninstall()}>
 						<Trash2 size={14} />
-						Uninstall
+						{t('plugins.uninstall')}
 					</button>
 				</div>
 			</div>
@@ -165,15 +173,20 @@
 			</div>
 
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-			<div tabindex="0" role="region" aria-label={plugin.workspace.resourceTitle} class="vp-table-wrapper">
+			<div
+				tabindex="0"
+				role="region"
+				aria-label={plugin.workspace.resourceTitle}
+				class="vp-table-wrapper"
+			>
 				<table class="vp-table">
 					<thead>
 						<tr>
 							{#each plugin.workspace.columns as col (col.key)}
 								<th>{col.label}</th>
 							{/each}
-							<th>Status</th>
-							<th class="text-right">Aksi</th>
+							<th>{t('common.status')}</th>
+							<th class="text-right">{t('common.actions')}</th>
 						</tr>
 					</thead>
 					<tbody>
@@ -185,13 +198,23 @@
 											{row.values[col.key] ?? '-'}
 										</th>
 									{:else}
-										<td class={['text-xs', col.mono && 'font-mono']} style="color: var(--text-secondary);">
+										<td
+											class={['text-xs', col.mono && 'font-mono']}
+											style="color: var(--text-secondary);"
+										>
 											{row.values[col.key] ?? '-'}
 										</td>
 									{/if}
 								{/each}
 								<td>
-									<Badge tone={row.status === 'active' ? 'ok' : row.status === 'warning' ? 'warn' : 'neutral'} dot>
+									<Badge
+										tone={row.status === 'active'
+											? 'ok'
+											: row.status === 'warning'
+												? 'warn'
+												: 'neutral'}
+										dot
+									>
 										{row.status}
 									</Badge>
 								</td>
@@ -201,7 +224,7 @@
 											type="button"
 											class="vp-btn vp-btn-ghost p-1.5"
 											style="color: var(--danger);"
-											aria-label="Hapus item"
+											aria-label={t('common.delete')}
 											onclick={() => panelStore.removePluginResourceRow(plugin.id, row.id)}
 										>
 											<Trash2 size={14} />
@@ -219,11 +242,13 @@
 		<section class="vp-card p-5">
 			<div class="flex items-center gap-2">
 				<SlidersHorizontal size={15} style="color: var(--accent);" />
-				<h3 class="text-sm font-semibold">Konfigurasi Plugin ({plugin.id})</h3>
+				<h3 class="text-sm font-semibold">{t('workspace.configHeading', { id: plugin.id })}</h3>
 			</div>
 			<div class="mt-3 divide-y" style="border-color: var(--border-subtle);">
 				{#each plugin.workspace.quickConfig as cfg (cfg.key)}
-					<div class="flex flex-col justify-between gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center">
+					<div
+						class="flex flex-col justify-between gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center"
+					>
 						<div>
 							<p class="text-sm font-medium">{cfg.label}</p>
 							<p class="text-xs" style="color: var(--text-secondary);">{cfg.description}</p>

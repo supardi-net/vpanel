@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { themeStore } from '#lib/stores/theme.svelte';
-	import { Menu, Moon, Puzzle, Server, Sun } from '@lucide/svelte';
+	import { Menu, Moon, Server, Sun } from '@lucide/svelte';
 
 	interface Props {
 		onopenMobile: () => void;
@@ -12,19 +13,20 @@
 
 	const pageTitle = $derived.by(() => {
 		const path = page.url.pathname;
-		if (path === '/') return 'Overview';
-		if (path === '/plugins') return 'Plugin Store';
+		if (path === '/') return t('nav.overview');
+		if (path.startsWith('/servers')) return t('nav.servers');
+		if (path === '/plugins') return t('nav.pluginStore');
 		if (path.startsWith('/plugins/')) {
 			const id = path.split('/')[2];
-			return panelStore.getPlugin(id)?.name ?? 'Plugin Workspace';
+			return panelStore.getPlugin(id)?.name ?? t('topbar.pluginWorkspace');
 		}
-		if (path.startsWith('/terminal')) return 'Web Terminal';
-		if (path.startsWith('/services')) return 'Services (systemd)';
-		if (path.startsWith('/files')) return 'File Manager';
-		if (path.startsWith('/cron')) return 'Cron Jobs';
-		if (path.startsWith('/users')) return 'Users & SSH Keys';
-		if (path.startsWith('/firewall')) return 'Firewall';
-		if (path.startsWith('/settings')) return 'Settings';
+		if (path.startsWith('/terminal')) return t('topbar.webTerminal');
+		if (path.startsWith('/services')) return t('topbar.servicesTitle');
+		if (path.startsWith('/files')) return t('nav.files');
+		if (path.startsWith('/cron')) return t('nav.cron');
+		if (path.startsWith('/users')) return t('nav.users');
+		if (path.startsWith('/firewall')) return t('nav.firewall');
+		if (path.startsWith('/settings')) return t('nav.settings');
 		return 'vPanel';
 	});
 </script>
@@ -37,17 +39,21 @@
 		<button
 			type="button"
 			class="vp-btn vp-btn-ghost -ml-1.5 p-2 lg:hidden"
-			aria-label="Buka menu navigasi"
+			aria-label={t('nav.openMenu')}
 			onclick={onopenMobile}
 		>
 			<Menu size={18} />
 		</button>
 
 		<div class="flex min-w-0 items-center gap-2 text-sm">
-			<span class="hidden items-center gap-1.5 font-mono text-xs sm:inline-flex" style="color: var(--text-muted);">
+			<a
+				href="/servers"
+				class="hidden items-center gap-1.5 font-mono text-xs transition-colors hover:underline sm:inline-flex"
+				style="color: var(--text-muted);"
+			>
 				<Server size={13} />
 				{panelStore.system.hostname}
-			</span>
+			</a>
 			<span class="hidden sm:inline" style="color: var(--border-strong);">/</span>
 			<h1 class="truncate font-semibold tracking-tight">{pageTitle}</h1>
 		</div>
@@ -65,29 +71,15 @@
 			</span>
 		</div>
 
-		<!-- Quick Plugin Store CTA -->
-		<a href="/plugins" class="vp-btn vp-btn-secondary hidden sm:inline-flex">
-			<Puzzle size={14} />
-			<span>Plugins</span>
-			{#if panelStore.updatesAvailableCount > 0}
-				<span
-					class="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-semibold"
-					style="background: var(--accent-soft); color: var(--accent);"
-				>
-					{panelStore.updatesAvailableCount} update
-				</span>
-			{/if}
-		</a>
-
 		<!-- Smart 2-state Theme Toggle (Modern Web Guidance) -->
 		<button
 			type="button"
 			class="vp-btn vp-btn-secondary p-2"
 			onclick={() => themeStore.toggleQuick()}
-			aria-label={themeStore.resolved === 'dark' ? 'Beralih ke mode terang' : 'Beralih ke mode gelap'}
-			title={themeStore.resolved === 'dark'
-				? 'Mode terang (klik untuk ubah)'
-				: 'Mode gelap (klik untuk ubah)'}
+			aria-label={themeStore.resolved === 'dark'
+				? t('topbar.switchToLight')
+				: t('topbar.switchToDark')}
+			title={themeStore.resolved === 'dark' ? t('topbar.switchToLight') : t('topbar.switchToDark')}
 		>
 			{#if themeStore.resolved === 'dark'}
 				<Sun size={15} />

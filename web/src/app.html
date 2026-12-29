@@ -1,16 +1,21 @@
 <!doctype html>
-<html lang="id">
+<html lang="en">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
 		<meta name="color-scheme" content="light dark" />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 		<script>
 			try {
 				const saved = localStorage.getItem('vpanel:color-scheme');
 				const meta = document.querySelector('meta[name="color-scheme"]');
 				if (meta) {
 					meta.setAttribute('content', saved === 'light' || saved === 'dark' ? saved : 'light dark');
+				}
+				const locale = localStorage.getItem('vpanel:locale');
+				if (locale === 'en' || locale === 'id') {
+					document.documentElement.lang = locale;
 				}
 			} catch {}
 		</script>

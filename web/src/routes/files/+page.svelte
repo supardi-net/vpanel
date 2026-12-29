@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { FileEntry } from '#lib/api/types';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowUp,
@@ -74,9 +75,9 @@
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
-			<h2 class="text-lg font-semibold tracking-tight">File Manager</h2>
+			<h2 class="text-lg font-semibold tracking-tight">{t('files.title')}</h2>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				Navigasi direktori server, inspeksi konfigurasi <code class="font-mono">/etc/vpanel</code>, dan edit file teks langsung.
+				{t('files.subtitle')}
 			</p>
 		</div>
 
@@ -90,7 +91,7 @@
 				}}
 			>
 				<FolderPlus size={14} />
-				Folder Baru
+				{t('files.newFolder')}
 			</button>
 			<button
 				type="button"
@@ -101,7 +102,7 @@
 				}}
 			>
 				<FilePlus2 size={14} />
-				File Baru
+				{t('files.newFile')}
 			</button>
 		</div>
 	</div>
@@ -113,7 +114,7 @@
 				type="button"
 				class="vp-btn vp-btn-ghost p-1.5"
 				disabled={currentPath === '/'}
-				aria-label="Naik satu direktori"
+				aria-label="Up one directory"
 				onclick={goUp}
 			>
 				<ArrowUp size={14} />
@@ -137,29 +138,29 @@
 		</div>
 
 		<span class="font-mono text-xs" style="color: var(--text-muted);">
-			{entries.length} item
+			{t('files.itemsCount', { count: entries.length })}
 		</span>
 	</div>
 
 	<!-- Files Table -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div tabindex="0" role="region" aria-label="Daftar file dan direktori" class="vp-table-wrapper">
+	<div tabindex="0" role="region" aria-label={t('files.title')} class="vp-table-wrapper">
 		<table class="vp-table">
 			<thead>
 				<tr>
-					<th>Nama</th>
-					<th>Permission</th>
-					<th>Owner</th>
-					<th>Ukuran</th>
-					<th>Diubah</th>
-					<th class="text-right">Aksi</th>
+					<th>{t('files.colName')}</th>
+					<th>{t('files.colPermissions')}</th>
+					<th>{t('files.colOwner')}</th>
+					<th>{t('files.colSize')}</th>
+					<th>{t('files.colModified')}</th>
+					<th class="text-right">{t('common.actions')}</th>
 				</tr>
 			</thead>
 			<tbody>
 				{#if entries.length === 0}
 					<tr>
 						<td colspan="6" class="py-10 text-center text-xs" style="color: var(--text-muted);">
-							Direktori kosong. Buat file atau folder baru di atas.
+							{t('files.emptyDir')}
 						</td>
 					</tr>
 				{:else}
@@ -196,13 +197,13 @@
 										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
 										onclick={() => openEntry(entry)}
 									>
-										{entry.type === 'dir' ? 'Buka' : 'Edit'}
+										{entry.type === 'dir' ? t('common.open') : t('common.edit')}
 									</button>
 									<button
 										type="button"
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
-										aria-label="Hapus {entry.name}"
+										aria-label="{t('common.delete')} {entry.name}"
 										onclick={() => panelStore.deleteFile(entry.path)}
 									>
 										<Trash2 size={14} />
@@ -229,14 +230,14 @@
 		bind:value={editorBuffer}
 		rows="16"
 		spellcheck="false"
-		aria-label="Editor isi file"
+		aria-label="File content editor"
 		class="w-full rounded-lg border p-3.5 font-mono text-xs leading-relaxed focus:outline-none"
 		style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
 	></textarea>
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editingFile = null)}>
-			Batal
+			{t('common.cancel')}
 		</button>
 		<button
 			type="button"
@@ -249,7 +250,7 @@
 			}}
 		>
 			<Save size={14} />
-			Simpan Perubahan
+			{t('common.saveChanges')}
 		</button>
 	{/snippet}
 </Modal>
@@ -257,13 +258,13 @@
 <!-- Create File / Folder Modal -->
 <Modal
 	open={createModalType !== null}
-	title={createModalType === 'dir' ? 'Buat Folder Baru' : 'Buat File Baru'}
-	subtitle="Lokasi: {currentPath}"
+	title={createModalType === 'dir' ? t('files.createFolderTitle') : t('files.createFileTitle')}
+	subtitle={t('files.locationSubtitle', { path: currentPath })}
 	onclose={() => (createModalType = null)}
 >
 	<form id="create-fs-form" onsubmit={handleCreate} class="space-y-3">
 		<label class="block space-y-1.5 text-xs font-medium">
-			<span>Nama {createModalType === 'dir' ? 'Folder' : 'File'}</span>
+			<span>{createModalType === 'dir' ? t('files.nameLabelFolder') : t('files.nameLabelFile')}</span>
 			<!-- svelte-ignore a11y_autofocus -->
 			<input
 				type="text"
@@ -278,10 +279,10 @@
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (createModalType = null)}>
-			Batal
+			{t('common.cancel')}
 		</button>
 		<button type="submit" form="create-fs-form" class="vp-btn vp-btn-primary">
-			Buat
+			{t('common.create')}
 		</button>
 	{/snippet}
 </Modal>

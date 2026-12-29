@@ -223,7 +223,17 @@ export interface ActivityEvent {
 	tone: 'ok' | 'info' | 'warn' | 'danger';
 }
 
-export interface PersistedPanelState {
+export type ServerConnectionMode = 'local' | 'mtls-agent' | 'ssh-tunnel';
+
+export interface ServerNodeState {
+	id: string;
+	name: string;
+	provider: string;
+	status: 'online' | 'degraded' | 'offline';
+	connectionMode: ServerConnectionMode;
+	agentVersion: string;
+	system: SystemSummary;
+	metrics: LiveMetrics;
 	plugins: PluginManifest[];
 	services: SystemService[];
 	files: FileEntry[];
@@ -233,4 +243,9 @@ export interface PersistedPanelState {
 	firewallRules: FirewallRule[];
 	settings: PanelSettings;
 	activities: ActivityEvent[];
+}
+
+export interface PersistedPanelState {
+	activeServerId: string;
+	servers: ServerNodeState[];
 }

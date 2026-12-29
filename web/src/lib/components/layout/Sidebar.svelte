@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		Clock,
@@ -9,6 +10,7 @@
 		LayoutDashboard,
 		Plus,
 		Puzzle,
+		Server,
 		Settings,
 		Shield,
 		Terminal,
@@ -23,21 +25,28 @@
 
 	let { mobileOpen = false, oncloseMobile }: Props = $props();
 
-	const coreNav = [
-		{ href: '/', label: 'Overview', icon: LayoutDashboard },
-		{ href: '/plugins', label: 'Plugin Store', icon: Puzzle, badge: 'plugins' as const },
-		{ href: '/terminal', label: 'Terminal', icon: Terminal },
-		{ href: '/services', label: 'Services', icon: Cpu },
-		{ href: '/files', label: 'File Manager', icon: FolderOpen },
-		{ href: '/cron', label: 'Cron Jobs', icon: Clock },
-		{ href: '/users', label: 'Users & SSH', icon: Users },
-		{ href: '/firewall', label: 'Firewall', icon: Shield },
-		{ href: '/settings', label: 'Settings', icon: Settings }
+	const coreNav: Array<{
+		href: string;
+		labelKey: TranslationKey;
+		icon: typeof LayoutDashboard;
+		badge?: 'plugins' | 'servers';
+	}> = [
+		{ href: '/', labelKey: 'nav.overview', icon: LayoutDashboard },
+		{ href: '/servers', labelKey: 'nav.servers', icon: Server, badge: 'servers' },
+		{ href: '/plugins', labelKey: 'nav.pluginStore', icon: Puzzle, badge: 'plugins' },
+		{ href: '/terminal', labelKey: 'nav.terminal', icon: Terminal },
+		{ href: '/services', labelKey: 'nav.services', icon: Cpu },
+		{ href: '/files', labelKey: 'nav.files', icon: FolderOpen },
+		{ href: '/cron', labelKey: 'nav.cron', icon: Clock },
+		{ href: '/users', labelKey: 'nav.users', icon: Users },
+		{ href: '/firewall', labelKey: 'nav.firewall', icon: Shield },
+		{ href: '/settings/general', labelKey: 'nav.settings', icon: Settings }
 	];
 
 	function isActive(href: string): boolean {
 		const pathname = page.url.pathname;
 		if (href === '/') return pathname === '/';
+		if (href.startsWith('/settings')) return pathname.startsWith('/settings');
 		return pathname === href || pathname.startsWith(`${href}/`);
 	}
 
@@ -78,7 +87,7 @@
 				<button
 					type="button"
 					class="vp-btn vp-btn-ghost p-1.5 lg:hidden"
-					aria-label="Tutup menu navigasi"
+					aria-label={t('nav.closeMenu')}
 					onclick={oncloseMobile}
 				>
 					<X size={16} />
@@ -86,14 +95,41 @@
 			{/if}
 		</div>
 
+		<!-- Multi-Server Switcher -->
+		<div class="border-b px-3 py-2.5" style="border-color: var(--border-subtle);">
+			<label class="block space-y-1">
+				<span
+					class="flex items-center justify-between px-1 text-[10px] font-semibold tracking-wider uppercase"
+					style="color: var(--text-muted);"
+				>
+					<span>{t('servers.switchLabel')}</span>
+					<a href="/servers" onclick={handleNavClick} class="hover:underline" style="color: var(--accent);">
+						{panelStore.servers.length} nodes
+					</a>
+				</span>
+				<select
+					aria-label={t('servers.switchLabel')}
+					value={panelStore.activeServerId}
+					onchange={(e) => panelStore.selectServer((e.currentTarget as HTMLSelectElement).value)}
+					class="vp-input w-full py-1.5 font-mono text-xs"
+				>
+					{#each panelStore.servers as srv (srv.id)}
+						<option value={srv.id}>
+							{srv.name} ({srv.system.ipv4})
+						</option>
+					{/each}
+				</select>
+			</label>
+		</div>
+
 		<!-- Nav Groups -->
-		<nav aria-label="Navigasi utama" class="flex-1 space-y-6 overflow-y-auto px-3 py-4">
+		<nav aria-label={t('nav.mainNavAria')} class="flex-1 space-y-6 overflow-y-auto px-3 py-4">
 			<div>
 				<p
 					class="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wider uppercase"
 					style="color: var(--text-muted);"
 				>
-					Core System
+					{t('nav.coreSystem')}
 				</p>
 				<ul class="space-y-0.5">
 					{#each coreNav as item (item.href)}
@@ -109,7 +145,7 @@
 							>
 								<span class="flex items-center gap-2.5">
 									<item.icon size={16} />
-									<span>{item.label}</span>
+									<span>{t(item.labelKey)}</span>
 								</span>
 								{#if item.badge === 'plugins' && panelStore.updatesAvailableCount > 0}
 									<span
@@ -118,6 +154,13 @@
 									>
 										{panelStore.updatesAvailableCount}
 									</span>
+								{:else if item.badge === 'servers'}
+									<span
+										class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium"
+										style="background: var(--bg-surface-subtle); color: var(--text-secondary);"
+									>
+										{panelStore.servers.length}
+									</span>
 								{/if}
 							</a>
 						</li>
@@ -125,22 +168,22 @@
 				</ul>
 			</div>
 
-			<!-- Dynamic Installed Plugins Group -->
+			<!-- Dynamic Installed Plugins Group (per active server) -->
 			<div>
 				<div class="mb-1.5 flex items-center justify-between px-2.5">
 					<p
 						class="text-[11px] font-semibold tracking-wider uppercase"
 						style="color: var(--text-muted);"
 					>
-						Active Plugins ({panelStore.activePlugins.length})
+						{t('nav.activePlugins', { count: panelStore.activePlugins.length })}
 					</p>
 					<a
 						href="/plugins"
 						onclick={handleNavClick}
 						class="rounded p-0.5 transition-colors hover:opacity-80"
 						style="color: var(--text-muted);"
-						title="Tambah plugin baru"
-						aria-label="Tambah plugin baru"
+						title={t('nav.addPluginTooltip')}
+						aria-label={t('nav.addPluginTooltip')}
 					>
 						<Plus size={14} />
 					</a>
@@ -151,14 +194,14 @@
 						class="rounded-lg border border-dashed px-3 py-3 text-xs"
 						style="border-color: var(--border-subtle); color: var(--text-muted);"
 					>
-						Belum ada plugin aktif. Unduh Mail, Nginx, Docker, atau DB di
+						{t('nav.noActivePlugins')}
 						<a
 							href="/plugins"
 							onclick={handleNavClick}
 							class="font-medium underline"
 							style="color: var(--accent);"
 						>
-							Plugin Store
+							{t('nav.pluginStore')}
 						</a>.
 					</div>
 				{:else}
@@ -181,7 +224,7 @@
 									<span
 										class="size-1.5 shrink-0 rounded-full"
 										style="background: var(--ok);"
-										title="Plugin aktif"
+										title={t('common.active')}
 									></span>
 								</a>
 							</li>
@@ -197,23 +240,26 @@
 			style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
 		>
 			<div class="flex items-center justify-between">
-				<span style="color: var(--text-secondary);">Core Binary</span>
+				<span style="color: var(--text-secondary);">{t('nav.coreBinary')}</span>
 				<span class="font-mono font-medium">{panelStore.system.coreBinaryMb} MB</span>
 			</div>
 			<div class="mt-1 flex items-center justify-between">
 				<span style="color: var(--text-secondary);">
-					Plugins ({panelStore.installedPlugins.length} terpasang)
+					{t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })}
 				</span>
 				<span class="font-mono font-medium">{panelStore.totalPluginDiskMb.toFixed(0)} MB</span>
 			</div>
-			<div class="mt-2 h-1.5 w-full overflow-hidden rounded-full" style="background: var(--border-subtle);">
+			<div
+				class="mt-2 h-1.5 w-full overflow-hidden rounded-full"
+				style="background: var(--border-subtle);"
+			>
 				<div
 					class="h-full rounded-full transition-all duration-300"
 					style="width: {Math.min(100, Math.max(8, (panelStore.system.coreBinaryMb / (panelStore.system.coreBinaryMb + panelStore.totalPluginDiskMb)) * 100))}%; background: var(--accent);"
 				></div>
 			</div>
 			<p class="mt-1.5 text-[11px]" style="color: var(--text-muted);">
-				Core RAM {panelStore.system.coreMemoryMb} MB · Mock API Mode
+				{t('nav.coreFootprintNote', { ram: panelStore.system.coreMemoryMb })}
 			</p>
 		</div>
 	</div>
@@ -235,7 +281,7 @@
 		<button
 			type="button"
 			class="fixed inset-0 bg-black/50 backdrop-blur-xs"
-			aria-label="Tutup menu"
+			aria-label={t('nav.closeMenu')}
 			onclick={oncloseMobile}
 		></button>
 		<aside

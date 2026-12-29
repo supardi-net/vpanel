@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
 		ArrowUpCircle,
@@ -27,15 +28,15 @@
 		inspectingId ? panelStore.getPlugin(inspectingId) ?? null : null
 	);
 
-	const categories: Array<{ id: 'all' | PluginCategory; label: string }> = [
-		{ id: 'all', label: 'Semua Kategori' },
-		{ id: 'mail', label: 'Mail' },
-		{ id: 'web', label: 'Web Server' },
-		{ id: 'database', label: 'Database' },
-		{ id: 'containers', label: 'Containers' },
-		{ id: 'network', label: 'DNS & Network' },
-		{ id: 'backup', label: 'Backup' },
-		{ id: 'security', label: 'Security' }
+	const categories: Array<{ id: 'all' | PluginCategory; labelKey: TranslationKey }> = [
+		{ id: 'all', labelKey: 'plugins.cat.all' },
+		{ id: 'mail', labelKey: 'plugins.cat.mail' },
+		{ id: 'web', labelKey: 'plugins.cat.web' },
+		{ id: 'database', labelKey: 'plugins.cat.database' },
+		{ id: 'containers', labelKey: 'plugins.cat.containers' },
+		{ id: 'network', labelKey: 'plugins.cat.network' },
+		{ id: 'backup', labelKey: 'plugins.cat.backup' },
+		{ id: 'security', labelKey: 'plugins.cat.security' }
 	];
 
 	const filteredPlugins = $derived.by(() => {
@@ -52,7 +53,10 @@
 			) {
 				return false;
 			}
-			if (statusFilter === 'updates' && !(p.status === 'installed' && p.version !== p.latestVersion)) {
+			if (
+				statusFilter === 'updates' &&
+				!(p.status === 'installed' && p.version !== p.latestVersion)
+			) {
 				return false;
 			}
 			if (categoryFilter !== 'all' && p.category !== categoryFilter) {
@@ -92,31 +96,33 @@
 		<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 			<div class="max-w-2xl">
 				<div class="flex items-center gap-2">
-					<Badge tone="accent">Modular Plugin Architecture</Badge>
+					<Badge tone="accent">{t('plugins.badge')}</Badge>
 					<span class="font-mono text-xs" style="color: var(--text-muted);">
 						Registry: {panelStore.settings.registryChannel}
 					</span>
 				</div>
-				<h2 class="mt-2 text-lg font-semibold tracking-tight">Plugin Marketplace & Manager</h2>
+				<h2 class="mt-2 text-lg font-semibold tracking-tight">{t('plugins.title')}</h2>
 				<p class="mt-1 text-sm" style="color: var(--text-secondary);">
-					Core vPanel hanya <span class="font-mono font-medium">{panelStore.system.coreBinaryMb} MB</span>.
-					Pasang fitur seperti <strong>Mail Server</strong>, <strong>PostgreSQL</strong>, atau
-					<strong>Docker</strong> hanya jika VPS ini membutuhkannya.
+					{t('plugins.subtitlePrefix')}
+					<span class="font-mono font-medium">{panelStore.system.coreBinaryMb} MB</span>.
+					{t('plugins.subtitleSuffix')}
 				</p>
 			</div>
 
 			<div class="grid grid-cols-3 gap-3 text-center sm:w-auto">
 				<div class="vp-card-subtle px-3.5 py-2.5">
 					<p class="font-mono text-lg font-semibold">{panelStore.installedPlugins.length}</p>
-					<p class="text-[11px]" style="color: var(--text-secondary);">Terpasang</p>
+					<p class="text-[11px]" style="color: var(--text-secondary);">
+						{t('plugins.statInstalled')}
+					</p>
 				</div>
 				<div class="vp-card-subtle px-3.5 py-2.5">
 					<p class="font-mono text-lg font-semibold">{panelStore.activePlugins.length}</p>
-					<p class="text-[11px]" style="color: var(--text-secondary);">Aktif</p>
+					<p class="text-[11px]" style="color: var(--text-secondary);">{t('plugins.statActive')}</p>
 				</div>
 				<div class="vp-card-subtle px-3.5 py-2.5">
 					<p class="font-mono text-lg font-semibold">{panelStore.totalPluginDiskMb.toFixed(0)} MB</p>
-					<p class="text-[11px]" style="color: var(--text-secondary);">Disk Plugin</p>
+					<p class="text-[11px]" style="color: var(--text-secondary);">{t('plugins.statDisk')}</p>
 				</div>
 			</div>
 		</div>
@@ -134,8 +140,8 @@
 				<input
 					type="search"
 					bind:value={searchQuery}
-					placeholder="Cari plugin (mail, postgres, docker, nginx...)"
-					aria-label="Cari plugin"
+					placeholder={t('plugins.searchPlaceholder')}
+					aria-label={t('plugins.searchAria')}
 					class="vp-input w-full pl-9"
 				/>
 			</div>
@@ -144,16 +150,24 @@
 				class="inline-flex rounded-lg border p-0.5 text-xs"
 				style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
 				role="tablist"
-				aria-label="Filter status plugin"
+				aria-label="Filter plugin status"
 			>
 				{#each [
-					{ id: 'all', label: `Semua (${panelStore.plugins.length})` },
-					{ id: 'installed', label: `Terpasang (${panelStore.installedPlugins.length})` },
+					{ id: 'all', label: t('plugins.tabAll', { count: panelStore.plugins.length }) },
+					{
+						id: 'installed',
+						label: t('plugins.tabInstalled', { count: panelStore.installedPlugins.length })
+					},
 					{
 						id: 'available',
-						label: `Tersedia (${panelStore.plugins.length - panelStore.installedPlugins.length})`
+						label: t('plugins.tabAvailable', {
+							count: panelStore.plugins.length - panelStore.installedPlugins.length
+						})
 					},
-					{ id: 'updates', label: `Update (${panelStore.updatesAvailableCount})` }
+					{
+						id: 'updates',
+						label: t('plugins.tabUpdates', { count: panelStore.updatesAvailableCount })
+					}
 				] as tab (tab.id)}
 					<button
 						type="button"
@@ -181,7 +195,7 @@
 						? 'background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border);'
 						: 'background: var(--bg-surface); color: var(--text-secondary); border-color: var(--border-subtle);'}
 				>
-					{cat.label}
+					{t(cat.labelKey)}
 				</button>
 			{/each}
 		</div>
@@ -190,7 +204,7 @@
 	<!-- Plugin Cards Grid -->
 	{#if filteredPlugins.length === 0}
 		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
-			<p class="text-sm font-medium">Tidak ada plugin yang cocok dengan filter ini.</p>
+			<p class="text-sm font-medium">{t('plugins.noMatch')}</p>
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary mt-3"
@@ -200,7 +214,7 @@
 					categoryFilter = 'all';
 				}}
 			>
-				Reset Filter
+				{t('plugins.resetFilter')}
 			</button>
 		</div>
 	{:else}
@@ -220,7 +234,7 @@
 									<div class="flex items-center gap-1.5">
 										<h3 class="truncate text-sm font-semibold">{plugin.name}</h3>
 										{#if plugin.verified}
-											<span title="Tanda tangan Ed25519 terverifikasi" style="color: var(--ok);">
+											<span title="Verified Ed25519 signature" style="color: var(--ok);">
 												<ShieldCheck size={14} />
 											</span>
 										{/if}
@@ -233,14 +247,14 @@
 
 							{#if plugin.status === 'installed'}
 								{#if plugin.enabled}
-									<Badge tone="ok" dot>Aktif</Badge>
+									<Badge tone="ok" dot>{t('common.active')}</Badge>
 								{:else}
-									<Badge tone="warn">Nonaktif</Badge>
+									<Badge tone="warn">{t('common.disabled')}</Badge>
 								{/if}
 							{:else if isBusy(plugin)}
-								<Badge tone="info" dot>Proses...</Badge>
+								<Badge tone="info" dot>{t('common.working')}</Badge>
 							{:else}
-								<Badge tone="neutral">Tersedia</Badge>
+								<Badge tone="neutral">{t('common.available')}</Badge>
 							{/if}
 						</div>
 
@@ -259,9 +273,9 @@
 							</span>
 							<span class="inline-flex items-center gap-1">
 								<HardDrive size={12} />
-								{plugin.installedSizeMb} MB disk
+								{t('plugins.diskLabel', { mb: plugin.installedSizeMb })}
 							</span>
-							<span>~{plugin.memoryFootprintMb} MB RAM</span>
+							<span>{t('plugins.ramLabel', { mb: plugin.memoryFootprintMb })}</span>
 						</div>
 
 						{#if plugin.status === 'installed' && plugin.version !== plugin.latestVersion}
@@ -269,13 +283,15 @@
 								class="mt-3 flex items-center justify-between rounded-lg border px-3 py-2 text-xs"
 								style="background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent);"
 							>
-								<span class="font-medium">Update v{plugin.latestVersion} tersedia</span>
+								<span class="font-medium">
+									{t('plugins.updateAvailable', { version: plugin.latestVersion })}
+								</span>
 								<button
 									type="button"
 									class="font-semibold underline"
 									onclick={() => void panelStore.updatePlugin(plugin.id)}
 								>
-									Update sekarang
+									{t('plugins.updateNow')}
 								</button>
 							</div>
 						{/if}
@@ -284,11 +300,14 @@
 							<div class="mt-4 space-y-1.5">
 								<div class="flex items-center justify-between text-xs">
 									<span class="truncate" style="color: var(--text-secondary);">
-										{plugin.statusText ?? 'Memproses...'}
+										{plugin.statusText ?? t('common.working')}
 									</span>
 									<span class="font-mono text-[11px]">{plugin.progress}%</span>
 								</div>
-								<div class="h-1.5 w-full overflow-hidden rounded-full" style="background: var(--bg-surface-subtle);">
+								<div
+									class="h-1.5 w-full overflow-hidden rounded-full"
+									style="background: var(--bg-surface-subtle);"
+								>
 									<div
 										class="h-full rounded-full transition-all duration-300"
 										style="width: {plugin.progress}%; background: var(--accent);"
@@ -308,7 +327,7 @@
 							class="vp-btn vp-btn-ghost px-2 py-1.5 text-xs"
 							onclick={() => (inspectingId = plugin.id)}
 						>
-							Detail & Permissions
+							{t('plugins.detailsPermissions')}
 						</button>
 
 						<div class="flex items-center gap-1.5">
@@ -319,21 +338,20 @@
 									onclick={() => (inspectingId = plugin.id)}
 								>
 									<Download size={14} />
-									Install
+									{t('plugins.install')}
 								</button>
 							{:else if plugin.status === 'installed'}
 								<button
 									type="button"
 									class="vp-btn vp-btn-secondary px-2.5"
-									title={plugin.enabled ? 'Nonaktifkan plugin' : 'Aktifkan plugin'}
 									onclick={() => panelStore.togglePluginEnabled(plugin.id)}
 								>
 									<Power size={14} />
-									{plugin.enabled ? 'Matikan' : 'Aktifkan'}
+									{plugin.enabled ? t('plugins.disable') : t('plugins.enable')}
 								</button>
 								{#if plugin.enabled}
 									<a href="/plugins/{plugin.id}" class="vp-btn vp-btn-primary px-2.5">
-										<span>Buka</span>
+										<span>{t('common.open')}</span>
 										<ExternalLink size={13} />
 									</a>
 								{/if}
@@ -351,7 +369,7 @@
 	open={inspectingPlugin !== null}
 	title={inspectingPlugin?.name ?? ''}
 	subtitle={inspectingPlugin
-		? `v${inspectingPlugin.version} · ${inspectingPlugin.author} · ${inspectingPlugin.downloadSizeMb} MB download`
+		? `v${inspectingPlugin.version} · ${inspectingPlugin.author} · ${inspectingPlugin.downloadSizeMb} MB`
 		: undefined}
 	size="lg"
 	onclose={() => (inspectingId = null)}
@@ -362,57 +380,73 @@
 				{inspectingPlugin.description}
 			</p>
 
-			<!-- Footprint & Metadata -->
 			<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
 				<div class="vp-card-subtle p-3">
-					<p class="text-[11px]" style="color: var(--text-muted);">Unduhan (.vpkg)</p>
+					<p class="text-[11px]" style="color: var(--text-muted);">{t('plugins.modalDownload')}</p>
 					<p class="mt-0.5 font-mono text-sm font-semibold">{inspectingPlugin.downloadSizeMb} MB</p>
 				</div>
 				<div class="vp-card-subtle p-3">
-					<p class="text-[11px]" style="color: var(--text-muted);">Ukuran Disk</p>
-					<p class="mt-0.5 font-mono text-sm font-semibold">{inspectingPlugin.installedSizeMb} MB</p>
+					<p class="text-[11px]" style="color: var(--text-muted);">{t('plugins.modalDisk')}</p>
+					<p class="mt-0.5 font-mono text-sm font-semibold">
+						{inspectingPlugin.installedSizeMb} MB
+					</p>
 				</div>
 				<div class="vp-card-subtle p-3">
-					<p class="text-[11px]" style="color: var(--text-muted);">Estimasi RAM</p>
-					<p class="mt-0.5 font-mono text-sm font-semibold">~{inspectingPlugin.memoryFootprintMb} MB</p>
+					<p class="text-[11px]" style="color: var(--text-muted);">{t('plugins.modalRam')}</p>
+					<p class="mt-0.5 font-mono text-sm font-semibold">
+						~{inspectingPlugin.memoryFootprintMb} MB
+					</p>
 				</div>
 				<div class="vp-card-subtle p-3">
-					<p class="text-[11px]" style="color: var(--text-muted);">Tanda Tangan</p>
-					<p class="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold" style="color: var(--ok);">
+					<p class="text-[11px]" style="color: var(--text-muted);">{t('plugins.modalSignature')}</p>
+					<p
+						class="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold"
+						style="color: var(--ok);"
+					>
 						<CheckCircle2 size={13} /> Ed25519
 					</p>
 				</div>
 			</div>
 
-			<!-- Explicit Permissions Matrix -->
 			<div class="space-y-2.5">
-				<h2 class="flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase" style="color: var(--text-secondary);">
+				<h2
+					class="flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase"
+					style="color: var(--text-secondary);"
+				>
 					<FolderLock size={14} />
-					Izin & Dependensi Sistem (plugin.toml)
+					{t('plugins.modalPermissionsHeading')}
 				</h2>
 				<div class="vp-card-subtle divide-y text-xs" style="border-color: var(--border-subtle);">
 					<div class="grid grid-cols-1 gap-1 p-3 sm:grid-cols-3">
-						<span class="font-medium" style="color: var(--text-secondary);">Filesystem Access</span>
+						<span class="font-medium" style="color: var(--text-secondary);">
+							{t('plugins.permFilesystem')}
+						</span>
 						<span class="font-mono sm:col-span-2">
 							{inspectingPlugin.permissions.filesystem.join(', ')}
 						</span>
 					</div>
 					<div class="grid grid-cols-1 gap-1 p-3 sm:grid-cols-3">
-						<span class="font-medium" style="color: var(--text-secondary);">Systemd Units</span>
+						<span class="font-medium" style="color: var(--text-secondary);">
+							{t('plugins.permSystemd')}
+						</span>
 						<span class="font-mono sm:col-span-2">
 							{inspectingPlugin.permissions.systemdUnits.join(', ')}
 						</span>
 					</div>
 					<div class="grid grid-cols-1 gap-1 p-3 sm:grid-cols-3">
-						<span class="font-medium" style="color: var(--text-secondary);">Network Ports</span>
+						<span class="font-medium" style="color: var(--text-secondary);">
+							{t('plugins.permPorts')}
+						</span>
 						<span class="font-mono sm:col-span-2">
 							{inspectingPlugin.permissions.networkPorts.length > 0
 								? inspectingPlugin.permissions.networkPorts.join(', ')
-								: 'Tidak membuka port publik'}
+								: t('plugins.permNoPorts')}
 						</span>
 					</div>
 					<div class="grid grid-cols-1 gap-1 p-3 sm:grid-cols-3">
-						<span class="font-medium" style="color: var(--text-secondary);">OS Packages (apt)</span>
+						<span class="font-medium" style="color: var(--text-secondary);">
+							{t('plugins.permOsPackages')}
+						</span>
 						<span class="font-mono sm:col-span-2">
 							{inspectingPlugin.permissions.osPackages.join(', ')}
 						</span>
@@ -425,7 +459,7 @@
 	{#snippet footer()}
 		{#if inspectingPlugin}
 			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (inspectingId = null)}>
-				Tutup
+				{t('common.close')}
 			</button>
 
 			{#if inspectingPlugin.status === 'available'}
@@ -437,7 +471,7 @@
 					onclick={() => handleInstallConfirm(inspectingPlugin.id)}
 				>
 					<Download size={14} />
-					Setujui & Install ({inspectingPlugin.downloadSizeMb} MB)
+					{t('plugins.approveInstall', { mb: inspectingPlugin.downloadSizeMb })}
 				</button>
 			{:else if inspectingPlugin.status === 'installed'}
 				{#if inspectingPlugin.version !== inspectingPlugin.latestVersion}
@@ -451,7 +485,7 @@
 						}}
 					>
 						<ArrowUpCircle size={14} />
-						Update ke v{inspectingPlugin.latestVersion}
+						{t('plugins.updateTo', { version: inspectingPlugin.latestVersion })}
 					</button>
 				{/if}
 				<button
@@ -460,7 +494,7 @@
 					onclick={() => handleUninstallConfirm(inspectingPlugin.id)}
 				>
 					<Trash2 size={14} />
-					Uninstall Plugin
+					{t('plugins.uninstall')}
 				</button>
 				{#if inspectingPlugin.enabled}
 					<a
@@ -469,7 +503,7 @@
 						onclick={() => (inspectingId = null)}
 					>
 						<PackageCheck size={14} />
-						Buka Workspace
+						{t('plugins.openWorkspace')}
 					</a>
 				{/if}
 			{/if}

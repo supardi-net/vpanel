@@ -6,6 +6,15 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+### Added
+- **Multi-Server Fleet Management (`/servers`)**: Manajemen banyak VPS node dari satu panel dengan Server Switcher di sidebar, state plugin/service/firewall/cron/files terisolasi per node, 3 node contoh (Jakarta Primary, Singapore Mail & DNS, Frankfurt DB), serta modal *Add Server* lengkap dengan perintah instalasi agen Rust 1-baris.
+- **Multilingual i18n (`web/src/lib/i18n/`)**: Dukungan multibahasa type-safe dengan **English (`en`)** sebagai bahasa default utama dan **Bahasa Indonesia (`id`)**, tersinkron ke `<html lang>` & `localStorage`.
+- **Categorized Settings Routes**: Memisahkan pengaturan ke sub-route dengan navigasi kategori di kiri (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`) dan menjaga Topbar tetap minimalis (tanpa shortcut plugin update atau language switcher di navbar).
+- **UI Testing Suite**: Unit & component testing cepat menggunakan **Vitest + `@testing-library/svelte` + `happy-dom`** (`pnpm test`) serta E2E browser testing headless menggunakan **Playwright** (`pnpm test:e2e`).
+
+### Fixed
+- Menambahkan static `/favicon.svg` langsung di `src/app.html` untuk menghilangkan error 404 `/favicon.ico` di browser.
+
 ### Planned
 - Phase 2: Inisialisasi backend core daemon Rust (`vpaneld`) menggunakan `axum`, `tokio`, dan `sysinfo`.
 - Phase 2: Embedding static build SvelteKit (`web/build`) ke dalam binary Rust via `rust-embed`.

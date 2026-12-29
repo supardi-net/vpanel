@@ -41,10 +41,12 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
 Sebelum menyelesaikan tugas apa pun yang mengubah kode di `web/`, jalankan:
 ```bash
 cd /home/supardi/Projects/vpanel/web
-pnpm check
-pnpm build
+pnpm check       # TypeScript & Svelte diagnostics (0 errors, 0 warnings)
+pnpm test        # Vitest + @testing-library/svelte + happy-dom (cepat, ~1-2 detik)
+pnpm test:e2e    # Playwright headless Chromium E2E & smoke test semua rute
+pnpm build       # Static SPA build ke web/build/
 ```
-Keduanya harus sukses dengan exit code `0` tanpa error TypeScript/Svelte.
+Atau jalankan `pnpm test:all && pnpm build`. Semua harus sukses dengan exit code `0`.
 
 ## 5. Aturan Dokumentasi & Versioning
 - Setiap perubahan arsitektur atau milestone: update `docs/PLAN.md` dan `docs/ARCHITECTURE.md`.

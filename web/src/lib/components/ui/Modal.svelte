@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/index.svelte';
 	import { X } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
 
@@ -74,7 +75,7 @@
 		<button
 			type="button"
 			class="vp-btn vp-btn-ghost -mr-1.5 -mt-1 p-1.5"
-			aria-label="Tutup dialog"
+			aria-label={t('common.closeDialog')}
 			onclick={() => dialogEl?.close()}
 		>
 			<X size={16} />

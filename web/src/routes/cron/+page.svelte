@@ -1,21 +1,22 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Play, Plus, Power, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let name = $state('');
 	let schedule = $state('0 2 * * *');
-	let humanSchedule = $state('Setiap hari pukul 02:00');
+	let humanSchedule = $state('Daily at 02:00');
 	let command = $state('');
 	let user = $state('root');
 
 	const presets = [
-		{ expr: '*/5 * * * *', label: 'Tiap 5 menit' },
-		{ expr: '0 * * * *', label: 'Setiap jam' },
-		{ expr: '0 2 * * *', label: 'Harian 02:00' },
-		{ expr: '0 6 * * 1', label: 'Senin 06:00' }
+		{ expr: '*/5 * * * *', label: 'Every 5 mins' },
+		{ expr: '0 * * * *', label: 'Hourly' },
+		{ expr: '0 2 * * *', label: 'Daily 02:00' },
+		{ expr: '0 6 * * 1', label: 'Monday 06:00' }
 	];
 
 	function handleAdd(e: SubmitEvent) {
@@ -38,28 +39,28 @@
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
-			<h2 class="text-lg font-semibold tracking-tight">Cron Jobs</h2>
+			<h2 class="text-lg font-semibold tracking-tight">{t('cron.title')}</h2>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				Jadwalkan script pemeliharaan rutin sistem tanpa perlu mengedit <code class="font-mono">crontab</code> secara manual.
+				{t('cron.subtitle')}
 			</p>
 		</div>
 
 		<button type="button" class="vp-btn vp-btn-primary self-start" onclick={() => (addOpen = true)}>
 			<Plus size={15} />
-			Tambah Cron Job
+			{t('cron.addJob')}
 		</button>
 	</div>
 
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div tabindex="0" role="region" aria-label="Daftar cron jobs" class="vp-table-wrapper">
+	<div tabindex="0" role="region" aria-label={t('cron.title')} class="vp-table-wrapper">
 		<table class="vp-table">
 			<thead>
 				<tr>
-					<th>Tugas & Perintah</th>
-					<th>Jadwal</th>
-					<th>User</th>
-					<th>Status Terakhir</th>
-					<th class="text-right">Aksi</th>
+					<th>{t('cron.colTask')}</th>
+					<th>{t('cron.colSchedule')}</th>
+					<th>{t('cron.colUser')}</th>
+					<th>{t('cron.colLastRun')}</th>
+					<th class="text-right">{t('common.actions')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -70,7 +71,7 @@
 								<div class="flex items-center gap-2">
 									<span class="text-sm font-medium">{job.name}</span>
 									{#if !job.enabled}
-										<Badge tone="neutral">Nonaktif</Badge>
+										<Badge tone="neutral">{t('common.disabled')}</Badge>
 									{/if}
 								</div>
 								<code
@@ -89,11 +90,11 @@
 						<td>
 							<div class="space-y-1">
 								{#if job.lastStatus === 'success'}
-									<Badge tone="ok" dot>Sukses</Badge>
+									<Badge tone="ok" dot>{t('cron.statusSuccess')}</Badge>
 								{:else if job.lastStatus === 'failed'}
-									<Badge tone="danger" dot>Gagal</Badge>
+									<Badge tone="danger" dot>{t('cron.statusFailed')}</Badge>
 								{:else}
-									<Badge tone="neutral">Belum jalan</Badge>
+									<Badge tone="neutral">{t('cron.statusNever')}</Badge>
 								{/if}
 								<div class="text-[11px]" style="color: var(--text-muted);">{job.lastRun}</div>
 							</div>
@@ -103,16 +104,14 @@
 								<button
 									type="button"
 									class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-									title="Jalankan sekarang"
 									onclick={() => panelStore.runCronJobNow(job.id)}
 								>
 									<Play size={12} />
-									Run
+									{t('common.run')}
 								</button>
 								<button
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
-									title={job.enabled ? 'Nonaktifkan' : 'Aktifkan'}
 									aria-label="Toggle {job.name}"
 									onclick={() => panelStore.toggleCronJob(job.id)}
 								>
@@ -122,7 +121,7 @@
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
 									style="color: var(--danger);"
-									aria-label="Hapus {job.name}"
+									aria-label="{t('common.delete')} {job.name}"
 									onclick={() => panelStore.deleteCronJob(job.id)}
 								>
 									<Trash2 size={14} />
@@ -138,13 +137,13 @@
 
 <Modal
 	open={addOpen}
-	title="Tambah Cron Job Baru"
-	subtitle="Jadwal dieksekusi oleh cron daemon sistem."
+	title={t('cron.modalTitle')}
+	subtitle={t('cron.modalSubtitle')}
 	onclose={() => (addOpen = false)}
 >
 	<form id="add-cron-form" onsubmit={handleAdd} class="space-y-4">
 		<label class="block space-y-1.5 text-xs font-medium">
-			<span>Nama Tugas</span>
+			<span>{t('cron.taskName')}</span>
 			<!-- svelte-ignore a11y_autofocus -->
 			<input
 				type="text"
@@ -157,7 +156,7 @@
 		</label>
 
 		<div class="space-y-1.5">
-			<span class="block text-xs font-medium">Preset Cepat</span>
+			<span class="block text-xs font-medium">{t('cron.quickPresets')}</span>
 			<div class="flex flex-wrap gap-1.5">
 				{#each presets as preset (preset.expr)}
 					<button
@@ -179,11 +178,11 @@
 
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			<label class="block space-y-1.5 text-xs font-medium">
-				<span>Ekspresi Cron</span>
+				<span>{t('cron.expression')}</span>
 				<input type="text" required bind:value={schedule} class="vp-input w-full font-mono" />
 			</label>
 			<label class="block space-y-1.5 text-xs font-medium">
-				<span>Jalankan sebagai User</span>
+				<span>{t('cron.runAsUser')}</span>
 				<select bind:value={user} class="vp-input w-full font-mono">
 					<option value="root">root</option>
 					<option value="deploy">deploy</option>
@@ -193,7 +192,7 @@
 		</div>
 
 		<label class="block space-y-1.5 text-xs font-medium">
-			<span>Command</span>
+			<span>{t('cron.command')}</span>
 			<input
 				type="text"
 				required
@@ -206,10 +205,10 @@
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addOpen = false)}>
-			Batal
+			{t('common.cancel')}
 		</button>
 		<button type="submit" form="add-cron-form" class="vp-btn vp-btn-primary">
-			Simpan Cron Job
+			{t('cron.saveJob')}
 		</button>
 	{/snippet}
 </Modal>

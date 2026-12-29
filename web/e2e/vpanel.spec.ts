@@ -1,0 +1,165 @@
+import { expect, test } from '@playwright/test';
+
+const CORE_ROUTES = [
+	{ path: '/', heading: 'Overview' },
+	{ path: '/servers', heading: 'Servers' },
+	{ path: '/plugins', heading: 'Plugin Store' },
+	{ path: '/terminal', heading: 'Web Terminal' },
+	{ path: '/services', heading: 'Services (systemd)' },
+	{ path: '/files', heading: 'File Manager' },
+	{ path: '/cron', heading: 'Cron Jobs' },
+	{ path: '/users', heading: 'Users & SSH' },
+	{ path: '/firewall', heading: 'Firewall' },
+	{ path: '/settings/general', heading: 'Settings' },
+	{ path: '/settings/appearance', heading: 'Settings' },
+	{ path: '/settings/plugins', heading: 'Settings' },
+	{ path: '/settings/advanced', heading: 'Settings' }
+];
+
+test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
+	test('all core & categorized settings routes load in English with zero console or 404 errors', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+		});
+		page.on('response', (res) => {
+			if (res.status() >= 400) errors.push(`http ${res.status()}: ${res.url()}`);
+		});
+
+		for (const route of CORE_ROUTES) {
+			await page.goto(route.path);
+			await expect(page.locator('header h1')).toHaveText(route.heading);
+		}
+
+		// Topbar should stay clean (no language button or plugins update shortcut in header)
+		await expect(page.locator('header').getByRole('button', { name: /language/i })).toHaveCount(0);
+		await expect(page.locator('header').getByRole('link', { name: /Plugins/i })).toHaveCount(0);
+
+		expect(errors).toEqual([]);
+	});
+
+	test('multi-server fleet: switch active VPS node and connect a new node', async ({ page }) => {
+		await page.goto('/servers');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		await expect(page.getByRole('heading', { name: 'Jakarta Web Primary' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Singapore Mail & DNS' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Frankfurt DB Cluster' })).toBeVisible();
+
+		// Switch via sidebar server switcher to Singapore node (has Mail Server & DNS active)
+		await page.getByLabel('Active server').selectOption('srv-sgp-02');
+		await expect(page.locator('header')).toContainText('edge-sgp-02.vpanel.dev');
+		await expect(page.locator('aside nav a', { hasText: 'Mail Server' })).toBeVisible();
+		await expect(page.locator('aside nav a', { hasText: 'DNS Server' })).toBeVisible();
+
+		// Connect a new VPS node via Add Server modal
+		await page.getByRole('button', { name: /Add Server/i }).click();
+		const dialog = page.locator('dialog[open]');
+		await expect(dialog).toBeVisible();
+		await dialog.getByLabel('Display Name').fill('Tokyo Edge Node');
+		await dialog.getByLabel('Hostname / FQDN').fill('edge-tyo-04.vpanel.dev');
+		await dialog.getByLabel('IPv4 Address').fill('139.162.88.24');
+		await dialog.getByRole('button', { name: /Connect Server/i }).click();
+
+		await expect(page.getByRole('heading', { name: 'Tokyo Edge Node' })).toBeVisible();
+		await expect(page.locator('header')).toContainText('edge-tyo-04.vpanel.dev');
+	});
+
+	test('full plugin flow: install Mail Server -> Sidebar & Workspace -> add mailbox -> uninstall', async ({
+		page
+	}) => {
+		await page.goto('/plugins');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		await page.getByLabel('Search plugins').fill('mail');
+		await expect(page.getByText('Mail Server Suite')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Install' }).click();
+		const dialog = page.locator('dialog[open]');
+		await expect(dialog).toBeVisible();
+		await expect(dialog).toContainText('postfix.service');
+
+		await dialog.getByRole('button', { name: /Approve & Install/i }).click();
+
+		const sidebarMailLink = page.locator('aside nav a', { hasText: 'Mail Server' });
+		await expect(sidebarMailLink).toBeVisible({ timeout: 8000 });
+
+		await sidebarMailLink.click();
+		await expect(page).toHaveURL(/\/plugins\/mail-suite$/);
+		await expect(
+			page.getByRole('heading', { name: 'Mail Server Suite', level: 2 })
+		).toBeVisible();
+
+		await page.getByPlaceholder('support@vpanel.dev').fill('sales@vpanel.dev');
+		await page.getByRole('button', { name: /Add Mailbox/i }).click();
+		await expect(page.getByRole('rowheader', { name: 'sales@vpanel.dev' })).toBeVisible();
+
+		await page.goto('/');
+		await expect(page.getByRole('link', { name: /Mail Server/i }).first()).toBeVisible();
+
+		await page.goto('/plugins/mail-suite');
+		await page.getByRole('button', { name: /Uninstall/i }).click();
+		await expect(page).toHaveURL(/\/plugins$/);
+		await expect(page.locator('aside nav a', { hasText: 'Mail Server' })).toHaveCount(0);
+	});
+
+	test('settings categorized routes, i18n switch (EN <-> ID), theme switch, and terminal', async ({
+		page
+	}) => {
+		await page.goto('/terminal');
+		const input = page.getByLabel('Terminal command input');
+		await input.fill('vpanel servers');
+		await input.press('Enter');
+		await expect(page.locator('section[aria-label="Console Terminal"]')).toContainText(
+			'edge-sgp-02.vpanel.dev'
+		);
+
+		// /settings redirects to /settings/general with left category navigation
+		await page.goto('/settings');
+		await expect(page).toHaveURL(/\/settings\/general$/);
+
+		// Switch to Appearance & Language sub-route
+		await page
+			.getByRole('navigation', { name: 'Settings categories' })
+			.getByRole('link', { name: /Appearance & Language/i })
+			.click();
+		await expect(page).toHaveURL(/\/settings\/appearance$/);
+
+		// Switch language from default English to Indonesian
+		await page.getByRole('radio', { name: /Bahasa Indonesia/i }).click();
+		await expect(page.locator('html')).toHaveAttribute('lang', 'id');
+		await expect(page.locator('header h1')).toHaveText('Pengaturan');
+
+		// Switch back to English
+		await page.getByRole('radio', { name: /English/i }).click();
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		await expect(page.locator('header h1')).toHaveText('Settings');
+
+		// Theme 3-state color-scheme control
+		await page.getByRole('radio', { name: /Crisp light interface/i }).click();
+		await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute('content', 'light');
+		await page.getByRole('radio', { name: /Follow OS preference/i }).click();
+		await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute(
+			'content',
+			'light dark'
+		);
+	});
+
+	test('mobile navigation drawer opens and navigates cleanly', async ({ page }) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		await page.goto('/');
+
+		await page.getByRole('button', { name: 'Open navigation menu' }).click();
+		const mobileNavLink = page.getByRole('link', { name: 'Plugin Store' });
+		await expect(mobileNavLink).toBeVisible();
+
+		await mobileNavLink.click();
+		await expect(page).toHaveURL(/\/plugins$/);
+		await expect(page.locator('header h1')).toHaveText('Plugin Store');
+	});
+});

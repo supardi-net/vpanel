@@ -1,8 +1,4 @@
-import {
-	INITIAL_METRIC_HISTORY,
-	INITIAL_SYSTEM_SUMMARY,
-	createInitialPersistedState
-} from '#lib/api/mock-data';
+import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
 	ActivityEvent,
 	CronJob,
@@ -13,13 +9,15 @@ import type {
 	PanelUser,
 	PersistedPanelState,
 	PluginManifest,
+	ServerConnectionMode,
+	ServerNodeState,
 	SshKey,
 	SystemService,
 	SystemSummary
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v1';
+const STORAGE_KEY = 'vpanel:mock-state:v2';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -38,57 +36,62 @@ function clamp(v: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, v));
 }
 
+function sanitizeTransientPlugins(plugins: PluginManifest[]): PluginManifest[] {
+	return plugins.map((p) => {
+		if (p.status === 'downloading' || p.status === 'installing') {
+			return { ...p, status: 'available', progress: 0, statusText: undefined };
+		}
+		if (p.status === 'updating' || p.status === 'uninstalling') {
+			return { ...p, status: 'installed', progress: 100, statusText: undefined };
+		}
+		return p;
+	});
+}
+
 function loadState(): PersistedPanelState {
-	if (typeof window === 'undefined') return createInitialPersistedState();
+	const fallback = createInitialPersistedState();
+	if (typeof window === 'undefined') return fallback;
 	try {
 		const raw = localStorage.getItem(STORAGE_KEY);
-		if (!raw) return createInitialPersistedState();
+		if (!raw) return fallback;
 		const parsed = JSON.parse(raw) as Partial<PersistedPanelState>;
-		const fallback = createInitialPersistedState();
-		return {
-			plugins: Array.isArray(parsed.plugins) ? parsed.plugins : fallback.plugins,
-			services: Array.isArray(parsed.services) ? parsed.services : fallback.services,
-			files: Array.isArray(parsed.files) ? parsed.files : fallback.files,
-			cronJobs: Array.isArray(parsed.cronJobs) ? parsed.cronJobs : fallback.cronJobs,
-			users: Array.isArray(parsed.users) ? parsed.users : fallback.users,
-			sshKeys: Array.isArray(parsed.sshKeys) ? parsed.sshKeys : fallback.sshKeys,
-			firewallRules: Array.isArray(parsed.firewallRules)
-				? parsed.firewallRules
-				: fallback.firewallRules,
-			settings: parsed.settings ? { ...fallback.settings, ...parsed.settings } : fallback.settings,
-			activities: Array.isArray(parsed.activities) ? parsed.activities : fallback.activities
-		};
+		if (!Array.isArray(parsed.servers) || parsed.servers.length === 0) return fallback;
+		const servers = parsed.servers.map((srv) => ({
+			...srv,
+			plugins: sanitizeTransientPlugins(srv.plugins ?? [])
+		}));
+		const activeServerId = servers.some((s) => s.id === parsed.activeServerId)
+			? (parsed.activeServerId as string)
+			: servers[0].id;
+		return { activeServerId, servers };
 	} catch {
-		return createInitialPersistedState();
+		return fallback;
 	}
 }
 
 class PanelStore {
-	system = $state<SystemSummary>(structuredClone(INITIAL_SYSTEM_SUMMARY));
-	plugins = $state<PluginManifest[]>([]);
-	services = $state<SystemService[]>([]);
-	files = $state<FileEntry[]>([]);
-	cronJobs = $state<CronJob[]>([]);
-	users = $state<PanelUser[]>([]);
-	sshKeys = $state<SshKey[]>([]);
-	firewallRules = $state<FirewallRule[]>([]);
-	settings = $state<PanelSettings>(createInitialPersistedState().settings);
-	activities = $state<ActivityEvent[]>([]);
-
-	metrics = $state<LiveMetrics>({
-		cpuPercent: 22,
-		ramPercent: 36,
-		ramUsedGb: 2.88,
-		diskPercent: 21.8,
-		diskUsedGb: 34.8,
-		netInMbps: 14.9,
-		netOutMbps: 27.6,
-		loadAvg: [0.42, 0.38, 0.31],
-		history: structuredClone(INITIAL_METRIC_HISTORY)
-	});
+	servers = $state<ServerNodeState[]>(createInitialPersistedState().servers);
+	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
+
+	activeServer = $derived<ServerNodeState>(
+		this.servers.find((s) => s.id === this.activeServerId) ?? this.servers[0]
+	);
+
+	// Per-active-server reactive projections (keeps all existing views seamlessly multi-server!)
+	system = $derived<SystemSummary>(this.activeServer.system);
+	metrics = $derived<LiveMetrics>(this.activeServer.metrics);
+	plugins = $derived<PluginManifest[]>(this.activeServer.plugins);
+	services = $derived<SystemService[]>(this.activeServer.services);
+	files = $derived<FileEntry[]>(this.activeServer.files);
+	cronJobs = $derived<CronJob[]>(this.activeServer.cronJobs);
+	users = $derived<PanelUser[]>(this.activeServer.users);
+	sshKeys = $derived<SshKey[]>(this.activeServer.sshKeys);
+	firewallRules = $derived<FirewallRule[]>(this.activeServer.firewallRules);
+	settings = $derived<PanelSettings>(this.activeServer.settings);
+	activities = $derived<ActivityEvent[]>(this.activeServer.activities);
 
 	installedPlugins = $derived(
 		this.plugins.filter(
@@ -112,30 +115,21 @@ class PanelStore {
 		this.activePlugins.reduce((sum, p) => sum + p.memoryFootprintMb, 0)
 	);
 
+	totalFleetActivePlugins = $derived(
+		this.servers.reduce(
+			(acc, srv) =>
+				acc + srv.plugins.filter((p) => p.status === 'installed' && p.enabled).length,
+			0
+		)
+	);
+
 	init() {
 		if (this.initialized) return;
 		this.initialized = true;
 
 		const initial = loadState();
-		// Clean up any mid-flight transient states after a reload
-		this.plugins = initial.plugins.map((p) => {
-			if (p.status === 'downloading' || p.status === 'installing') {
-				return { ...p, status: 'available', progress: 0, statusText: undefined };
-			}
-			if (p.status === 'updating' || p.status === 'uninstalling') {
-				return { ...p, status: 'installed', progress: 100, statusText: undefined };
-			}
-			return p;
-		});
-		this.services = initial.services;
-		this.files = initial.files;
-		this.cronJobs = initial.cronJobs;
-		this.users = initial.users;
-		this.sshKeys = initial.sshKeys;
-		this.firewallRules = initial.firewallRules;
-		this.settings = initial.settings;
-		this.activities = initial.activities;
-		this.system.hostname = this.settings.hostname;
+		this.servers = initial.servers;
+		this.activeServerId = initial.activeServerId;
 
 		this.startMetricsTicker();
 	}
@@ -144,15 +138,8 @@ class PanelStore {
 		if (typeof window === 'undefined') return;
 		try {
 			const payload: PersistedPanelState = {
-				plugins: this.plugins,
-				services: this.services,
-				files: this.files,
-				cronJobs: this.cronJobs,
-				users: this.users,
-				sshKeys: this.sshKeys,
-				firewallRules: this.firewallRules,
-				settings: this.settings,
-				activities: this.activities
+				activeServerId: this.activeServerId,
+				servers: this.servers
 			};
 			localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
 		} catch {
@@ -160,7 +147,19 @@ class PanelStore {
 		}
 	}
 
+	private updateServer(
+		serverId: string,
+		updater: (srv: ServerNodeState) => ServerNodeState
+	) {
+		this.servers = this.servers.map((s) => (s.id === serverId ? updater(s) : s));
+	}
+
+	private updateActive(updater: (srv: ServerNodeState) => ServerNodeState) {
+		this.updateServer(this.activeServerId, updater);
+	}
+
 	private logActivity(
+		serverId: string,
 		category: ActivityEvent['category'],
 		message: string,
 		tone: ActivityEvent['tone'] = 'info',
@@ -174,75 +173,167 @@ class PanelStore {
 			message,
 			tone
 		};
-		this.activities = [entry, ...this.activities].slice(0, 20);
+		this.updateServer(serverId, (s) => ({
+			...s,
+			activities: [entry, ...s.activities].slice(0, 20)
+		}));
 	}
 
 	private startMetricsTicker() {
 		if (this.metricTimer || typeof window === 'undefined') return;
 		this.metricTimer = setInterval(() => {
-			const pluginMemGb = this.totalPluginMemoryMb / 1024;
-			const baseRamGb = 2.6 + pluginMemGb;
-			const nextCpu = Math.round(clamp(this.metrics.cpuPercent + (Math.random() * 10 - 5), 6, 84));
-			const ramUsedGb = Number(
-				clamp(baseRamGb + (Math.random() * 0.24 - 0.12), 1.4, this.system.totalMemoryGb - 0.5).toFixed(2)
-			);
-			const nextRam = Math.round((ramUsedGb / this.system.totalMemoryGb) * 100);
-			const nextNetIn = Number(
-				clamp(this.metrics.netInMbps + (Math.random() * 8 - 4), 2.1, 120).toFixed(1)
-			);
-			const nextNetOut = Number(
-				clamp(this.metrics.netOutMbps + (Math.random() * 10 - 5), 4.0, 180).toFixed(1)
-			);
-			const diskUsedGb = Number(
-				(INITIAL_SYSTEM_SUMMARY.usedDiskGb + this.totalPluginDiskMb / 1024).toFixed(2)
-			);
-
-			const point = {
-				time: nowHHMM(),
-				cpu: nextCpu,
-				ram: nextRam,
-				netInMbps: nextNetIn,
-				netOutMbps: nextNetOut
-			};
-
-			this.metrics = {
-				cpuPercent: nextCpu,
-				ramPercent: nextRam,
-				ramUsedGb,
-				diskPercent: Number(((diskUsedGb / this.system.totalDiskGb) * 100).toFixed(1)),
-				diskUsedGb,
-				netInMbps: nextNetIn,
-				netOutMbps: nextNetOut,
-				loadAvg: [
-					Number(clamp(nextCpu / 45, 0.12, 3.8).toFixed(2)),
-					Number(clamp(nextCpu / 52, 0.15, 3.1).toFixed(2)),
-					Number(clamp(nextCpu / 60, 0.18, 2.6).toFixed(2))
-				],
-				history: [...this.metrics.history.slice(-15), point]
-			};
-			this.system.uptimeSeconds += 2;
+			const time = nowHHMM();
+			this.servers = this.servers.map((srv) => {
+				if (srv.status === 'offline') return srv;
+				const pluginDiskGb =
+					srv.plugins
+						.filter((p) => p.status === 'installed')
+						.reduce((sum, p) => sum + p.installedSizeMb, 0) / 1024;
+				const nextCpu = Math.round(
+					clamp(srv.metrics.cpuPercent + (Math.random() * 8 - 4), 5, 86)
+				);
+				const ramUsedGb = Number(
+					clamp(
+						srv.metrics.ramUsedGb + (Math.random() * 0.2 - 0.1),
+						0.5,
+						srv.system.totalMemoryGb - 0.4
+					).toFixed(2)
+				);
+				const nextRam = Math.round((ramUsedGb / srv.system.totalMemoryGb) * 100);
+				const nextNetIn = Number(
+					clamp(srv.metrics.netInMbps + (Math.random() * 6 - 3), 1.2, 120).toFixed(1)
+				);
+				const nextNetOut = Number(
+					clamp(srv.metrics.netOutMbps + (Math.random() * 8 - 4), 2.0, 180).toFixed(1)
+				);
+				const diskUsedGb = Number((srv.system.usedDiskGb + pluginDiskGb).toFixed(2));
+				const point = {
+					time,
+					cpu: nextCpu,
+					ram: nextRam,
+					netInMbps: nextNetIn,
+					netOutMbps: nextNetOut
+				};
+				return {
+					...srv,
+					system: { ...srv.system, uptimeSeconds: srv.system.uptimeSeconds + 2 },
+					metrics: {
+						cpuPercent: nextCpu,
+						ramPercent: nextRam,
+						ramUsedGb,
+						diskPercent: Number(((diskUsedGb / srv.system.totalDiskGb) * 100).toFixed(1)),
+						diskUsedGb,
+						netInMbps: nextNetIn,
+						netOutMbps: nextNetOut,
+						loadAvg: [
+							Number(clamp(nextCpu / 45, 0.08, 4.2).toFixed(2)),
+							Number(clamp(nextCpu / 52, 0.1, 3.6).toFixed(2)),
+							Number(clamp(nextCpu / 60, 0.12, 3.1).toFixed(2))
+						],
+						history: [...srv.metrics.history.slice(-15), point]
+					}
+				};
+			});
 		}, 2500);
 	}
 
-	// ==================== PLUGIN LIFECYCLE ====================
+	// ==================== MULTI-SERVER FLEET ====================
+
+	selectServer(id: string) {
+		const target = this.servers.find((s) => s.id === id);
+		if (!target || target.id === this.activeServerId) return;
+		this.activeServerId = target.id;
+		this.persist();
+		toastStore.push(`Switched to ${target.name}`, {
+			description: `${target.system.hostname} (${target.system.region})`,
+			tone: 'info'
+		});
+	}
+
+	addServer(input: {
+		name: string;
+		hostname: string;
+		ipv4: string;
+		region: string;
+		os: string;
+		connectionMode: ServerConnectionMode;
+	}) {
+		const id = `srv-${Date.now().toString(36)}`;
+		const node = createBlankServerNode({
+			id,
+			name: input.name.trim(),
+			hostname: input.hostname.trim(),
+			ipv4: input.ipv4.trim(),
+			region: input.region.trim() || 'Custom Region',
+			os: input.os.trim() || 'Ubuntu 24.04.2 LTS',
+			connectionMode: input.connectionMode
+		});
+		this.servers = [...this.servers, node];
+		this.activeServerId = node.id;
+		this.persist();
+		toastStore.push(`Connected ${node.name}`, {
+			description: `${node.system.hostname} added to fleet with 0 plugins.`,
+			tone: 'ok'
+		});
+		return node;
+	}
+
+	removeServer(id: string) {
+		const target = this.servers.find((s) => s.id === id);
+		if (!target || target.connectionMode === 'local' || this.servers.length <= 1) return;
+		this.servers = this.servers.filter((s) => s.id !== id);
+		if (this.activeServerId === id) {
+			this.activeServerId = this.servers[0].id;
+		}
+		this.persist();
+		toastStore.push(`Removed ${target.name}`, {
+			description: `${target.system.hostname} disconnected from fleet.`,
+			tone: 'warn'
+		});
+	}
+
+	// ==================== PLUGIN LIFECYCLE (PER ACTIVE SERVER) ====================
 
 	getPlugin(id: string): PluginManifest | undefined {
 		return this.plugins.find((p) => p.id === id);
 	}
 
 	async installPlugin(id: string) {
-		const target = this.getPlugin(id);
+		const serverId = this.activeServerId;
+		const target = this.servers
+			.find((s) => s.id === serverId)
+			?.plugins.find((p) => p.id === id);
 		if (!target || target.status !== 'available') return;
 
-		const stages: Array<{ status: PluginManifest['status']; progress: number; text: string; delay: number }> = [
-			{ status: 'downloading', progress: 18, text: `Mengunduh paket (${target.downloadSizeMb} MB)...`, delay: 320 },
-			{ status: 'downloading', progress: 52, text: 'Mengunduh bundle & dependensi...', delay: 420 },
-			{ status: 'downloading', progress: 78, text: 'Memverifikasi tanda tangan Ed25519 & SHA-256...', delay: 380 },
-			{ status: 'installing', progress: 92, text: 'Mendaftarkan systemd unit & UI workspace...', delay: 420 }
+		const stages: Array<{
+			status: PluginManifest['status'];
+			progress: number;
+			text: string;
+			delay: number;
+		}> = [
+			{
+				status: 'downloading',
+				progress: 18,
+				text: `Downloading package (${target.downloadSizeMb} MB)...`,
+				delay: 320
+			},
+			{ status: 'downloading', progress: 52, text: 'Fetching bundle & dependencies...', delay: 420 },
+			{
+				status: 'downloading',
+				progress: 78,
+				text: 'Verifying Ed25519 signature & SHA-256...',
+				delay: 380
+			},
+			{
+				status: 'installing',
+				progress: 92,
+				text: 'Registering systemd unit & UI workspace...',
+				delay: 420
+			}
 		];
 
 		for (const step of stages) {
-			this.patchPlugin(id, {
+			this.patchPlugin(serverId, id, {
 				status: step.status,
 				progress: step.progress,
 				statusText: step.text
@@ -250,7 +341,7 @@ class PanelStore {
 			await new Promise((r) => setTimeout(r, step.delay));
 		}
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			status: 'installed',
 			enabled: true,
 			progress: 100,
@@ -259,90 +350,106 @@ class PanelStore {
 			statusText: undefined
 		});
 
-		this.syncPluginSideEffects(target, true);
-		this.logActivity('plugin', `Plugin ${target.name} v${target.latestVersion} berhasil dipasang & diaktifkan`, 'ok');
+		this.syncPluginSideEffects(serverId, target);
+		this.logActivity(
+			serverId,
+			'plugin',
+			`Plugin ${target.name} v${target.latestVersion} installed and enabled`,
+			'ok'
+		);
 		this.persist();
-		toastStore.push(`${target.name} terpasang`, {
-			description: 'Menu plugin kini tersedia di Sidebar & Dashboard.',
+		toastStore.push(`${target.name} installed`, {
+			description: 'Now available in the Sidebar & Dashboard widgets.',
 			tone: 'ok'
 		});
 	}
 
 	async updatePlugin(id: string) {
+		const serverId = this.activeServerId;
 		const target = this.getPlugin(id);
 		if (!target || target.status !== 'installed' || target.version === target.latestVersion) return;
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			status: 'updating',
 			progress: 35,
-			statusText: `Mengunduh v${target.latestVersion}...`
+			statusText: `Downloading v${target.latestVersion}...`
 		});
 		await new Promise((r) => setTimeout(r, 450));
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			progress: 80,
-			statusText: 'Menerapkan pembaruan tanpa downtime...'
+			statusText: 'Applying zero-downtime update...'
 		});
 		await new Promise((r) => setTimeout(r, 450));
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			status: 'installed',
 			version: target.latestVersion,
 			progress: 100,
 			statusText: undefined
 		});
-		this.logActivity('plugin', `Plugin ${target.name} diperbarui ke v${target.latestVersion}`, 'ok');
+		this.logActivity(
+			serverId,
+			'plugin',
+			`Plugin ${target.name} updated to v${target.latestVersion}`,
+			'ok'
+		);
 		this.persist();
-		toastStore.push(`${target.name} diperbarui`, {
-			description: `Berhasil naik ke versi v${target.latestVersion}.`,
+		toastStore.push(`${target.name} updated`, {
+			description: `Upgraded cleanly to v${target.latestVersion}.`,
 			tone: 'ok'
 		});
 	}
 
 	togglePluginEnabled(id: string) {
+		const serverId = this.activeServerId;
 		const target = this.getPlugin(id);
 		if (!target || target.status !== 'installed') return;
 
 		const nextEnabled = !target.enabled;
-		this.patchPlugin(id, { enabled: nextEnabled });
+		this.patchPlugin(serverId, id, { enabled: nextEnabled });
 
-		// Update matching systemd services
-		this.services = this.services.map((svc) =>
-			svc.managedByPlugin === id
-				? {
-						...svc,
-						status: nextEnabled ? 'active' : 'inactive',
-						enabledAtBoot: nextEnabled,
-						memoryMb: nextEnabled ? Math.max(12, Math.round(target.memoryFootprintMb / 2)) : 0,
-						pid: nextEnabled ? 2000 + Math.floor(Math.random() * 4000) : null,
-						uptime: nextEnabled ? 'baru saja' : '-'
-					}
-				: svc
-		);
+		this.updateServer(serverId, (srv) => ({
+			...srv,
+			services: srv.services.map((svc) =>
+				svc.managedByPlugin === id
+					? {
+							...svc,
+							status: nextEnabled ? 'active' : 'inactive',
+							enabledAtBoot: nextEnabled,
+							memoryMb: nextEnabled ? Math.max(12, Math.round(target.memoryFootprintMb / 2)) : 0,
+							pid: nextEnabled ? 2000 + Math.floor(Math.random() * 4000) : null,
+							uptime: nextEnabled ? 'just now' : '-'
+						}
+					: svc
+			)
+		}));
 
 		this.logActivity(
+			serverId,
 			'plugin',
-			`Plugin ${target.name} ${nextEnabled ? 'diaktifkan' : 'dinonaktifkan'}`,
+			`Plugin ${target.name} ${nextEnabled ? 'enabled' : 'disabled'}`,
 			nextEnabled ? 'ok' : 'warn'
 		);
 		this.persist();
-		toastStore.push(`${target.shortName} ${nextEnabled ? 'diaktifkan' : 'dinonaktifkan'}`, {
+		toastStore.push(`${target.shortName} ${nextEnabled ? 'enabled' : 'disabled'}`, {
 			tone: nextEnabled ? 'ok' : 'warn'
 		});
 	}
 
 	async uninstallPlugin(id: string) {
+		const serverId = this.activeServerId;
 		const target = this.getPlugin(id);
 		if (!target || target.status !== 'installed') return;
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			status: 'uninstalling',
 			progress: 50,
-			statusText: 'Menghentikan service & membersihkan paket...'
+			statusText: 'Stopping services & removing package files...'
 		});
 		await new Promise((r) => setTimeout(r, 520));
 
-		this.patchPlugin(id, {
+		this.patchPlugin(serverId, id, {
 			status: 'available',
 			enabled: false,
 			progress: 0,
@@ -350,17 +457,21 @@ class PanelStore {
 			statusText: undefined
 		});
 
-		this.services = this.services.filter((s) => s.managedByPlugin !== id);
-		this.firewallRules = this.firewallRules.filter((r) => r.managedByPlugin !== id);
+		this.updateServer(serverId, (srv) => ({
+			...srv,
+			services: srv.services.filter((s) => s.managedByPlugin !== id),
+			firewallRules: srv.firewallRules.filter((r) => r.managedByPlugin !== id)
+		}));
 
 		this.logActivity(
+			serverId,
 			'plugin',
-			`Plugin ${target.name} dicopot (${target.installedSizeMb} MB ruang disk dibebaskan)`,
+			`Plugin ${target.name} uninstalled (${target.installedSizeMb} MB reclaimed)`,
 			'warn'
 		);
 		this.persist();
-		toastStore.push(`${target.name} dicopot`, {
-			description: `${target.installedSizeMb} MB ruang disk telah dibebaskan.`,
+		toastStore.push(`${target.name} uninstalled`, {
+			description: `${target.installedSizeMb} MB disk space reclaimed.`,
 			tone: 'info'
 		});
 	}
@@ -394,7 +505,7 @@ class PanelStore {
 			} else if (col.key === 'ports') {
 				values[col.key] = 'internal';
 			} else {
-				values[col.key] = 'Aktif';
+				values[col.key] = 'Active';
 			}
 		}
 
@@ -404,14 +515,14 @@ class PanelStore {
 			values
 		};
 
-		this.patchPlugin(pluginId, {
+		this.patchPlugin(this.activeServerId, pluginId, {
 			workspace: {
 				...plugin.workspace,
 				rows: [nextRow, ...plugin.workspace.rows]
 			}
 		});
 		this.persist();
-		toastStore.push(`Item ditambahkan di ${plugin.shortName}`, {
+		toastStore.push(`Added item in ${plugin.shortName}`, {
 			description: trimmed,
 			tone: 'ok'
 		});
@@ -420,106 +531,122 @@ class PanelStore {
 	removePluginResourceRow(pluginId: string, rowId: string) {
 		const plugin = this.getPlugin(pluginId);
 		if (!plugin) return;
-		this.patchPlugin(pluginId, {
+		this.patchPlugin(this.activeServerId, pluginId, {
 			workspace: {
 				...plugin.workspace,
 				rows: plugin.workspace.rows.filter((r) => r.id !== rowId)
 			}
 		});
 		this.persist();
-		toastStore.push('Item dihapus', { tone: 'info' });
+		toastStore.push('Item removed', { tone: 'info' });
 	}
 
-	private syncPluginSideEffects(plugin: PluginManifest, installed: boolean) {
-		if (!installed) return;
-		const primaryUnit = plugin.permissions.systemdUnits[0];
-		if (primaryUnit && !this.services.some((s) => s.name === primaryUnit)) {
-			this.services = [
-				...this.services,
-				{
-					name: primaryUnit,
-					description: `${plugin.name} Service (Plugin: ${plugin.id})`,
-					status: 'active',
-					enabledAtBoot: true,
-					memoryMb: plugin.memoryFootprintMb,
-					cpuPercent: 0.4,
-					pid: 3100 + Math.floor(Math.random() * 5000),
-					uptime: 'baru saja',
-					managedByPlugin: plugin.id,
-					logs: [
-						`${nowFull()} vps-jkt-01 systemd[1]: Started ${primaryUnit} via vPanel Plugin Engine.`,
-						`${nowFull()} vps-jkt-01 ${plugin.id}: IPC socket ready at /run/vpanel/plugins/${plugin.id}.sock`
-					]
-				}
-			];
-		}
-
-		if (plugin.permissions.networkPorts.length > 0) {
-			const portStr = plugin.permissions.networkPorts.join(', ');
-			if (!this.firewallRules.some((r) => r.managedByPlugin === plugin.id)) {
-				this.firewallRules = [
-					...this.firewallRules,
+	private syncPluginSideEffects(serverId: string, plugin: PluginManifest) {
+		this.updateServer(serverId, (srv) => {
+			let nextServices = srv.services;
+			const primaryUnit = plugin.permissions.systemdUnits[0];
+			if (primaryUnit && !nextServices.some((s) => s.name === primaryUnit)) {
+				nextServices = [
+					...nextServices,
 					{
-						id: `fw-plugin-${plugin.id}`,
-						port: portStr,
-						protocol: 'tcp',
-						direction: 'in',
-						action: 'allow',
-						source: 'Anywhere',
-						comment: `Auto-rule untuk plugin ${plugin.shortName}`,
-						enabled: true,
-						managedByPlugin: plugin.id
+						name: primaryUnit,
+						description: `${plugin.name} Service (Plugin: ${plugin.id})`,
+						status: 'active',
+						enabledAtBoot: true,
+						memoryMb: plugin.memoryFootprintMb,
+						cpuPercent: 0.4,
+						pid: 3100 + Math.floor(Math.random() * 5000),
+						uptime: 'just now',
+						managedByPlugin: plugin.id,
+						logs: [
+							`${nowFull()} ${srv.system.hostname} systemd[1]: Started ${primaryUnit} via vPanel Plugin Engine.`,
+							`${nowFull()} ${srv.system.hostname} ${plugin.id}: IPC socket ready at /run/vpanel/plugins/${plugin.id}.sock`
+						]
 					}
 				];
 			}
-		}
+
+			let nextRules = srv.firewallRules;
+			if (plugin.permissions.networkPorts.length > 0) {
+				const portStr = plugin.permissions.networkPorts.join(', ');
+				if (!nextRules.some((r) => r.managedByPlugin === plugin.id)) {
+					nextRules = [
+						...nextRules,
+						{
+							id: `fw-plugin-${plugin.id}`,
+							port: portStr,
+							protocol: 'tcp',
+							direction: 'in',
+							action: 'allow',
+							source: 'Anywhere',
+							comment: `Auto-rule for ${plugin.shortName} plugin`,
+							enabled: true,
+							managedByPlugin: plugin.id
+						}
+					];
+				}
+			}
+
+			return { ...srv, services: nextServices, firewallRules: nextRules };
+		});
 	}
 
-	private patchPlugin(id: string, patch: Partial<PluginManifest>) {
-		this.plugins = this.plugins.map((p) => (p.id === id ? { ...p, ...patch } : p));
+	private patchPlugin(serverId: string, id: string, patch: Partial<PluginManifest>) {
+		this.updateServer(serverId, (srv) => ({
+			...srv,
+			plugins: srv.plugins.map((p) => (p.id === id ? { ...p, ...patch } : p))
+		}));
 	}
 
 	// ==================== SERVICES ====================
 
 	controlService(name: string, action: 'start' | 'stop' | 'restart' | 'toggleBoot') {
-		this.services = this.services.map((svc) => {
-			if (svc.name !== name) return svc;
-			if (action === 'toggleBoot') {
-				return { ...svc, enabledAtBoot: !svc.enabledAtBoot };
-			}
-			if (action === 'stop') {
+		this.updateActive((srv) => ({
+			...srv,
+			services: srv.services.map((svc) => {
+				if (svc.name !== name) return svc;
+				if (action === 'toggleBoot') {
+					return { ...svc, enabledAtBoot: !svc.enabledAtBoot };
+				}
+				if (action === 'stop') {
+					return {
+						...svc,
+						status: 'inactive',
+						memoryMb: 0,
+						cpuPercent: 0,
+						pid: null,
+						uptime: '-',
+						logs: [...svc.logs, `${nowFull()} systemd[1]: Stopped ${svc.name}.`]
+					};
+				}
+				const nextPid = 1200 + Math.floor(Math.random() * 7000);
 				return {
 					...svc,
-					status: 'inactive',
-					memoryMb: 0,
-					cpuPercent: 0,
-					pid: null,
-					uptime: '-',
-					logs: [...svc.logs, `${nowFull()} systemd[1]: Stopped ${svc.name}.`]
+					status: 'active',
+					memoryMb: svc.memoryMb > 0 ? svc.memoryMb : 16.4,
+					cpuPercent: 0.4,
+					pid: nextPid,
+					uptime: 'just now',
+					logs: [
+						...svc.logs,
+						`${nowFull()} systemd[1]: ${action === 'restart' ? 'Restarted' : 'Started'} ${svc.name} (PID ${nextPid}).`
+					]
 				};
-			}
-			const nextPid = 1200 + Math.floor(Math.random() * 7000);
-			return {
-				...svc,
-				status: 'active',
-				memoryMb: svc.memoryMb > 0 ? svc.memoryMb : 16.4,
-				cpuPercent: 0.4,
-				pid: nextPid,
-				uptime: 'baru saja',
-				logs: [
-					...svc.logs,
-					`${nowFull()} systemd[1]: ${action === 'restart' ? 'Restarted' : 'Started'} ${svc.name} (PID ${nextPid}).`
-				]
-			};
-		});
+			})
+		}));
 
 		const labelMap = {
-			start: 'dijalankan',
-			stop: 'dihentikan',
-			restart: 'di-restart',
-			toggleBoot: 'boot flag diperbarui'
+			start: 'started',
+			stop: 'stopped',
+			restart: 'restarted',
+			toggleBoot: 'boot flag updated'
 		};
-		this.logActivity('service', `Service ${name} ${labelMap[action]}`, action === 'stop' ? 'warn' : 'ok');
+		this.logActivity(
+			this.activeServerId,
+			'service',
+			`Service ${name} ${labelMap[action]}`,
+			action === 'stop' ? 'warn' : 'ok'
+		);
 		this.persist();
 		toastStore.push(`${name} ${labelMap[action]}`, { tone: action === 'stop' ? 'warn' : 'ok' });
 	}
@@ -531,7 +658,7 @@ class PanelStore {
 		if (!cleanName) return;
 		const fullPath = parent === '/' ? `/${cleanName}` : `${parent}/${cleanName}`;
 		if (this.files.some((f) => f.path === fullPath)) {
-			toastStore.push('Nama sudah ada', { description: fullPath, tone: 'warn' });
+			toastStore.push('Entry already exists', { description: fullPath, tone: 'warn' });
 			return;
 		}
 		const entry: FileEntry = {
@@ -545,28 +672,34 @@ class PanelStore {
 			modifiedAt: nowFull(),
 			content: type === 'file' ? content : undefined
 		};
-		this.files = [...this.files, entry];
+		this.updateActive((srv) => ({ ...srv, files: [...srv.files, entry] }));
 		this.persist();
-		toastStore.push(`${type === 'dir' ? 'Folder' : 'File'} dibuat`, {
+		toastStore.push(`${type === 'dir' ? 'Folder' : 'File'} created`, {
 			description: fullPath,
 			tone: 'ok'
 		});
 	}
 
 	saveFileContent(path: string, content: string) {
-		this.files = this.files.map((f) =>
-			f.path === path
-				? { ...f, content, sizeBytes: new Blob([content]).size, modifiedAt: nowFull() }
-				: f
-		);
+		this.updateActive((srv) => ({
+			...srv,
+			files: srv.files.map((f) =>
+				f.path === path
+					? { ...f, content, sizeBytes: new Blob([content]).size, modifiedAt: nowFull() }
+					: f
+			)
+		}));
 		this.persist();
-		toastStore.push('File disimpan', { description: path, tone: 'ok' });
+		toastStore.push('File saved', { description: path, tone: 'ok' });
 	}
 
 	deleteFile(path: string) {
-		this.files = this.files.filter((f) => f.path !== path && !f.path.startsWith(`${path}/`));
+		this.updateActive((srv) => ({
+			...srv,
+			files: srv.files.filter((f) => f.path !== path && !f.path.startsWith(`${path}/`))
+		}));
 		this.persist();
-		toastStore.push('Berhasil dihapus', { description: path, tone: 'info' });
+		toastStore.push('Deleted successfully', { description: path, tone: 'info' });
 	}
 
 	// ==================== CRON JOBS ====================
@@ -575,38 +708,54 @@ class PanelStore {
 		const next: CronJob = {
 			...job,
 			id: `cron-${Date.now()}`,
-			lastRun: 'Belum pernah',
+			lastRun: 'Never',
 			lastStatus: 'never',
-			nextRun: job.enabled ? 'Terjadwal' : 'Nonaktif'
+			nextRun: job.enabled ? 'Scheduled' : 'Disabled'
 		};
-		this.cronJobs = [next, ...this.cronJobs];
-		this.logActivity('system', `Cron job baru "${job.name}" ditambahkan`, 'ok');
+		this.updateActive((srv) => ({ ...srv, cronJobs: [next, ...srv.cronJobs] }));
+		this.logActivity(this.activeServerId, 'system', `Added cron job "${job.name}"`, 'ok');
 		this.persist();
-		toastStore.push('Cron job ditambahkan', { description: job.name, tone: 'ok' });
+		toastStore.push('Cron job added', { description: job.name, tone: 'ok' });
 	}
 
 	toggleCronJob(id: string) {
-		this.cronJobs = this.cronJobs.map((c) =>
-			c.id === id ? { ...c, enabled: !c.enabled, nextRun: !c.enabled ? 'Terjadwal' : 'Nonaktif' } : c
-		);
+		this.updateActive((srv) => ({
+			...srv,
+			cronJobs: srv.cronJobs.map((c) =>
+				c.id === id
+					? { ...c, enabled: !c.enabled, nextRun: !c.enabled ? 'Scheduled' : 'Disabled' }
+					: c
+			)
+		}));
 		this.persist();
 	}
 
 	runCronJobNow(id: string) {
 		const target = this.cronJobs.find((c) => c.id === id);
 		if (!target) return;
-		this.cronJobs = this.cronJobs.map((c) =>
-			c.id === id ? { ...c, lastRun: `Hari ini, ${nowHHMM()}`, lastStatus: 'success' } : c
+		this.updateActive((srv) => ({
+			...srv,
+			cronJobs: srv.cronJobs.map((c) =>
+				c.id === id ? { ...c, lastRun: `Today, ${nowHHMM()}`, lastStatus: 'success' } : c
+			)
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'system',
+			`Manually executed cron job "${target.name}" (exit 0)`,
+			'ok'
 		);
-		this.logActivity('system', `Cron job "${target.name}" dijalankan manual (exit 0)`, 'ok');
 		this.persist();
-		toastStore.push(`Eksekusi "${target.name}" sukses`, { description: 'Exit code: 0', tone: 'ok' });
+		toastStore.push(`Executed "${target.name}"`, { description: 'Exit code: 0', tone: 'ok' });
 	}
 
 	deleteCronJob(id: string) {
-		this.cronJobs = this.cronJobs.filter((c) => c.id !== id);
+		this.updateActive((srv) => ({
+			...srv,
+			cronJobs: srv.cronJobs.filter((c) => c.id !== id)
+		}));
 		this.persist();
-		toastStore.push('Cron job dihapus', { tone: 'info' });
+		toastStore.push('Cron job deleted', { tone: 'info' });
 	}
 
 	// ==================== USERS & SSH KEYS ====================
@@ -615,19 +764,27 @@ class PanelStore {
 		const next: PanelUser = {
 			...user,
 			id: `usr-${Date.now()}`,
-			lastLogin: 'Belum pernah login',
+			lastLogin: 'Never logged in',
 			status: 'active'
 		};
-		this.users = [...this.users, next];
-		this.logActivity('security', `User "${user.username}" (${user.role}) dibuat`, 'ok');
+		this.updateActive((srv) => ({ ...srv, users: [...srv.users, next] }));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Created user "${user.username}" (${user.role})`,
+			'ok'
+		);
 		this.persist();
-		toastStore.push(`User ${user.username} ditambahkan`, { tone: 'ok' });
+		toastStore.push(`User ${user.username} added`, { tone: 'ok' });
 	}
 
 	toggleUserStatus(id: string) {
-		this.users = this.users.map((u) =>
-			u.id === id ? { ...u, status: u.status === 'active' ? 'locked' : 'active' } : u
-		);
+		this.updateActive((srv) => ({
+			...srv,
+			users: srv.users.map((u) =>
+				u.id === id ? { ...u, status: u.status === 'active' ? 'locked' : 'active' } : u
+			)
+		}));
 		this.persist();
 	}
 
@@ -646,33 +803,46 @@ class PanelStore {
 			algorithm: algo,
 			fingerprint: `SHA256:${randomFp}`,
 			publicKey: trimmed,
-			addedAt: 'Hari ini',
-			lastUsed: 'Belum digunakan'
+			addedAt: 'Today',
+			lastUsed: 'Never used'
 		};
-		this.sshKeys = [key, ...this.sshKeys];
-		this.logActivity('security', `SSH key "${key.label}" ditambahkan untuk ${key.username}`, 'ok');
+		this.updateActive((srv) => ({ ...srv, sshKeys: [key, ...srv.sshKeys] }));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Added SSH key "${key.label}" for ${key.username}`,
+			'ok'
+		);
 		this.persist();
-		toastStore.push('SSH public key ditambahkan', { description: key.label, tone: 'ok' });
+		toastStore.push('SSH public key added', { description: key.label, tone: 'ok' });
 	}
 
 	deleteSshKey(id: string) {
-		this.sshKeys = this.sshKeys.filter((k) => k.id !== id);
+		this.updateActive((srv) => ({
+			...srv,
+			sshKeys: srv.sshKeys.filter((k) => k.id !== id)
+		}));
 		this.persist();
-		toastStore.push('SSH key dicabut', { tone: 'warn' });
+		toastStore.push('SSH key revoked', { tone: 'warn' });
 	}
 
 	// ==================== FIREWALL ====================
 
 	toggleFirewallGlobal() {
-		this.settings = { ...this.settings, firewallEnabled: !this.settings.firewallEnabled };
+		const nextEnabled = !this.settings.firewallEnabled;
+		this.updateActive((srv) => ({
+			...srv,
+			settings: { ...srv.settings, firewallEnabled: nextEnabled }
+		}));
 		this.logActivity(
+			this.activeServerId,
 			'security',
-			`Firewall global ${this.settings.firewallEnabled ? 'diaktifkan' : 'dinonaktifkan'}`,
-			this.settings.firewallEnabled ? 'ok' : 'danger'
+			`Host firewall ${nextEnabled ? 'enabled' : 'disabled'}`,
+			nextEnabled ? 'ok' : 'danger'
 		);
 		this.persist();
-		toastStore.push(`Firewall ${this.settings.firewallEnabled ? 'aktif' : 'nonaktif'}`, {
-			tone: this.settings.firewallEnabled ? 'ok' : 'warn'
+		toastStore.push(`Firewall ${nextEnabled ? 'enabled' : 'disabled'}`, {
+			tone: nextEnabled ? 'ok' : 'warn'
 		});
 	}
 
@@ -682,56 +852,56 @@ class PanelStore {
 			id: `fw-${Date.now()}`,
 			enabled: true
 		};
-		this.firewallRules = [next, ...this.firewallRules];
+		this.updateActive((srv) => ({ ...srv, firewallRules: [next, ...srv.firewallRules] }));
 		this.logActivity(
+			this.activeServerId,
 			'security',
-			`Rule firewall ${rule.action.toUpperCase()} port ${rule.port}/${rule.protocol} ditambahkan`,
+			`Added firewall rule ${rule.action.toUpperCase()} ${rule.port}/${rule.protocol}`,
 			'info'
 		);
 		this.persist();
-		toastStore.push('Aturan firewall ditambahkan', {
+		toastStore.push('Firewall rule added', {
 			description: `${rule.action.toUpperCase()} ${rule.port}/${rule.protocol}`,
 			tone: 'ok'
 		});
 	}
 
 	toggleFirewallRule(id: string) {
-		this.firewallRules = this.firewallRules.map((r) =>
-			r.id === id ? { ...r, enabled: !r.enabled } : r
-		);
+		this.updateActive((srv) => ({
+			...srv,
+			firewallRules: srv.firewallRules.map((r) =>
+				r.id === id ? { ...r, enabled: !r.enabled } : r
+			)
+		}));
 		this.persist();
 	}
 
 	deleteFirewallRule(id: string) {
-		this.firewallRules = this.firewallRules.filter((r) => r.id !== id);
+		this.updateActive((srv) => ({
+			...srv,
+			firewallRules: srv.firewallRules.filter((r) => r.id !== id)
+		}));
 		this.persist();
-		toastStore.push('Aturan firewall dihapus', { tone: 'info' });
+		toastStore.push('Firewall rule removed', { tone: 'info' });
 	}
 
 	// ==================== SETTINGS & RESET ====================
 
 	updateSettings(patch: Partial<PanelSettings>) {
-		this.settings = { ...this.settings, ...patch };
-		if (patch.hostname) {
-			this.system = { ...this.system, hostname: patch.hostname };
-		}
-		this.logActivity('system', 'Pengaturan panel & sistem diperbarui', 'info');
+		this.updateActive((srv) => ({
+			...srv,
+			settings: { ...srv.settings, ...patch },
+			system: patch.hostname ? { ...srv.system, hostname: patch.hostname } : srv.system
+		}));
+		this.logActivity(this.activeServerId, 'system', 'Updated host and panel settings', 'info');
 		this.persist();
-		toastStore.push('Pengaturan disimpan', { tone: 'ok' });
+		toastStore.push('Settings saved', { tone: 'ok' });
 	}
 
 	resetDemoState() {
 		const fresh = createInitialPersistedState();
-		this.plugins = fresh.plugins;
-		this.services = fresh.services;
-		this.files = fresh.files;
-		this.cronJobs = fresh.cronJobs;
-		this.users = fresh.users;
-		this.sshKeys = fresh.sshKeys;
-		this.firewallRules = fresh.firewallRules;
-		this.settings = fresh.settings;
-		this.activities = fresh.activities;
-		this.system = structuredClone(INITIAL_SYSTEM_SUMMARY);
+		this.servers = fresh.servers;
+		this.activeServerId = fresh.activeServerId;
 		if (typeof window !== 'undefined') {
 			try {
 				localStorage.removeItem(STORAGE_KEY);
@@ -739,8 +909,8 @@ class PanelStore {
 				// ignore
 			}
 		}
-		toastStore.push('Demo state direset', {
-			description: 'Semua plugin dan data kembali ke kondisi awal.',
+		toastStore.push('Demo state reset', {
+			description: 'All servers, plugins, and mock data restored.',
 			tone: 'info'
 		});
 	}

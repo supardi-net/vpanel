@@ -45,28 +45,38 @@ web/src/
 │   │   ├── types.ts           # Kontrak data penuh (System, Plugin, Service, File, Cron, Firewall, User)
 │   │   ├── mock-data.ts       # Dataset awal realistis (core server + katalog 8 plugin)
 │   │   └── client.ts          # API client facade (Phase 1: Mock; Phase 2: fetch/WS ke Rust)
+│   ├── i18n/
+│   │   ├── en.ts              # Kamus utama (default English) & sumber tipe TranslationKey
+│   │   ├── id.ts              # Kamus Bahasa Indonesia (type-checked terhadap en.ts)
+│   │   └── index.svelte.ts    # Reactive i18n store + persistensi localStorage & <html lang>
 │   ├── stores/
 │   │   ├── theme.svelte.ts    # Theme state (system/light/dark) + cross-tab storage sync
 │   │   ├── toast.svelte.ts    # Accessible toast queue + ariaNotify/live-region bridge
-│   │   └── panel.svelte.ts    # State reaktif global (plugins, services, firewall, cron, users, metrics)
+│   │   └── panel.svelte.ts    # Multi-server reactive store (servers[], activeServerId, per-node state)
 │   └── components/
-│       ├── layout/            # Sidebar (Core + Dynamic Plugins), Topbar, Mobile Drawer
-│       ├── ui/                # Modal (<dialog>), Badge, MetricChart, ConfirmDialog, ToastRegion
-│       └── plugins/           # PluginWorkspace (simulasi UI plugin aktif) & PluginDashboardWidgets
+│       ├── layout/            # Sidebar (Server Switcher + Core + Active Plugins), Topbar, Mobile Drawer
+│       └── ui/                # Modal (<dialog>), Badge, Sparkline, PluginIcon, ToastRegion
 └── routes/
     ├── +layout.ts             # ssr = false (SPA mode untuk rust-embed)
-    ├── +layout.svelte         # App Shell + Keyboard shortcut + ToastRegion
+    ├── +layout.svelte         # App Shell + ToastRegion
     ├── +page.svelte           # Dashboard & System Monitor + Plugin Widgets
+    ├── servers/+page.svelte   # Multi-Server Fleet Manager & Add Server Modal
     ├── plugins/
     │   ├── +page.svelte       # Plugin Marketplace & Installed Manager
     │   └── [id]/+page.svelte  # Dynamic Plugin Host View
-    ├── terminal/+page.svelte  # Web Terminal
+    ├── terminal/+page.svelte  # Web Terminal (multi-server aware)
     ├── services/+page.svelte  # Systemd Services Manager
     ├── files/+page.svelte     # File Manager
     ├── cron/+page.svelte      # Cron Jobs Manager
     ├── users/+page.svelte     # Users & SSH Keys
     ├── firewall/+page.svelte  # Firewall Rules
-    └── settings/+page.svelte  # Panel & System Settings
+    └── settings/
+        ├── +layout.svelte     # Left-side categorized settings navigation
+        ├── +page.svelte       # Redirect ke /settings/general
+        ├── general/+page.svelte
+        ├── appearance/+page.svelte  # Theme (System/Light/Dark) & Language (EN/ID)
+        ├── plugins/+page.svelte     # Plugin Registry & Signature Settings
+        └── advanced/+page.svelte    # Advanced & Demo Reset
 ```
 
 ## 4. Kontrak API yang Disiapkan untuk Rust Backend

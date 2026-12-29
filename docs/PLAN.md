@@ -35,8 +35,11 @@ Tujuan: Menyelesaikan antarmuka pengguna modern, responsif, dan terstruktur penu
 - [x] **Cron Jobs**: Daftar cron schedule, preset ekspresi, modal tambah job, run now
 - [x] **Users & SSH Keys**: Manajemen user, role akses, tambah/hapus SSH public keys
 - [x] **Firewall**: Status firewall, aturan port/protokol/source, modal tambah rule, quick presets
-- [x] **Settings**: Info server, Appearance (System/Light/Dark), Plugin Registry URL, Reset Demo State
-- [x] Verifikasi `pnpm check` (0 errors, 0 warnings) & `pnpm build` (static SPA output di `web/build/`)
+- [x] **Multi-Server Fleet (`/servers`) & Server Switcher**: Kelola banyak VPS node dengan state plugin/service/firewall/cron terisolasi per node + modal koneksi node baru (mTLS Agent / SSH Tunnel)
+- [x] **i18n Multibahasa (Default English + Indonesian)**: Kamus type-safe di `web/src/lib/i18n/` dengan penggantian bahasa di Settings
+- [x] **Settings Terkategori**: Navigasi kiri dengan sub-route terpisah (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`)
+- [x] **UI Testing Suite**: Vitest + `@testing-library/svelte` + `happy-dom` (`pnpm test`) dan Playwright E2E headless (`pnpm test:e2e`)
+- [x] Verifikasi `pnpm check` (0 errors, 0 warnings), `pnpm test`, `pnpm test:e2e`, & `pnpm build` (static SPA output di `web/build/`)
 
 ---
 

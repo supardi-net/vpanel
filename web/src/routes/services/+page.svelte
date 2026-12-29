@@ -2,6 +2,7 @@
 	import type { SystemService } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { FileText, Play, RotateCw, Search, Square } from '@lucide/svelte';
 
@@ -28,9 +29,9 @@
 <div class="space-y-5">
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
-			<h2 class="text-lg font-semibold tracking-tight">Services Manager (systemd)</h2>
+			<h2 class="text-lg font-semibold tracking-tight">{t('services.title')}</h2>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				Kontrol unit layanan inti dan layanan yang otomatis didaftarkan oleh plugin terpasang.
+				{t('services.subtitle')}
 			</p>
 		</div>
 
@@ -44,8 +45,8 @@
 				<input
 					type="search"
 					bind:value={search}
-					placeholder="Cari unit systemd..."
-					aria-label="Cari service"
+					placeholder={t('services.searchPlaceholder')}
+					aria-label={t('services.searchAria')}
 					class="vp-input pl-8"
 				/>
 			</div>
@@ -55,10 +56,10 @@
 				style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
 			>
 				{#each [
-					{ id: 'all', label: 'Semua' },
-					{ id: 'active', label: 'Active' },
-					{ id: 'inactive', label: 'Inactive' },
-					{ id: 'plugin', label: 'Plugin' }
+					{ id: 'all', label: t('common.all') },
+					{ id: 'active', label: t('common.active') },
+					{ id: 'inactive', label: t('common.inactive') },
+					{ id: 'plugin', label: t('services.tabPlugin') }
 				] as tab (tab.id)}
 					<button
 						type="button"
@@ -76,16 +77,16 @@
 	</div>
 
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-	<div tabindex="0" role="region" aria-label="Daftar systemd services" class="vp-table-wrapper">
+	<div tabindex="0" role="region" aria-label={t('services.title')} class="vp-table-wrapper">
 		<table class="vp-table">
 			<thead>
 				<tr>
-					<th>Unit Service</th>
-					<th>Status</th>
-					<th>Boot</th>
-					<th>Resource</th>
-					<th>Uptime</th>
-					<th class="text-right">Aksi</th>
+					<th>{t('services.colUnit')}</th>
+					<th>{t('common.status')}</th>
+					<th>{t('services.colBoot')}</th>
+					<th>{t('services.colResource')}</th>
+					<th>{t('services.colUptime')}</th>
+					<th class="text-right">{t('common.actions')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -96,7 +97,7 @@
 								<div class="flex items-center gap-2">
 									<span class="font-mono text-xs font-semibold">{svc.name}</span>
 									{#if svc.managedByPlugin}
-										<Badge tone="accent">Plugin</Badge>
+										<Badge tone="accent">{t('services.tabPlugin')}</Badge>
 									{/if}
 								</div>
 								<span class="text-xs font-normal" style="color: var(--text-secondary);">
@@ -161,14 +162,14 @@
 										onclick={() => panelStore.controlService(svc.name, 'start')}
 									>
 										<Play size={13} />
-										Start
+										{t('services.start')}
 									</button>
 								{/if}
 								<button
 									type="button"
 									class="vp-btn vp-btn-ghost p-1.5"
-									title="Lihat journalctl logs"
-									aria-label="Lihat logs {svc.name}"
+									title="View journalctl logs"
+									aria-label="Logs {svc.name}"
 									onclick={() => (viewingServiceName = svc.name)}
 								>
 									<FileText size={14} />
@@ -184,7 +185,7 @@
 
 <Modal
 	open={viewingService !== null}
-	title={viewingService ? `Journal Logs — ${viewingService.name}` : ''}
+	title={viewingService ? t('services.logsTitle', { name: viewingService.name }) : ''}
 	subtitle={viewingService?.description}
 	size="lg"
 	onclose={() => (viewingServiceName = null)}
@@ -202,7 +203,7 @@
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-primary" onclick={() => (viewingServiceName = null)}>
-			Tutup
+			{t('common.close')}
 		</button>
 	{/snippet}
 </Modal>

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { CornerDownLeft, RotateCcw, Terminal as TerminalIcon } from '@lucide/svelte';
 
@@ -17,21 +18,14 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 
 	let lines = $state<TerminalLine[]>([
-		{
-			id: 'init-1',
-			type: 'sys',
-			text: 'vPanel Web Terminal (Phase 1 Mock PTY — siap dihubungkan ke Rust portable-pty WebSocket)'
-		},
-		{
-			id: 'init-2',
-			type: 'sys',
-			text: 'Ketik "help" untuk daftar perintah yang tersedia, atau klik shortcut di bawah.'
-		}
+		{ id: 'init-1', type: 'sys', text: t('terminal.welcome1') },
+		{ id: 'init-2', type: 'sys', text: t('terminal.welcome2') }
 	]);
 
 	const quickCommands = [
 		'help',
 		'vpanel plugins',
+		'vpanel servers',
 		'uname -a',
 		'free -h',
 		'df -h',
@@ -76,24 +70,25 @@
 					{
 						type: 'out',
 						text: [
-							'Perintah simulasi tersedia:',
-							'  vpanel plugins       Tampilkan plugin terpasang & footprint disk',
-							'  uname -a             Informasi kernel & arsitektur host',
-							'  uptime               Uptime sistem dan load average',
-							'  free -h              Penggunaan RAM saat ini',
-							'  df -h                Penggunaan disk NVMe',
-							'  systemctl status     Ringkasan layanan systemd aktif',
-							'  ls [path]            Daftar isi direktori di mock filesystem',
-							'  cat <path>           Baca isi file teks',
-							'  whoami / pwd         Info user & direktori aktif',
-							'  clear                Bersihkan layar terminal'
+							'Available simulated commands:',
+							'  vpanel plugins       List installed plugins & disk footprint on active server',
+							'  vpanel servers       List all connected VPS nodes in this fleet',
+							'  uname -a             Kernel & host architecture info',
+							'  uptime               System uptime and load average',
+							'  free -h              Current RAM usage',
+							'  df -h                NVMe disk usage',
+							'  systemctl status     Summary of active systemd units',
+							'  ls [path]            List directory entries in mock filesystem',
+							'  cat <path>           Print text file contents',
+							'  whoami / pwd         Current user & working directory',
+							'  clear                Clear terminal output'
 						].join('\n')
 					}
 				]);
 				return;
 
 			case 'whoami':
-				appendLines([{ type: 'out', text: 'root (session: supardi via vPanel)' }]);
+				appendLines([{ type: 'out', text: `root (session: supardi @ ${panelStore.system.hostname})` }]);
 				return;
 
 			case 'pwd':
@@ -171,7 +166,7 @@
 						{
 							type: 'out',
 							text: [
-								`vPanel Core ${panelStore.system.coreVersion} (${panelStore.system.coreBinaryMb} MB binary, ${panelStore.system.coreMemoryMb} MB RAM)`,
+								`Node: ${panelStore.system.hostname} | Core ${panelStore.system.coreVersion} (${panelStore.system.coreBinaryMb} MB binary, ${panelStore.system.coreMemoryMb} MB RAM)`,
 								'ID                 VERSION   STATE      DISK',
 								...rows
 							].join('\n')
@@ -179,7 +174,20 @@
 					]);
 					return;
 				}
-				appendLines([{ type: 'out', text: 'Gunakan: vpanel plugins' }]);
+				if (args[0] === 'servers') {
+					const rows = panelStore.servers.map(
+						(s) =>
+							`  ${s.id === panelStore.activeServerId ? '*' : ' '} ${s.system.hostname.padEnd(26)} ${s.system.ipv4.padEnd(16)} ${s.status.toUpperCase().padEnd(8)} ${s.system.region}`
+					);
+					appendLines([
+						{
+							type: 'out',
+							text: ['  HOSTNAME                   IP               STATUS   REGION', ...rows].join('\n')
+						}
+					]);
+					return;
+				}
+				appendLines([{ type: 'out', text: 'Usage: vpanel plugins | vpanel servers' }]);
 				return;
 			}
 
@@ -197,10 +205,15 @@
 				const normalized = target.length > 1 ? target.replace(/\/+$/, '') : '/';
 				const children = panelStore.files.filter((f) => f.parent === normalized);
 				if (children.length === 0) {
-					appendLines([{ type: 'err', text: `ls: cannot access '${normalized}': No such directory or empty` }]);
+					appendLines([
+						{ type: 'err', text: `ls: cannot access '${normalized}': No such directory or empty` }
+					]);
 				} else {
 					const list = children
-						.map((f) => `${f.permissions}  ${f.owner.padEnd(12)} ${String(f.sizeBytes).padStart(7)}  ${f.name}${f.type === 'dir' ? '/' : ''}`)
+						.map(
+							(f) =>
+								`${f.permissions}  ${f.owner.padEnd(12)} ${String(f.sizeBytes).padStart(7)}  ${f.name}${f.type === 'dir' ? '/' : ''}`
+						)
 						.join('\n');
 					appendLines([{ type: 'out', text: list }]);
 				}
@@ -217,7 +230,7 @@
 				if (!file) {
 					appendLines([{ type: 'err', text: `cat: ${target}: No such file` }]);
 				} else {
-					appendLines([{ type: 'out', text: file.content ?? '(kosong)' }]);
+					appendLines([{ type: 'out', text: file.content ?? '(empty)' }]);
 				}
 				return;
 			}
@@ -226,7 +239,7 @@
 				appendLines([
 					{
 						type: 'err',
-						text: `bash: ${bin}: command not found di mode simulasi. Ketik "help" untuk daftar perintah.`
+						text: `bash: ${bin}: command not found in mock mode. Type "help" for available commands.`
 					}
 				]);
 		}
@@ -255,11 +268,11 @@
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
 			<div class="flex items-center gap-2">
-				<h2 class="text-lg font-semibold tracking-tight">Web Terminal</h2>
-				<Badge tone="ok" dot>PTY Ready (Mock)</Badge>
+				<h2 class="text-lg font-semibold tracking-tight">{t('terminal.title')}</h2>
+				<Badge tone="ok" dot>{t('terminal.badge')}</Badge>
 			</div>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				Akses shell cepat langsung dari browser. Di Phase 2 terhubung ke <code class="font-mono">/ws/v1/terminal</code> (Rust PTY).
+				{t('terminal.subtitle')}
 			</p>
 		</div>
 
@@ -267,20 +280,18 @@
 			type="button"
 			class="vp-btn vp-btn-secondary self-start"
 			onclick={() => {
-				lines = [
-					{ id: `clr-${Date.now()}`, type: 'sys', text: 'Sesi terminal direset. Ketik "help" untuk bantuan.' }
-				];
+				lines = [{ id: `clr-${Date.now()}`, type: 'sys', text: t('terminal.resetNotice') }];
 				inputEl?.focus();
 			}}
 		>
 			<RotateCcw size={14} />
-			Reset Sesi
+			{t('terminal.resetSession')}
 		</button>
 	</div>
 
 	<!-- Quick Commands -->
 	<div class="flex flex-wrap items-center gap-1.5">
-		<span class="mr-1 text-xs" style="color: var(--text-muted);">Cepat:</span>
+		<span class="mr-1 text-xs" style="color: var(--text-muted);">{t('terminal.quick')}</span>
 		{#each quickCommands as q (q)}
 			<button
 				type="button"
@@ -296,7 +307,7 @@
 		{/each}
 	</div>
 
-	<!-- Terminal Window (intentionally dark color-scheme independent of page theme) -->
+	<!-- Terminal Window (dark color-scheme independent of page theme) -->
 	<section
 		aria-label="Console Terminal"
 		class="overflow-hidden rounded-xl border shadow-md"
@@ -352,15 +363,15 @@
 				type="text"
 				autocomplete="off"
 				spellcheck="false"
-				placeholder="Ketik perintah lalu tekan Enter..."
-				aria-label="Input perintah terminal"
+				placeholder={t('terminal.inputPlaceholder')}
+				aria-label={t('terminal.inputAria')}
 				class="min-w-0 flex-1 bg-transparent text-zinc-100 placeholder:text-zinc-600 focus:outline-none"
 			/>
 			<button
 				type="submit"
 				class="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
 			>
-				<span>Run</span>
+				<span>{t('common.run')}</span>
 				<CornerDownLeft size={12} />
 			</button>
 		</form>

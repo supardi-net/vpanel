@@ -2,6 +2,7 @@
 	import type { PanelUser } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Copy, KeyRound, Lock, Plus, Trash2, Unlock, UserPlus } from '@lucide/svelte';
@@ -9,7 +10,6 @@
 	let addUserOpen = $state(false);
 	let addKeyOpen = $state(false);
 
-	// User form
 	let username = $state('');
 	let fullName = $state('');
 	let email = $state('');
@@ -17,7 +17,6 @@
 	let shell = $state('/bin/bash');
 	let sudo = $state(false);
 
-	// SSH Key form
 	let keyLabel = $state('');
 	let keyUser = $state('supardi');
 	let publicKey = $state('');
@@ -56,40 +55,43 @@
 	async function copyKey(value: string) {
 		try {
 			await navigator.clipboard.writeText(value);
-			toastStore.push('Public key disalin ke clipboard', { tone: 'ok' });
+			toastStore.push('Public key copied to clipboard', { tone: 'ok' });
 		} catch {
-			toastStore.push('Gagal menyalin otomatis', { tone: 'warn' });
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
 		}
 	}
 </script>
 
 <div class="space-y-8">
-	<!-- Users Section -->
 	<section class="space-y-4">
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 			<div>
-				<h2 class="text-lg font-semibold tracking-tight">System & Panel Users</h2>
+				<h2 class="text-lg font-semibold tracking-tight">{t('users.title')}</h2>
 				<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-					Kelola akun akses panel, hak <code class="font-mono">sudo</code>, dan shell login VPS.
+					{t('users.subtitle')}
 				</p>
 			</div>
-			<button type="button" class="vp-btn vp-btn-primary self-start" onclick={() => (addUserOpen = true)}>
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary self-start"
+				onclick={() => (addUserOpen = true)}
+			>
 				<UserPlus size={14} />
-				Tambah User
+				{t('users.addUser')}
 			</button>
 		</div>
 
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-		<div tabindex="0" role="region" aria-label="Daftar users" class="vp-table-wrapper">
+		<div tabindex="0" role="region" aria-label={t('users.title')} class="vp-table-wrapper">
 			<table class="vp-table">
 				<thead>
 					<tr>
-						<th>User</th>
-						<th>Role & Privilege</th>
-						<th>Shell</th>
-						<th>Login Terakhir</th>
-						<th>Status</th>
-						<th class="text-right">Aksi</th>
+						<th>{t('users.colUser')}</th>
+						<th>{t('users.colRole')}</th>
+						<th>{t('users.colShell')}</th>
+						<th>{t('users.colLastLogin')}</th>
+						<th>{t('common.status')}</th>
+						<th class="text-right">{t('common.actions')}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -115,9 +117,9 @@
 							<td class="text-xs" style="color: var(--text-secondary);">{user.lastLogin}</td>
 							<td>
 								{#if user.status === 'active'}
-									<Badge tone="ok" dot>Active</Badge>
+									<Badge tone="ok" dot>{t('common.active')}</Badge>
 								{:else}
-									<Badge tone="danger" dot>Locked</Badge>
+									<Badge tone="danger" dot>{t('users.locked')}</Badge>
 								{/if}
 							</td>
 							<td>
@@ -129,9 +131,9 @@
 										onclick={() => panelStore.toggleUserStatus(user.id)}
 									>
 										{#if user.status === 'active'}
-											<Lock size={13} /> Lock
+											<Lock size={13} /> {t('users.lock')}
 										{:else}
-											<Unlock size={13} /> Unlock
+											<Unlock size={13} /> {t('users.unlock')}
 										{/if}
 									</button>
 								</div>
@@ -143,18 +145,21 @@
 		</div>
 	</section>
 
-	<!-- SSH Keys Section -->
 	<section class="space-y-4">
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 			<div>
-				<h2 class="text-lg font-semibold tracking-tight">SSH Public Keys</h2>
+				<h2 class="text-lg font-semibold tracking-tight">{t('users.sshTitle')}</h2>
 				<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-					Otentikasi tanpa password via <code class="font-mono">authorized_keys</code> untuk akses SSH & CI/CD.
+					{t('users.sshSubtitle')}
 				</p>
 			</div>
-			<button type="button" class="vp-btn vp-btn-secondary self-start" onclick={() => (addKeyOpen = true)}>
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary self-start"
+				onclick={() => (addKeyOpen = true)}
+			>
 				<Plus size={14} />
-				Tambah SSH Key
+				{t('users.addSshKey')}
 			</button>
 		</div>
 
@@ -180,8 +185,7 @@
 							<button
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"
-								title="Salin public key"
-								aria-label="Salin {key.label}"
+								aria-label="Copy {key.label}"
 								onclick={() => void copyKey(key.publicKey)}
 							>
 								<Copy size={14} />
@@ -190,8 +194,7 @@
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"
 								style="color: var(--danger);"
-								title="Cabut SSH key"
-								aria-label="Hapus {key.label}"
+								aria-label="{t('common.delete')} {key.label}"
 								onclick={() => panelStore.deleteSshKey(key.id)}
 							>
 								<Trash2 size={14} />
@@ -206,9 +209,12 @@
 						{key.fingerprint}
 					</div>
 
-					<div class="mt-2.5 flex items-center justify-between text-[11px]" style="color: var(--text-muted);">
-						<span>Ditambahkan: {key.addedAt}</span>
-						<span>Terakhir dipakai: {key.lastUsed}</span>
+					<div
+						class="mt-2.5 flex items-center justify-between text-[11px]"
+						style="color: var(--text-muted);"
+					>
+						<span>{t('users.addedAt', { date: key.addedAt })}</span>
+						<span>{t('users.lastUsed', { time: key.lastUsed })}</span>
 					</div>
 				</article>
 			{/each}
@@ -216,36 +222,42 @@
 	</section>
 </div>
 
-<!-- Add User Modal -->
-<Modal open={addUserOpen} title="Tambah User Baru" onclose={() => (addUserOpen = false)}>
+<Modal open={addUserOpen} title={t('users.modalAddUser')} onclose={() => (addUserOpen = false)}>
 	<form id="add-user-form" onsubmit={handleCreateUser} class="space-y-3.5">
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			<label class="block space-y-1 text-xs font-medium">
-				<span>Username Linux</span>
+				<span>{t('users.linuxUsername')}</span>
 				<!-- svelte-ignore a11y_autofocus -->
-				<input type="text" required autofocus bind:value={username} placeholder="devops" class="vp-input w-full font-mono" />
+				<input
+					type="text"
+					required
+					autofocus
+					bind:value={username}
+					placeholder="devops"
+					class="vp-input w-full font-mono"
+				/>
 			</label>
 			<label class="block space-y-1 text-xs font-medium">
-				<span>Nama Lengkap</span>
-				<input type="text" bind:value={fullName} placeholder="Tim DevOps" class="vp-input w-full" />
+				<span>{t('users.fullName')}</span>
+				<input type="text" bind:value={fullName} placeholder="DevOps Team" class="vp-input w-full" />
 			</label>
 		</div>
 
 		<label class="block space-y-1 text-xs font-medium">
-			<span>Email</span>
+			<span>{t('users.email')}</span>
 			<input type="email" bind:value={email} placeholder="devops@vpanel.dev" class="vp-input w-full" />
 		</label>
 
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			<label class="block space-y-1 text-xs font-medium">
-				<span>Role Panel</span>
+				<span>{t('users.panelRole')}</span>
 				<select bind:value={role} class="vp-input w-full">
 					<option value="operator">Operator</option>
 					<option value="admin">Admin</option>
 				</select>
 			</label>
 			<label class="block space-y-1 text-xs font-medium">
-				<span>Login Shell</span>
+				<span>{t('users.loginShell')}</span>
 				<select bind:value={shell} class="vp-input w-full font-mono">
 					<option value="/bin/bash">/bin/bash</option>
 					<option value="/usr/bin/zsh">/usr/bin/zsh</option>
@@ -256,31 +268,37 @@
 
 		<label class="flex items-center gap-2 pt-1 text-xs">
 			<input type="checkbox" bind:checked={sudo} class="size-4 accent-indigo-500" />
-			<span>Berikan akses <code class="font-mono">sudo</code> (wheel/sudo group)</span>
+			<span>{t('users.grantSudo')}</span>
 		</label>
 	</form>
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addUserOpen = false)}>
-			Batal
+			{t('common.cancel')}
 		</button>
 		<button type="submit" form="add-user-form" class="vp-btn vp-btn-primary">
-			Buat User
+			{t('users.createUser')}
 		</button>
 	{/snippet}
 </Modal>
 
-<!-- Add SSH Key Modal -->
-<Modal open={addKeyOpen} title="Tambah SSH Public Key" onclose={() => (addKeyOpen = false)}>
+<Modal open={addKeyOpen} title={t('users.modalAddKey')} onclose={() => (addKeyOpen = false)}>
 	<form id="add-ssh-form" onsubmit={handleAddKey} class="space-y-3.5">
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			<label class="block space-y-1 text-xs font-medium">
-				<span>Label Perangkat</span>
+				<span>{t('users.deviceLabel')}</span>
 				<!-- svelte-ignore a11y_autofocus -->
-				<input type="text" required autofocus bind:value={keyLabel} placeholder="MacBook Pro Kantor" class="vp-input w-full" />
+				<input
+					type="text"
+					required
+					autofocus
+					bind:value={keyLabel}
+					placeholder="Workstation Laptop"
+					class="vp-input w-full"
+				/>
 			</label>
 			<label class="block space-y-1 text-xs font-medium">
-				<span>User Target</span>
+				<span>{t('users.targetUser')}</span>
 				<select bind:value={keyUser} class="vp-input w-full font-mono">
 					{#each panelStore.users as u (u.id)}
 						<option value={u.username}>{u.username}</option>
@@ -290,7 +308,7 @@
 		</div>
 
 		<label class="block space-y-1 text-xs font-medium">
-			<span>Public Key (ed25519 / rsa)</span>
+			<span>{t('users.publicKey')}</span>
 			<textarea
 				rows="4"
 				required
@@ -303,10 +321,10 @@
 
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addKeyOpen = false)}>
-			Batal
+			{t('common.cancel')}
 		</button>
 		<button type="submit" form="add-ssh-form" class="vp-btn vp-btn-primary">
-			Tambahkan Key
+			{t('users.addKeyBtn')}
 		</button>
 	{/snippet}
 </Modal>

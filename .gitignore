@@ -6,6 +6,8 @@ node_modules/
 web/.svelte-kit/
 web/build/
 web/dist/
+web/test-results/
+web/playwright-report/
 
 # Rust (Phase 2+)
 target/

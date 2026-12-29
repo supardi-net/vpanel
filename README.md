@@ -49,12 +49,14 @@ pnpm dev
 
 Buka browser ke `http://localhost:5173`.
 
-### Build Static SPA (untuk di-embed di Rust)
+### Testing & Build Static SPA (untuk di-embed di Rust)
 
 ```bash
 cd web
-pnpm check
-pnpm build
+pnpm check       # Typecheck Svelte & TypeScript
+pnpm test        # Unit & component tests cepat (Vitest + happy-dom)
+pnpm test:e2e    # E2E browser tests (Playwright headless Chromium)
+pnpm build       # Output static build ke web/build/
 ```
 
 Hasil build statis berada di `web/build/` dengan `index.html` sebagai fallback SPA.

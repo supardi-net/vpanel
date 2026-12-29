@@ -1,0 +1,38 @@
+import { defineConfig, devices } from '@playwright/test';
+import { existsSync } from 'node:fs';
+
+const chromeCandidates = [
+	process.env.PLAYWRIGHT_CHROME_PATH,
+	'/home/supardi/.local/bin/google-chrome',
+	'/usr/bin/google-chrome',
+	'/usr/bin/chromium',
+	'/usr/bin/chromium-browser'
+].filter((p): p is string => Boolean(p));
+
+const localChrome = chromeCandidates.find((p) => existsSync(p));
+
+export default defineConfig({
+	testDir: './e2e',
+	fullyParallel: true,
+	forbidOnly: !!process.env.CI,
+	retries: process.env.CI ? 1 : 0,
+	workers: process.env.CI ? 1 : undefined,
+	reporter: [['list']],
+	use: {
+		baseURL: 'http://127.0.0.1:5173',
+		trace: 'on-first-retry',
+		launchOptions: localChrome ? { executablePath: localChrome } : undefined
+	},
+	projects: [
+		{
+			name: 'chromium',
+			use: { ...devices['Desktop Chrome'] }
+		}
+	],
+	webServer: {
+		command: 'pnpm dev --host 127.0.0.1 --port 5173',
+		url: 'http://127.0.0.1:5173',
+		reuseExistingServer: !process.env.CI,
+		timeout: 30_000
+	}
+});

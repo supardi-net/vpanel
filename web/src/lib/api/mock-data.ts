@@ -8,6 +8,7 @@ import type {
 	PanelUser,
 	PersistedPanelState,
 	PluginManifest,
+	ServerNodeState,
 	SshKey,
 	SystemService,
 	SystemSummary
@@ -52,9 +53,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'mail-suite',
 		name: 'Mail Server Suite',
 		shortName: 'Mail Server',
-		tagline: 'Postfix, Dovecot, Rspamd, DKIM/SPF & manajemen mailbox penuh.',
+		tagline: 'Postfix, Dovecot, Rspamd, DKIM/SPF & full mailbox management.',
 		description:
-			'Tambahkan kapabilitas email server produksi ke VPS Anda secara on-demand. Mencakup SMTP/IMAP TLS, generasi key DKIM otomatis, DNS record helper (SPF/DMARC), spam filter Rspamd, dan kuota mailbox per domain.',
+			'Add production-ready email hosting to your VPS on demand. Includes SMTP/IMAP TLS, automatic DKIM key generation, SPF/DMARC DNS helper, Rspamd anti-spam filtering, and per-domain mailbox quotas.',
 		version: '1.4.2',
 		latestVersion: '1.4.2',
 		author: 'vPanel Official',
@@ -77,26 +78,26 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		widget: {
 			title: 'Mail Server',
 			primaryValue: '1,284',
-			primaryLabel: 'Email dikirim (24j)',
+			primaryLabel: 'Emails sent (24h)',
 			secondaryValue: '0',
-			secondaryLabel: 'Antrian tertunda',
+			secondaryLabel: 'Deferred queue',
 			status: 'healthy'
 		},
 		workspace: {
 			summaryStats: [
 				{ label: 'Active Domains', value: '2', hint: 'DKIM & SPF valid' },
-				{ label: 'Mailboxes', value: '6', hint: '4.1 GB terpakai' },
-				{ label: 'Spam Blocked', value: '98.4%', hint: 'Rspamd aktif' },
-				{ label: 'Mail Queue', value: '0', hint: 'SMTP lancar' }
+				{ label: 'Mailboxes', value: '6', hint: '4.1 GB used' },
+				{ label: 'Spam Blocked', value: '98.4%', hint: 'Rspamd active' },
+				{ label: 'Mail Queue', value: '0', hint: 'SMTP healthy' }
 			],
 			resourceTitle: 'Mail Domains & Mailboxes',
-			addLabel: 'Tambah Mailbox',
+			addLabel: 'Add Mailbox',
 			addPlaceholder: 'support@vpanel.dev',
 			addFieldKey: 'address',
 			columns: [
 				{ key: 'address', label: 'Mailbox', mono: true },
 				{ key: 'domain', label: 'Domain', mono: true },
-				{ key: 'quota', label: 'Kuota' },
+				{ key: 'quota', label: 'Quota' },
 				{ key: 'dkim', label: 'DKIM / TLS' }
 			],
 			rows: [
@@ -136,13 +137,13 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'smtp_tls',
 					label: 'Force STARTTLS (Port 587)',
 					value: 'Enabled',
-					description: 'Wajibkan enkripsi TLS 1.3 untuk pengiriman SMTP keluar.'
+					description: 'Require TLS 1.3 encryption for outbound SMTP submission.'
 				},
 				{
 					key: 'rspamd_reject',
 					label: 'Rspamd Reject Score',
 					value: '15.0',
-					description: 'Skor ambang batas penolakan otomatis email spam.'
+					description: 'Spam score threshold for automatic rejection.'
 				}
 			]
 		}
@@ -151,9 +152,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'nginx-proxy',
 		name: 'Nginx & Auto-SSL',
 		shortName: 'Web / Nginx',
-		tagline: 'Reverse proxy, Virtual Hosts, HTTP/3, & sertifikat Let’s Encrypt otomatis.',
+		tagline: 'Reverse proxy, Virtual Hosts, HTTP/3, & automated Let’s Encrypt SSL.',
 		description:
-			'Kelola domain, reverse proxy ke layanan lokal/container, rate limiting, gzip/brotli, serta penerbitan dan perpanjangan otomatis sertifikat TLS ACME tanpa perlu mengedit file konfigurasi secara manual.',
+			'Manage domains, reverse proxies to local services/containers, rate limiting, gzip/brotli, and automated ACME TLS certificate issuance and renewal without manually editing server blocks.',
 		version: '1.3.0',
 		latestVersion: '1.4.0',
 		author: 'vPanel Official',
@@ -177,21 +178,21 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		widget: {
 			title: 'Nginx Proxy',
 			primaryValue: '4 Sites',
-			primaryLabel: 'SSL aktif (A+)',
+			primaryLabel: 'SSL active (A+)',
 			secondaryValue: '342 req/s',
-			secondaryLabel: 'Traffic saat ini',
+			secondaryLabel: 'Current traffic',
 			status: 'healthy'
 		},
 		workspace: {
 			summaryStats: [
-				{ label: 'Virtual Hosts', value: '4', hint: 'Semua SSL aktif' },
+				{ label: 'Virtual Hosts', value: '4', hint: 'All SSL active' },
 				{ label: 'Requests / min', value: '20.5k', hint: '0.02% 5xx rate' },
 				{ label: 'HTTP/3 QUIC', value: 'Active', hint: 'TLS 1.3' },
-				{ label: 'Cert Renewal', value: '62 hari', hint: 'Auto-renew aktif' }
+				{ label: 'Cert Renewal', value: '62 days', hint: 'Auto-renew enabled' }
 			],
 			resourceTitle: 'Virtual Hosts & Reverse Proxies',
-			addLabel: 'Tambah Site',
-			addPlaceholder: 'api.domainbaru.com',
+			addLabel: 'Add Site',
+			addPlaceholder: 'api.example.com',
 			addFieldKey: 'domain',
 			columns: [
 				{ key: 'domain', label: 'Domain', mono: true },
@@ -236,13 +237,13 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'brotli',
 					label: 'Brotli & Gzip Compression',
 					value: 'Enabled (Level 5)',
-					description: 'Kompresi otomatis respon HTML, JSON, CSS, dan JS.'
+					description: 'Automatic compression for HTML, JSON, CSS, and JS responses.'
 				},
 				{
 					key: 'hsts',
 					label: 'HSTS & Force HTTPS',
 					value: 'Enabled',
-					description: 'Alihkan semua trafik HTTP port 80 ke HTTPS secara otomatis.'
+					description: 'Automatically redirect all port 80 HTTP traffic to HTTPS.'
 				}
 			]
 		}
@@ -251,9 +252,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'postgres-db',
 		name: 'PostgreSQL Studio',
 		shortName: 'PostgreSQL',
-		tagline: 'Manajemen PostgreSQL 17, database, role, koneksi & backup terjadwal.',
+		tagline: 'PostgreSQL 17 engine, database/role management, & scheduled dumps.',
 		description:
-			'Pasang dan kelola instance PostgreSQL dengan optimasi memori otomatis sesuai RAM VPS Anda. Mendukung pembuatan database, role, pembatasan akses pg_hba, serta snapshot SQL cepat.',
+			'Install and tune PostgreSQL automatically based on your VPS RAM. Supports database/role provisioning, pg_hba access restrictions, and one-click SQL snapshots.',
 		version: '2.1.0',
 		latestVersion: '2.1.0',
 		author: 'vPanel Official',
@@ -276,26 +277,26 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		widget: {
 			title: 'PostgreSQL 17',
 			primaryValue: '3 DBs',
-			primaryLabel: '18 koneksi aktif',
+			primaryLabel: '18 active conns',
 			secondaryValue: '1.4 GB',
-			secondaryLabel: 'Total ukuran data',
+			secondaryLabel: 'Total data size',
 			status: 'healthy'
 		},
 		workspace: {
 			summaryStats: [
 				{ label: 'Engine', value: 'PG 17.2', hint: 'Local Unix + TLS' },
 				{ label: 'Databases', value: '3', hint: '1.4 GB total' },
-				{ label: 'Active Conns', value: '18 / 100', hint: 'Pool sehat' },
+				{ label: 'Active Conns', value: '18 / 100', hint: 'Pool healthy' },
 				{ label: 'Cache Hit', value: '99.2%', hint: 'shared_buffers 2GB' }
 			],
 			resourceTitle: 'Databases & Owners',
-			addLabel: 'Buat Database',
+			addLabel: 'Create Database',
 			addPlaceholder: 'analytics_prod',
 			addFieldKey: 'database',
 			columns: [
 				{ key: 'database', label: 'Database', mono: true },
 				{ key: 'owner', label: 'Owner Role', mono: true },
-				{ key: 'size', label: 'Ukuran' },
+				{ key: 'size', label: 'Size' },
 				{ key: 'encoding', label: 'Encoding' }
 			],
 			rows: [
@@ -325,13 +326,13 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'shared_buffers',
 					label: 'Shared Buffers',
 					value: '2048 MB',
-					description: 'Auto-tuned 25% dari total RAM sistem (8 GB).'
+					description: 'Auto-tuned to 25% of total system RAM (8 GB).'
 				},
 				{
 					key: 'remote_access',
 					label: 'Listen Address',
 					value: '127.0.0.1 only',
-					description: 'Hanya menerima koneksi lokal demi keamanan.'
+					description: 'Accept local connections only by default for security.'
 				}
 			]
 		}
@@ -340,9 +341,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'docker-engine',
 		name: 'Docker & Compose',
 		shortName: 'Docker',
-		tagline: 'Kelola container, Compose stacks, images, volumes, & live logs.',
+		tagline: 'Manage containers, Compose stacks, images, volumes, & live logs.',
 		description:
-			'Tambahkan orkestrasi container lengkap ke vPanel tanpa harus menginstal Docker di server yang tidak membutuhkannya. Mendukung deploy Compose YAML, prune image otomatis, dan inspeksi resource per container.',
+			'Add full container orchestration to vPanel only on servers that need it. Supports Compose YAML deployments, automated image pruning, and per-container resource metrics.',
 		version: '1.8.1',
 		latestVersion: '1.8.1',
 		author: 'vPanel Official',
@@ -414,7 +415,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'log_driver',
 					label: 'Default Log Rotation',
 					value: 'json-file (10m x 3)',
-					description: 'Mencegah log container memenuhi disk VPS.'
+					description: 'Prevents container logs from filling up VPS disk space.'
 				}
 			]
 		}
@@ -423,9 +424,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'powerdns',
 		name: 'PowerDNS Authoritative',
 		shortName: 'DNS Server',
-		tagline: 'Authoritative DNS server, manajemen zone records, & DNSSEC.',
+		tagline: 'Authoritative DNS server, zone record editor, & DNSSEC signing.',
 		description:
-			'Kelola zona DNS domain langsung dari VPS Anda dengan dukungan A, AAAA, CNAME, MX, TXT, SRV, CAA, serta penandatanganan DNSSEC otomatis.',
+			'Host authoritative DNS zones directly on your VPS with full support for A, AAAA, CNAME, MX, TXT, SRV, CAA records, and automated DNSSEC signing.',
 		version: '1.1.0',
 		latestVersion: '1.1.0',
 		author: 'vPanel Official',
@@ -448,7 +449,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		widget: {
 			title: 'PowerDNS',
 			primaryValue: '3 Zones',
-			primaryLabel: '42 records aktif',
+			primaryLabel: '42 active records',
 			secondaryValue: '0.8 ms',
 			secondaryLabel: 'Avg lookup',
 			status: 'healthy'
@@ -457,12 +458,12 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			summaryStats: [
 				{ label: 'DNS Zones', value: '3', hint: 'DNSSEC enabled' },
 				{ label: 'Total Records', value: '42', hint: 'A/MX/TXT/CNAME' },
-				{ label: 'Queries / min', value: '4.1k', hint: 'Cache hit 94%' },
+				{ label: 'Queries / min', value: '4.1k', hint: '94% cache hit' },
 				{ label: 'Nameservers', value: '2', hint: 'ns1 & ns2 synced' }
 			],
 			resourceTitle: 'DNS Zones',
-			addLabel: 'Tambah Zone',
-			addPlaceholder: 'example.co.id',
+			addLabel: 'Add Zone',
+			addPlaceholder: 'example.com',
 			addFieldKey: 'zone',
 			columns: [
 				{ key: 'zone', label: 'Zone Domain', mono: true },
@@ -497,7 +498,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'default_ttl',
 					label: 'Default Record TTL',
 					value: '300 seconds',
-					description: 'TTL standar untuk record baru.'
+					description: 'Standard TTL applied to newly created records.'
 				}
 			]
 		}
@@ -506,9 +507,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 's3-backup',
 		name: 'S3 / R2 Cloud Backup',
 		shortName: 'Cloud Backup',
-		tagline: 'Backup terenkripsi incremental (Restic) ke Cloudflare R2, S3, atau SFTP.',
+		tagline: 'Encrypted incremental backups (Restic) to Cloudflare R2, S3, or SFTP.',
 		description:
-			'Jadwalkan snapshot deduplikasi dan terenkripsi AES-256 untuk file proyek, konfigurasi `/etc`, dan dump database ke storage S3-compatible dengan kebijakan retensi otomatis.',
+			'Schedule deduplicated AES-256 encrypted snapshots for web apps, /etc configs, and database dumps to S3-compatible object storage with automated retention pruning.',
 		version: '1.2.4',
 		latestVersion: '1.2.4',
 		author: 'vPanel Official',
@@ -532,26 +533,26 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			title: 'Cloud Backup',
 			primaryValue: '14 Snapshots',
 			primaryLabel: 'Cloudflare R2 synced',
-			secondaryValue: '3j lalu',
-			secondaryLabel: 'Backup terakhir',
+			secondaryValue: '3h ago',
+			secondaryLabel: 'Last backup',
 			status: 'healthy'
 		},
 		workspace: {
 			summaryStats: [
 				{ label: 'Target Bucket', value: 'R2 Jakarta', hint: 'AES-256 encrypted' },
-				{ label: 'Snapshots', value: '14', hint: 'Retensi 30 hari' },
-				{ label: 'Deduplicated Size', value: '6.4 GB', hint: 'Hemat 68% ruang' },
-				{ label: 'Last Run', value: 'Sukses', hint: 'Durasi 42 detik' }
+				{ label: 'Snapshots', value: '14', hint: '30-day retention' },
+				{ label: 'Deduplicated Size', value: '6.4 GB', hint: 'Saved 68% space' },
+				{ label: 'Last Run', value: 'Success', hint: 'Duration 42s' }
 			],
 			resourceTitle: 'Backup Policies',
-			addLabel: 'Tambah Policy',
+			addLabel: 'Add Policy',
 			addPlaceholder: 'daily-etc-config',
 			addFieldKey: 'policy',
 			columns: [
-				{ key: 'policy', label: 'Nama Policy', mono: true },
-				{ key: 'target', label: 'Path / Sumber', mono: true },
-				{ key: 'schedule', label: 'Jadwal', mono: true },
-				{ key: 'lastSize', label: 'Ukuran Terakhir' }
+				{ key: 'policy', label: 'Policy Name', mono: true },
+				{ key: 'target', label: 'Source Paths', mono: true },
+				{ key: 'schedule', label: 'Schedule', mono: true },
+				{ key: 'lastSize', label: 'Last Size' }
 			],
 			rows: [
 				{
@@ -580,7 +581,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'retention',
 					label: 'Retention Window',
 					value: '7d daily / 4w weekly',
-					description: 'Prune snapshot lama otomatis setelah backup selesai.'
+					description: 'Automatically prune expired snapshots after backup.'
 				}
 			]
 		}
@@ -589,9 +590,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'redis-cache',
 		name: 'Redis In-Memory Cache',
 		shortName: 'Redis',
-		tagline: 'Key-value cache & queue broker ringan dengan proteksi ACL & memory cap.',
+		tagline: 'Lightweight key-value cache & queue broker with ACL & memory cap.',
 		description:
-			'Tambahkan Redis 7 untuk caching aplikasi, session store, dan background job queue lengkap dengan pemantauan hit-rate, maxmemory eviction policy, dan manajemen password ACL.',
+			'Deploy Redis 7 for application caching, session stores, and job queues with live hit-rate metrics, maxmemory eviction policies, and ACL password management.',
 		version: '1.0.5',
 		latestVersion: '1.0.5',
 		author: 'Community Verified',
@@ -616,25 +617,25 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			primaryValue: '96.8%',
 			primaryLabel: 'Cache hit ratio',
 			secondaryValue: '58 MB',
-			secondaryLabel: 'Memori dipakai',
+			secondaryLabel: 'Memory used',
 			status: 'healthy'
 		},
 		workspace: {
 			summaryStats: [
 				{ label: 'Memory Used', value: '58 / 512 MB', hint: 'allkeys-lru' },
 				{ label: 'Hit Ratio', value: '96.8%', hint: '1.4k ops/sec' },
-				{ label: 'Total Keys', value: '18,420', hint: 'DB 0-2 aktif' },
+				{ label: 'Total Keys', value: '18,420', hint: 'DB 0-2 active' },
 				{ label: 'Clients', value: '12', hint: 'Localhost only' }
 			],
 			resourceTitle: 'Redis Namespaces & ACL',
-			addLabel: 'Tambah ACL User',
+			addLabel: 'Add ACL User',
 			addPlaceholder: 'worker_readonly',
 			addFieldKey: 'aclUser',
 			columns: [
 				{ key: 'aclUser', label: 'ACL User', mono: true },
 				{ key: 'keyspace', label: 'Key Prefix', mono: true },
-				{ key: 'permissions', label: 'Akses' },
-				{ key: 'clients', label: 'Koneksi' }
+				{ key: 'permissions', label: 'Access' },
+				{ key: 'clients', label: 'Connections' }
 			],
 			rows: [
 				{
@@ -663,7 +664,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'maxmemory',
 					label: 'Max Memory Policy',
 					value: '512mb (allkeys-lru)',
-					description: 'Batas memori aman agar tidak mengganggu proses lain.'
+					description: 'Safe memory cap to protect other host processes.'
 				}
 			]
 		}
@@ -672,9 +673,9 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		id: 'fail2ban-shield',
 		name: 'Fail2Ban Intrusion Shield',
 		shortName: 'Fail2Ban',
-		tagline: 'Proteksi otomatis brute-force SSH, Nginx, dan Mail dengan daftar ban live.',
+		tagline: 'Automated brute-force banning for SSH, Nginx, and Mail with live ban list.',
 		description:
-			'Memantau log auth dan layanan secara real-time untuk memblokir IP penyerang melalui nftables/UFW secara otomatis. Ringan dan mudah dikonfigurasi per jail.',
+			'Monitors auth and service logs in real time to automatically ban abusive IPs via nftables/UFW. Minimal footprint with clean per-jail configuration.',
 		version: '1.1.2',
 		latestVersion: '1.1.2',
 		author: 'vPanel Official',
@@ -698,7 +699,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		widget: {
 			title: 'Fail2Ban Shield',
 			primaryValue: '17 IPs',
-			primaryLabel: 'Sedang diblokir',
+			primaryLabel: 'Currently banned',
 			secondaryValue: '3 Jails',
 			secondaryLabel: 'sshd, nginx, mail',
 			status: 'idle'
@@ -706,19 +707,19 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		workspace: {
 			summaryStats: [
 				{ label: 'Active Jails', value: '3', hint: 'sshd, nginx-limit, recidive' },
-				{ label: 'Currently Banned', value: '17 IPs', hint: '24j terakhir: 49' },
-				{ label: 'Default Ban Time', value: '1 jam', hint: 'Auto-escalate aktif' },
+				{ label: 'Currently Banned', value: '17 IPs', hint: 'Last 24h: 49' },
+				{ label: 'Default Ban Time', value: '1 hour', hint: 'Auto-escalate active' },
 				{ label: 'Backend', value: 'nftables', hint: 'Low overhead' }
 			],
 			resourceTitle: 'Active Jails & Banned IPs',
-			addLabel: 'Ban IP Manual',
+			addLabel: 'Ban IP Manually',
 			addPlaceholder: '185.220.101.45',
 			addFieldKey: 'jailOrIp',
 			columns: [
 				{ key: 'jailOrIp', label: 'Jail / IP', mono: true },
 				{ key: 'reason', label: 'Rule' },
-				{ key: 'hits', label: 'Percobaan' },
-				{ key: 'expires', label: 'Sisa Ban' }
+				{ key: 'hits', label: 'Attempts' },
+				{ key: 'expires', label: 'Remaining' }
 			],
 			rows: [
 				{
@@ -728,7 +729,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 						jailOrIp: '45.155.205.91',
 						reason: 'sshd brute-force',
 						hits: '12 fails',
-						expires: '42 menit'
+						expires: '42 mins'
 					}
 				},
 				{
@@ -738,7 +739,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 						jailOrIp: '193.142.146.35',
 						reason: 'nginx-botsearch',
 						hits: '28 fails',
-						expires: '55 menit'
+						expires: '55 mins'
 					}
 				}
 			],
@@ -747,7 +748,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 					key: 'maxretry',
 					label: 'SSH Max Retry',
 					value: '5 attempts / 10m',
-					description: 'Jumlah gagal login sebelum IP diblokir otomatis.'
+					description: 'Failed login threshold before automatic IP ban.'
 				}
 			]
 		}
@@ -1035,49 +1036,49 @@ export const INITIAL_CRON_JOBS: CronJob[] = [
 		id: 'cron-1',
 		name: 'SSL Certificate Auto-Renew Check',
 		schedule: '0 3 * * *',
-		humanSchedule: 'Setiap hari pukul 03:00',
+		humanSchedule: 'Daily at 03:00',
 		command: '/usr/local/bin/vpanel-acme renew --quiet',
 		user: 'root',
 		enabled: true,
-		lastRun: 'Hari ini, 03:00',
+		lastRun: 'Today, 03:00',
 		lastStatus: 'success',
-		nextRun: 'Besok, 03:00'
+		nextRun: 'Tomorrow, 03:00'
 	},
 	{
 		id: 'cron-2',
 		name: 'Prune Temporary Upload Cache',
 		schedule: '*/30 * * * *',
-		humanSchedule: 'Setiap 30 menit',
+		humanSchedule: 'Every 30 minutes',
 		command: '/home/deploy/scripts/prune-tmp.sh',
 		user: 'deploy',
 		enabled: true,
-		lastRun: 'Hari ini, 11:30',
+		lastRun: 'Today, 11:30',
 		lastStatus: 'success',
-		nextRun: 'Hari ini, 12:00'
+		nextRun: 'Today, 12:00'
 	},
 	{
 		id: 'cron-3',
 		name: 'Weekly Disk & SMART Health Digest',
 		schedule: '0 6 * * 1',
-		humanSchedule: 'Setiap Senin pukul 06:00',
+		humanSchedule: 'Every Monday at 06:00',
 		command: '/usr/local/bin/vpanel-healthcheck.sh --report',
 		user: 'root',
 		enabled: true,
-		lastRun: '28 Des, 06:00',
+		lastRun: 'Dec 28, 06:00',
 		lastStatus: 'success',
-		nextRun: '4 Jan, 06:00'
+		nextRun: 'Jan 4, 06:00'
 	},
 	{
 		id: 'cron-4',
 		name: 'Sync Staging Assets',
 		schedule: '15 1 * * *',
-		humanSchedule: 'Setiap hari pukul 01:15',
+		humanSchedule: 'Daily at 01:15',
 		command: 'rsync -az /var/www/staging/ /mnt/archive/',
 		user: 'deploy',
 		enabled: false,
-		lastRun: '24 Des, 01:15',
+		lastRun: 'Dec 24, 01:15',
 		lastStatus: 'failed',
-		nextRun: 'Nonaktif'
+		nextRun: 'Disabled'
 	}
 ];
 
@@ -1090,7 +1091,7 @@ export const INITIAL_USERS: PanelUser[] = [
 		role: 'owner',
 		shell: '/bin/bash',
 		sudo: true,
-		lastLogin: 'Hari ini, 11:44 · 114.122.41.18',
+		lastLogin: 'Today, 11:44 · 114.122.41.18',
 		status: 'active'
 	},
 	{
@@ -1101,7 +1102,7 @@ export const INITIAL_USERS: PanelUser[] = [
 		role: 'operator',
 		shell: '/bin/bash',
 		sudo: false,
-		lastLogin: 'Hari ini, 10:15 · GitHub Actions',
+		lastLogin: 'Today, 10:15 · GitHub Actions',
 		status: 'active'
 	},
 	{
@@ -1112,7 +1113,7 @@ export const INITIAL_USERS: PanelUser[] = [
 		role: 'admin',
 		shell: '/usr/sbin/nologin',
 		sudo: false,
-		lastLogin: '26 Des, 14:22 · 103.28.11.4',
+		lastLogin: 'Dec 26, 14:22 · 103.28.11.4',
 		status: 'active'
 	}
 ];
@@ -1124,9 +1125,10 @@ export const INITIAL_SSH_KEYS: SshKey[] = [
 		username: 'supardi',
 		algorithm: 'ssh-ed25519',
 		fingerprint: 'SHA256:k8V9pQ2xL4mN7rT1wZ6cB3vH5jD0fG8sA2eY9uI4oP1',
-		publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMk8V9pQ2xL4mN7rT1wZ6cB3vH5jD0fG8sA2eY9uI4oP1 supardi@thinkpad',
-		addedAt: '12 Des 2026',
-		lastUsed: '12 menit lalu'
+		publicKey:
+			'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMk8V9pQ2xL4mN7rT1wZ6cB3vH5jD0fG8sA2eY9uI4oP1 supardi@thinkpad',
+		addedAt: 'Dec 12, 2026',
+		lastUsed: '12 mins ago'
 	},
 	{
 		id: 'key-2',
@@ -1134,9 +1136,10 @@ export const INITIAL_SSH_KEYS: SshKey[] = [
 		username: 'deploy',
 		algorithm: 'ssh-ed25519',
 		fingerprint: 'SHA256:m2X7nR9qW4vB8kL1pC6dF3hJ5tY0zN2gM8sQ4wE7rA9',
-		publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINm2X7nR9qW4vB8kL1pC6dF3hJ5tY0zN2gM8sQ4wE7rA9 ci@github',
-		addedAt: '18 Des 2026',
-		lastUsed: '1 jam lalu'
+		publicKey:
+			'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINm2X7nR9qW4vB8kL1pC6dF3hJ5tY0zN2gM8sQ4wE7rA9 ci@github',
+		addedAt: 'Dec 18, 2026',
+		lastUsed: '1 hour ago'
 	}
 ];
 
@@ -1202,7 +1205,7 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
 		timestamp: '11:42',
 		actor: 'vpaneld',
 		category: 'plugin',
-		message: 'Pembaruan tersedia untuk plugin Nginx & Auto-SSL (v1.3.0 → v1.4.0)',
+		message: 'Update available for Nginx & Auto-SSL plugin (v1.3.0 → v1.4.0)',
 		tone: 'info'
 	},
 	{
@@ -1210,7 +1213,7 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
 		timestamp: '11:30',
 		actor: 'cron',
 		category: 'system',
-		message: 'Cron job "Prune Temporary Upload Cache" selesai tanpa error',
+		message: 'Cron job "Prune Temporary Upload Cache" completed with exit code 0',
 		tone: 'ok'
 	},
 	{
@@ -1218,29 +1221,343 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
 		timestamp: '10:15',
 		actor: 'sshd',
 		category: 'security',
-		message: 'Login SSH publickey berhasil untuk user deploy',
+		message: 'SSH publickey login accepted for user deploy',
 		tone: 'ok'
 	},
 	{
 		id: 'act-4',
-		timestamp: 'Kemarin',
+		timestamp: 'Yesterday',
 		actor: 'supardi',
 		category: 'plugin',
-		message: 'Plugin Fail2Ban Intrusion Shield dinonaktifkan sementara',
+		message: 'Fail2Ban Intrusion Shield plugin temporarily disabled',
 		tone: 'warn'
 	}
 ];
 
-export function createInitialPersistedState(): PersistedPanelState {
-	return structuredClone({
-		plugins: INITIAL_PLUGINS,
-		services: INITIAL_SERVICES,
-		files: INITIAL_FILES,
-		cronJobs: INITIAL_CRON_JOBS,
-		users: INITIAL_USERS,
-		sshKeys: INITIAL_SSH_KEYS,
-		firewallRules: INITIAL_FIREWALL_RULES,
-		settings: INITIAL_SETTINGS,
-		activities: INITIAL_ACTIVITIES
+function buildPluginSet(enabledIds: string[], installedDisabledIds: string[] = []): PluginManifest[] {
+	return structuredClone(INITIAL_PLUGINS).map((p) => {
+		if (enabledIds.includes(p.id)) {
+			return {
+				...p,
+				status: 'installed' as const,
+				enabled: true,
+				progress: 100,
+				installedAt: p.installedAt ?? '2026-12-22 10:30'
+			};
+		}
+		if (installedDisabledIds.includes(p.id)) {
+			return {
+				...p,
+				status: 'installed' as const,
+				enabled: false,
+				progress: 100,
+				installedAt: p.installedAt ?? '2026-12-20 14:05'
+			};
+		}
+		return {
+			...p,
+			status: 'available' as const,
+			enabled: false,
+			progress: 0,
+			installedAt: undefined
+		};
 	});
+}
+
+export function createBlankServerNode(input: {
+	id: string;
+	name: string;
+	hostname: string;
+	ipv4: string;
+	region: string;
+	os: string;
+	provider?: string;
+	connectionMode: ServerNodeState['connectionMode'];
+}): ServerNodeState {
+	const summary: SystemSummary = {
+		...structuredClone(INITIAL_SYSTEM_SUMMARY),
+		hostname: input.hostname,
+		ipv4: input.ipv4,
+		region: input.region,
+		os: input.os,
+		uptimeSeconds: 1840,
+		cpuCores: 2,
+		totalMemoryGb: 4,
+		totalDiskGb: 80,
+		usedDiskGb: 11.4
+	};
+	return {
+		id: input.id,
+		name: input.name,
+		provider: input.provider ?? 'Custom VPS',
+		status: 'online',
+		connectionMode: input.connectionMode,
+		agentVersion: '0.1.0-agent',
+		system: summary,
+		metrics: {
+			cpuPercent: 9,
+			ramPercent: 18,
+			ramUsedGb: 0.72,
+			diskPercent: 14.2,
+			diskUsedGb: 11.4,
+			netInMbps: 2.4,
+			netOutMbps: 3.1,
+			loadAvg: [0.11, 0.14, 0.12],
+			history: structuredClone(INITIAL_METRIC_HISTORY).map((h) => ({
+				...h,
+				cpu: Math.max(4, Math.round(h.cpu * 0.45)),
+				ram: Math.max(12, Math.round(h.ram * 0.5))
+			}))
+		},
+		plugins: buildPluginSet([]),
+		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
+		files: structuredClone(INITIAL_FILES),
+		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
+		users: structuredClone(INITIAL_USERS).slice(0, 2),
+		sshKeys: structuredClone(INITIAL_SSH_KEYS).slice(0, 1),
+		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+		settings: {
+			...structuredClone(INITIAL_SETTINGS),
+			hostname: input.hostname
+		},
+		activities: [
+			{
+				id: `act-init-${input.id}`,
+				timestamp: 'Just now',
+				actor: 'vpaneld',
+				category: 'system',
+				message: `Connected node ${input.hostname} (${input.connectionMode}) with zero plugins installed`,
+				tone: 'ok'
+			}
+		]
+	};
+}
+
+export function createInitialPersistedState(): PersistedPanelState {
+	const primaryNode: ServerNodeState = {
+		id: 'srv-jkt-01',
+		name: 'Jakarta Web Primary',
+		provider: 'Local Primary',
+		status: 'online',
+		connectionMode: 'local',
+		agentVersion: '0.1.0-core',
+		system: structuredClone(INITIAL_SYSTEM_SUMMARY),
+		metrics: {
+			cpuPercent: 22,
+			ramPercent: 36,
+			ramUsedGb: 2.88,
+			diskPercent: 21.8,
+			diskUsedGb: 34.8,
+			netInMbps: 14.9,
+			netOutMbps: 27.6,
+			loadAvg: [0.42, 0.38, 0.31],
+			history: structuredClone(INITIAL_METRIC_HISTORY)
+		},
+		plugins: structuredClone(INITIAL_PLUGINS),
+		services: structuredClone(INITIAL_SERVICES),
+		files: structuredClone(INITIAL_FILES),
+		cronJobs: structuredClone(INITIAL_CRON_JOBS),
+		users: structuredClone(INITIAL_USERS),
+		sshKeys: structuredClone(INITIAL_SSH_KEYS),
+		firewallRules: structuredClone(INITIAL_FIREWALL_RULES),
+		settings: structuredClone(INITIAL_SETTINGS),
+		activities: structuredClone(INITIAL_ACTIVITIES)
+	};
+
+	const mailEdgeNode: ServerNodeState = {
+		id: 'srv-sgp-02',
+		name: 'Singapore Mail & DNS',
+		provider: 'DigitalOcean',
+		status: 'online',
+		connectionMode: 'mtls-agent',
+		agentVersion: '0.1.0-agent',
+		system: {
+			...structuredClone(INITIAL_SYSTEM_SUMMARY),
+			hostname: 'edge-sgp-02.vpanel.dev',
+			os: 'Debian 12.8 (Bookworm)',
+			kernel: '6.1.0-28-amd64',
+			ipv4: '128.199.142.88',
+			region: 'Singapore (sg-sin-1)',
+			uptimeSeconds: 2_912_400,
+			cpuModel: 'Intel Xeon Platinum 2 vCPU',
+			cpuCores: 2,
+			totalMemoryGb: 4,
+			totalDiskGb: 80,
+			usedDiskGb: 21.6
+		},
+		metrics: {
+			cpuPercent: 14,
+			ramPercent: 41,
+			ramUsedGb: 1.64,
+			diskPercent: 27.0,
+			diskUsedGb: 21.6,
+			netInMbps: 8.2,
+			netOutMbps: 11.4,
+			loadAvg: [0.21, 0.19, 0.17],
+			history: structuredClone(INITIAL_METRIC_HISTORY).map((h) => ({
+				...h,
+				cpu: Math.max(6, Math.round(h.cpu * 0.65)),
+				ram: Math.min(80, h.ram + 5)
+			}))
+		},
+		plugins: buildPluginSet(['mail-suite', 'powerdns']),
+		services: [
+			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
+			{
+				name: 'postfix.service',
+				description: 'Postfix Mail Transport Agent (Plugin: mail-suite)',
+				status: 'active',
+				enabledAtBoot: true,
+				memoryMb: 112.0,
+				cpuPercent: 0.6,
+				pid: 1842,
+				uptime: '33d 17h 00m',
+				managedByPlugin: 'mail-suite',
+				logs: ['Dec 29 11:44:02 edge-sgp-02 postfix/qmgr[1842]: queue active (0 deferred)']
+			},
+			{
+				name: 'pdns.service',
+				description: 'PowerDNS Authoritative Server (Plugin: powerdns)',
+				status: 'active',
+				enabledAtBoot: true,
+				memoryMb: 42.0,
+				cpuPercent: 0.2,
+				pid: 1920,
+				uptime: '33d 17h 00m',
+				managedByPlugin: 'powerdns',
+				logs: ['Dec 29 11:45:11 edge-sgp-02 pdns_server[1920]: DNSSEC zones verified (3/3)']
+			}
+		],
+		files: structuredClone(INITIAL_FILES),
+		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
+		users: structuredClone(INITIAL_USERS).slice(0, 2),
+		sshKeys: structuredClone(INITIAL_SSH_KEYS),
+		firewallRules: [
+			...structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+			{
+				id: 'fw-sgp-mail',
+				port: '25, 465, 587, 993',
+				protocol: 'tcp',
+				direction: 'in',
+				action: 'allow',
+				source: 'Anywhere',
+				comment: 'Auto-rule for Mail Server plugin',
+				enabled: true,
+				managedByPlugin: 'mail-suite'
+			},
+			{
+				id: 'fw-sgp-dns',
+				port: '53',
+				protocol: 'any',
+				direction: 'in',
+				action: 'allow',
+				source: 'Anywhere',
+				comment: 'Auto-rule for PowerDNS plugin',
+				enabled: true,
+				managedByPlugin: 'powerdns'
+			}
+		],
+		settings: {
+			...structuredClone(INITIAL_SETTINGS),
+			hostname: 'edge-sgp-02.vpanel.dev',
+			timezone: 'Asia/Singapore'
+		},
+		activities: [
+			{
+				id: 'act-sgp-1',
+				timestamp: '11:40',
+				actor: 'rspamd',
+				category: 'security',
+				message: 'Blocked 42 spam attempts in the last hour on edge-sgp-02',
+				tone: 'ok'
+			},
+			{
+				id: 'act-sgp-2',
+				timestamp: '09:15',
+				actor: 'pdns',
+				category: 'system',
+				message: 'DNSSEC key rollover check passed for 3 zones',
+				tone: 'info'
+			}
+		]
+	};
+
+	const dbNode: ServerNodeState = {
+		id: 'srv-fra-03',
+		name: 'Frankfurt DB Cluster',
+		provider: 'Hetzner Cloud',
+		status: 'online',
+		connectionMode: 'mtls-agent',
+		agentVersion: '0.1.0-agent',
+		system: {
+			...structuredClone(INITIAL_SYSTEM_SUMMARY),
+			hostname: 'db-fra-03.vpanel.dev',
+			os: 'Ubuntu 24.04.2 LTS',
+			kernel: '6.8.0-51-generic',
+			ipv4: '49.13.92.174',
+			region: 'Frankfurt (eu-fra-1)',
+			uptimeSeconds: 4_120_800,
+			cpuModel: 'AMD EPYC 9454P 8 vCPU',
+			cpuCores: 8,
+			totalMemoryGb: 16,
+			totalDiskGb: 320,
+			usedDiskGb: 98.4
+		},
+		metrics: {
+			cpuPercent: 34,
+			ramPercent: 52,
+			ramUsedGb: 8.32,
+			diskPercent: 30.8,
+			diskUsedGb: 98.4,
+			netInMbps: 42.1,
+			netOutMbps: 58.6,
+			loadAvg: [1.12, 0.98, 0.87],
+			history: structuredClone(INITIAL_METRIC_HISTORY).map((h) => ({
+				...h,
+				cpu: Math.min(88, h.cpu + 12),
+				ram: Math.min(88, h.ram + 16)
+			}))
+		},
+		plugins: buildPluginSet(['postgres-db', 's3-backup']),
+		services: [
+			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
+			{
+				name: 'postgresql.service',
+				description: 'PostgreSQL 17 Database Server (Plugin: postgres-db)',
+				status: 'active',
+				enabledAtBoot: true,
+				memoryMb: 2140.0,
+				cpuPercent: 8.4,
+				pid: 1120,
+				uptime: '47d 16h 40m',
+				managedByPlugin: 'postgres-db',
+				logs: ['Dec 29 11:45:00 db-fra-03 postgres[1120]: checkpoint complete: wrote 412 buffers (2.5%)']
+			}
+		],
+		files: structuredClone(INITIAL_FILES),
+		cronJobs: structuredClone(INITIAL_CRON_JOBS),
+		users: structuredClone(INITIAL_USERS),
+		sshKeys: structuredClone(INITIAL_SSH_KEYS),
+		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+		settings: {
+			...structuredClone(INITIAL_SETTINGS),
+			hostname: 'db-fra-03.vpanel.dev',
+			timezone: 'Europe/Berlin'
+		},
+		activities: [
+			{
+				id: 'act-fra-1',
+				timestamp: '11:00',
+				actor: 'restic',
+				category: 'system',
+				message: 'Encrypted PostgreSQL snapshot uploaded to Cloudflare R2 (420 MB)',
+				tone: 'ok'
+			}
+		]
+	};
+
+	return {
+		activeServerId: primaryNode.id,
+		servers: [primaryNode, mailEdgeNode, dbNode]
+	};
 }

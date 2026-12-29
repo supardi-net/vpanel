@@ -1,0 +1,99 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { panelStore } from './panel.svelte';
+
+describe('panelStore — multi-server & plugin lifecycle', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		localStorage.clear();
+		panelStore.init();
+		panelStore.resetDemoState();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('loads 3 VPS nodes with isolated per-node plugin states', () => {
+		expect(panelStore.servers.length).toBe(3);
+		expect(panelStore.activeServerId).toBe('srv-jkt-01');
+		expect(panelStore.system.coreBinaryMb).toBeLessThan(15);
+		expect(panelStore.activePlugins.map((p) => p.id)).toEqual(['nginx-proxy']);
+
+		// Switch to Singapore Mail & DNS node
+		panelStore.selectServer('srv-sgp-02');
+		expect(panelStore.system.hostname).toBe('edge-sgp-02.vpanel.dev');
+		expect(panelStore.activePlugins.map((p) => p.id)).toEqual(['mail-suite', 'powerdns']);
+
+		// Switch to Frankfurt DB node
+		panelStore.selectServer('srv-fra-03');
+		expect(panelStore.system.hostname).toBe('db-fra-03.vpanel.dev');
+		expect(panelStore.activePlugins.map((p) => p.id)).toEqual(['postgres-db', 's3-backup']);
+	});
+
+	it('can add and remove remote VPS nodes with zero plugins installed by default', () => {
+		const node = panelStore.addServer({
+			name: 'Tokyo Edge',
+			hostname: 'edge-tyo-04.vpanel.dev',
+			ipv4: '139.162.88.24',
+			region: 'Tokyo (jp-tyo-1)',
+			os: 'Ubuntu 24.04.2 LTS',
+			connectionMode: 'mtls-agent'
+		});
+
+		expect(panelStore.servers.length).toBe(4);
+		expect(panelStore.activeServerId).toBe(node.id);
+		expect(panelStore.installedPlugins.length).toBe(0);
+
+		panelStore.removeServer(node.id);
+		expect(panelStore.servers.length).toBe(3);
+		expect(panelStore.activeServerId).toBe('srv-jkt-01');
+	});
+
+	it('installs Mail Server Suite on active node, registers systemd & firewall, then uninstalls cleanly', async () => {
+		const installPromise = panelStore.installPlugin('mail-suite');
+		await vi.runAllTimersAsync();
+		await installPromise;
+
+		const mail = panelStore.getPlugin('mail-suite');
+		expect(mail?.status).toBe('installed');
+		expect(mail?.enabled).toBe(true);
+		expect(panelStore.services.some((s) => s.managedByPlugin === 'mail-suite')).toBe(true);
+		expect(panelStore.firewallRules.some((r) => r.managedByPlugin === 'mail-suite')).toBe(true);
+
+		const initialRows = mail!.workspace.rows.length;
+		panelStore.addPluginResourceRow('mail-suite', 'support@vpanel.dev');
+		expect(panelStore.getPlugin('mail-suite')?.workspace.rows.length).toBe(initialRows + 1);
+
+		const uninstallPromise = panelStore.uninstallPlugin('mail-suite');
+		await vi.runAllTimersAsync();
+		await uninstallPromise;
+
+		expect(panelStore.getPlugin('mail-suite')?.status).toBe('available');
+		expect(panelStore.services.some((s) => s.managedByPlugin === 'mail-suite')).toBe(false);
+		expect(panelStore.firewallRules.some((r) => r.managedByPlugin === 'mail-suite')).toBe(false);
+	});
+
+	it('updates nginx-proxy to latest version and supports core CRUD operations', async () => {
+		expect(panelStore.getPlugin('nginx-proxy')?.version).toBe('1.3.0');
+		const updatePromise = panelStore.updatePlugin('nginx-proxy');
+		await vi.runAllTimersAsync();
+		await updatePromise;
+
+		expect(panelStore.getPlugin('nginx-proxy')?.version).toBe('1.4.0');
+		expect(panelStore.updatesAvailableCount).toBe(0);
+
+		const cronBefore = panelStore.cronJobs.length;
+		panelStore.addCronJob({
+			name: 'Nightly Verify',
+			schedule: '0 4 * * *',
+			humanSchedule: 'Daily 04:00',
+			command: '/usr/local/bin/verify.sh',
+			user: 'root',
+			enabled: true
+		});
+		expect(panelStore.cronJobs.length).toBe(cronBefore + 1);
+
+		panelStore.createFileOrDir('/etc/vpanel', 'test.toml', 'file', 'enabled = true');
+		expect(panelStore.files.some((f) => f.path === '/etc/vpanel/test.toml')).toBe(true);
+	});
+});

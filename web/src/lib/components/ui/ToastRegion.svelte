@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { t } from '#lib/i18n/index.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { AlertTriangle, CheckCircle2, Info, X, XCircle } from '@lucide/svelte';
 </script>
@@ -10,7 +11,7 @@
 
 <div
 	role="region"
-	aria-label="Notifikasi vPanel"
+	aria-label={t('common.notificationsLabel')}
 	class="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(23rem,calc(100vw-2rem))] flex-col gap-2"
 >
 	{#each toastStore.items as item (item.id)}
@@ -46,7 +47,7 @@
 				type="button"
 				class="rounded-md p-1 transition-colors hover:opacity-80"
 				style="color: var(--text-muted);"
-				aria-label="Tutup notifikasi"
+				aria-label={t('common.closeNotification')}
 				onclick={() => toastStore.dismiss(item.id)}
 			>
 				<X size={14} />
