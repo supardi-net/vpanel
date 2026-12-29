@@ -114,9 +114,11 @@ server {
     }
 }
 EOF
-  if nginx -t >/dev/null 2>&1; then
-    nginx
-  fi
+fi
+
+# Always start Nginx if installed so HTTP/HTTPS vhosts survive container restarts even without mkcert certs
+if command -v nginx >/dev/null 2>&1 && nginx -t >/dev/null 2>&1; then
+  nginx
 fi
 
 # Start local PostgreSQL cluster inside the sandbox container (if installed)

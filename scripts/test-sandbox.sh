@@ -503,8 +503,11 @@ test "$CIE_UID" != "$WWW_UID"
 curl -sf -b "$TEN_CJ" -X PUT -H "Content-Type: application/json" \
   -d '{"domain":"cie2e.vpanel.test","path":"whoami.php","content":"<?php $f=tempnam(\"/home/cie2e/tmp\",\"u_\"); echo \"UID=\".fileowner($f); @unlink($f);"}' \
   http://127.0.0.1:2083/api/portal/v1/files/content >/dev/null
+sleep 0.3
 PROBE_OUT=$(mktemp)
-test "$(tenant_http_code cie2e.vpanel.test /whoami.php "$PROBE_OUT")" = "200"
+PROBE_CODE=$(tenant_http_code cie2e.vpanel.test /whoami.php "$PROBE_OUT")
+echo "  [18a] Isolated PHP-FPM probe -> HTTP ${PROBE_CODE} ($(cat "$PROBE_OUT"))"
+test "$PROBE_CODE" = "200"
 grep -q "UID=${CIE_UID}" "$PROBE_OUT"
 rm -f "$PROBE_OUT"
 
