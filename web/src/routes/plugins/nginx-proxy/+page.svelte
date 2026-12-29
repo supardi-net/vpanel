@@ -103,14 +103,28 @@
 					<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 						<div class="min-w-0 space-y-2">
 							<div class="flex flex-wrap items-center gap-2">
-								<a
-									href="/plugins/nginx-proxy/sites/{encodeURIComponent(site.domain)}"
-									class="font-mono text-sm font-semibold hover:underline"
-								>
-									{site.domain}
-								</a>
+								{#if site.managedBy === 'php-wordpress'}
+									<a
+										href={`https://${site.domain}`}
+										target="_blank"
+										rel="noreferrer"
+										class="font-mono text-sm font-semibold hover:underline"
+									>
+										{site.domain}
+									</a>
+								{:else}
+									<a
+										href="/plugins/nginx-proxy/sites/{encodeURIComponent(site.domain)}"
+										class="font-mono text-sm font-semibold hover:underline"
+									>
+										{site.domain}
+									</a>
+								{/if}
 								<Badge tone={site.status === 'active' ? 'ok' : 'warn'} dot>{site.status}</Badge>
 								<Badge tone="neutral">{site.type}</Badge>
+								{#if site.managedBy === 'php-wordpress'}
+									<Badge tone="accent">Managed by PHP/WP</Badge>
+								{/if}
 							</div>
 
 							<div
@@ -185,34 +199,41 @@
 						</div>
 
 						<div class="flex shrink-0 items-center gap-1.5">
-							<button
-								type="button"
-								class="vp-btn vp-btn-ghost p-2"
-								style="color: var(--danger);"
-								aria-label="Delete site {site.domain}"
-								onclick={async () => {
-									const ok = await confirmStore.ask({
-										title: 'Delete Nginx Virtual Host?',
-										description:
-											'Removes the Nginx vhost configuration and reloads Nginx immediately. Live HTTP/HTTPS traffic for this domain will stop.',
-										target: site.domain,
-										consequence:
-											'Visitors accessing this domain will immediately be rejected by the Zero-Trust default_server.',
-										confirmLabel: 'Hold to Delete Site',
-										mode: 'hold'
-									});
-									if (ok) panelStore.removeNginxSite(site.id);
-								}}
-							>
-								<Trash2 size={14} />
-							</button>
-							<a
-								href="/plugins/nginx-proxy/sites/{encodeURIComponent(site.domain)}"
-								class="vp-btn vp-btn-secondary"
-							>
-								<span>Manage Site</span>
-								<ChevronRight size={14} />
-							</a>
+							{#if site.managedBy === 'php-wordpress'}
+								<a href="/plugins/php-wordpress" class="vp-btn vp-btn-secondary">
+									<span>Manage in PHP/WP</span>
+									<ChevronRight size={14} />
+								</a>
+							{:else}
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-2"
+									style="color: var(--danger);"
+									aria-label="Delete site {site.domain}"
+									onclick={async () => {
+										const ok = await confirmStore.ask({
+											title: 'Delete Nginx Virtual Host?',
+											description:
+												'Removes the Nginx vhost configuration and reloads Nginx immediately. Live HTTP/HTTPS traffic for this domain will stop.',
+											target: site.domain,
+											consequence:
+												'Visitors accessing this domain will immediately be rejected by the Zero-Trust default_server.',
+											confirmLabel: 'Hold to Delete Site',
+											mode: 'hold'
+										});
+										if (ok) panelStore.removeNginxSite(site.id);
+									}}
+								>
+									<Trash2 size={14} />
+								</button>
+								<a
+									href="/plugins/nginx-proxy/sites/{encodeURIComponent(site.domain)}"
+									class="vp-btn vp-btn-secondary"
+								>
+									<span>Manage Site</span>
+									<ChevronRight size={14} />
+								</a>
+							{/if}
 						</div>
 					</div>
 				</article>

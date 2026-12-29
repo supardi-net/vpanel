@@ -91,6 +91,8 @@ pub struct NginxSite {
     pub basic_auth: Vec<NginxBasicAuthRule>,
     #[serde(default)]
     pub redirects: Vec<NginxRedirectRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -846,8 +848,97 @@ fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+fn discover_external_plugin_vhosts(
+    conf_dir: &Path,
+    certs_dir: &Path,
+    existing: &[NginxSite],
+) -> Vec<NginxSite> {
+    let Ok(entries) = fs::read_dir(conf_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(domain) = name
+            .strip_prefix("vpanel-php-")
+            .and_then(|s| s.strip_suffix(".conf"))
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        else {
+            continue;
+        };
+        if existing.iter().any(|s| s.domain.eq_ignore_ascii_case(domain)) {
+            continue;
+        }
+        let body = fs::read_to_string(entry.path()).unwrap_or_default();
+        let ssl_enabled = body.contains("listen 443 ssl");
+        let hsts = body.contains("Strict-Transport-Security");
+        let waf_enabled = body.contains("location = /xmlrpc.php") || body.contains("deny all;");
+        let fpm_sock = body
+            .lines()
+            .find_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("fastcgi_pass ")
+                    .map(|rest| rest.trim_end_matches(';').trim().to_string())
+            })
+            .unwrap_or_else(|| "unix:/run/php/php8.2-fpm.sock".to_string());
+        let doc_root = body.lines().find_map(|l| {
+            let t = l.trim();
+            t.strip_prefix("root ")
+                .map(|rest| rest.trim_end_matches(';').trim().to_string())
+        });
+        let upstream = match doc_root {
+            Some(r) => format!("{fpm_sock} ({r})"),
+            None => fpm_sock,
+        };
+
+        let mut site = NginxSite {
+            id: format!("php-vhost-{domain}"),
+            domain: domain.to_string(),
+            site_type: "php-fpm".to_string(),
+            upstream,
+            ssl: NginxSslConfig {
+                enabled: ssl_enabled,
+                provider: if ssl_enabled {
+                    "custom".to_string()
+                } else {
+                    "none".to_string()
+                },
+                expires_days: if ssl_enabled { 90 } else { 0 },
+                force_https: ssl_enabled,
+                hsts,
+                http3: false,
+                issuer: None,
+                tls_status: None,
+                tls_error: None,
+                matched_san: None,
+                cert_path: None,
+                checked_at: None,
+            },
+            security: NginxSiteSecurity {
+                waf_enabled,
+                rate_limit_rps: 60,
+                security_headers: body.contains("X-Content-Type-Options"),
+                block_bad_bots: waf_enabled,
+            },
+            status: "active".to_string(),
+            traffic24h: "PHP-FPM".to_string(),
+            custom_directives: String::new(),
+            basic_auth: Vec::new(),
+            redirects: Vec::new(),
+            managed_by: Some("php-wordpress".to_string()),
+        };
+        inspect_site_tls(certs_dir, &mut site);
+        found.push(site);
+    }
+    found.sort_by(|a, b| a.domain.cmp(&b.domain));
+    found
+}
+
 async fn health_handler(State(state): State<AppState>) -> Json<HealthReply> {
-    let count = state.inner.read().map(|g| g.sites.len()).unwrap_or(0);
+    let owned = state.inner.read().map(|g| g.sites.clone()).unwrap_or_default();
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &owned);
+    let count = owned.len() + extra.len();
     let nginx_installed = if state.skip_nginx_exec {
         false
     } else {
@@ -872,6 +963,8 @@ async fn state_handler(State(state): State<AppState>) -> Json<NginxStateData> {
     for site in &mut data.sites {
         inspect_site_tls(&state.certs_dir, site);
     }
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &data.sites);
+    data.sites.extend(extra);
     Json(data)
 }
 
@@ -884,6 +977,8 @@ async fn list_sites_handler(State(state): State<AppState>) -> Json<Vec<NginxSite
     for site in &mut sites {
         inspect_site_tls(&state.certs_dir, site);
     }
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &sites);
+    sites.extend(extra);
     Json(sites)
 }
 
@@ -900,6 +995,8 @@ async fn check_tls_handler(State(state): State<AppState>) -> Json<NginxStateData
         guard.sites = data.sites.clone();
     }
     state.persist();
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &data.sites);
+    data.sites.extend(extra);
     Json(data)
 }
 
@@ -1009,6 +1106,7 @@ async fn create_site_handler(
         custom_directives: String::new(),
         basic_auth: Vec::new(),
         redirects: Vec::new(),
+        managed_by: None,
     };
     inspect_site_tls(&state.certs_dir, &mut site);
 
@@ -1161,6 +1259,16 @@ async fn delete_site_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
+    if id.starts_with("php-vhost-") {
+        return (
+            StatusCode::CONFLICT,
+            Json(ApiError {
+                ok: false,
+                message: "This vhost is managed by PHP & WordPress Toolkit — remove it from /plugins/php-wordpress.".to_string(),
+            }),
+        )
+            .into_response();
+    }
     let removed = state.inner.write().ok().and_then(|mut g| {
         let pos = g.sites.iter().position(|s| s.id == id || s.domain == id)?;
         Some(g.sites.remove(pos))

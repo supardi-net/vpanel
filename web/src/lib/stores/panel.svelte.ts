@@ -5550,6 +5550,7 @@ class PanelStore {
 			if (res.dbProvisioned) {
 				void this.ensurePluginData('mariadb-db', { serverId, force: true });
 			}
+			void this.ensurePluginData('nginx-proxy', { serverId, force: true });
 			this.logActivity(
 				serverId,
 				'plugin',
@@ -5653,6 +5654,7 @@ class PanelStore {
 				if (fresh) {
 					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
 				}
+				void this.ensurePluginData('nginx-proxy', { serverId, force: true });
 				toastStore.push(`Staging ready at ${res.stagingDomain ?? `staging.${target.domain}`}`, {
 					description: res.message,
 					tone: 'ok'
@@ -5751,6 +5753,7 @@ class PanelStore {
 				if (fresh) {
 					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
 				}
+				void this.ensurePluginData('nginx-proxy', { serverId, force: true });
 				toastStore.push('PHP/WordPress site removed', { description: res.message, tone: 'warn' });
 			});
 			return;

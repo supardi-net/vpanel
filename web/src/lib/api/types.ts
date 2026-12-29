@@ -480,7 +480,8 @@ export interface MailServerData {
 export interface NginxSite {
 	id: string;
 	domain: string;
-	type: 'reverse-proxy' | 'static' | 'load-balancer';
+	type: 'reverse-proxy' | 'static' | 'load-balancer' | 'php-fpm';
+	managedBy?: string;
 	upstream: string;
 	ssl: {
 		enabled: boolean;
