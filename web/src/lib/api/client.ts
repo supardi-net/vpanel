@@ -11,6 +11,7 @@ import type {
 	DnsZone,
 	DockerData,
 	DockerSecurityConfig,
+	Fail2BanData,
 	FileEntry,
 	FirewallRule,
 	FtpAccount,
@@ -36,6 +37,7 @@ import type {
 	PostgresData,
 	PowerDnsConfig,
 	PowerDnsData,
+	RedisData,
 	S3BackupData,
 	SshKey,
 	SystemMailerConfig,
@@ -5039,5 +5041,285 @@ export async function deleteLiveDockerStack(
 		};
 	} catch {
 		return { ok: false, message: 'Network error removing Compose stack' };
+	}
+}
+
+// ---------- Official Sidecar #7 & #8: Fail2Ban Shield (`fail2ban-shield`) & Redis Cache (`redis-cache`) ----------
+
+export async function fetchLiveRedisState(
+	base: string,
+	nodeId?: string
+): Promise<RedisData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as RedisData;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveRedisConfig(
+	base: string,
+	patch: Partial<
+		Pick<
+			RedisData,
+			'maxMemoryMb' | 'evictionPolicy' | 'persistenceMode' | 'disableDefaultUser' | 'bindLocalhostOnly'
+		>
+	>,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/config`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Redis config applied' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating Redis config' };
+	}
+}
+
+export async function createLiveRedisAclUser(
+	base: string,
+	payload: { username: string; keyPattern: string; permissions: string; password?: string },
+	nodeId?: string
+): Promise<{ ok: boolean; password?: string; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/acl`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			password?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			password: data.password,
+			message: data.message ?? (res.ok ? 'ACL user created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating Redis ACL user' };
+	}
+}
+
+export async function deleteLiveRedisAclUser(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/acl/${encodeURIComponent(id)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'ACL user removed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing Redis ACL user' };
+	}
+}
+
+export async function triggerLiveRedisBgSave(
+	base: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/bgsave`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'BGSAVE started' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error triggering Redis BGSAVE' };
+	}
+}
+
+export async function flushLiveRedisCache(base: string, nodeId?: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/redis-cache/proxy/flush`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Redis flushed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error flushing Redis cache' };
+	}
+}
+
+export async function fetchLiveFail2BanState(
+	base: string,
+	nodeId?: string
+): Promise<Fail2BanData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as Fail2BanData;
+	} catch {
+		return null;
+	}
+}
+
+export async function applyLiveFail2BanPreset(
+	base: string,
+	preset: Fail2BanData['preset'],
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/preset`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ preset })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Preset applied' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error applying Fail2Ban preset' };
+	}
+}
+
+export async function toggleLiveFail2BanJail(
+	base: string,
+	jailId: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/jails/${encodeURIComponent(jailId)}/toggle`,
+			{ method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Jail toggled' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error toggling Fail2Ban jail' };
+	}
+}
+
+export async function updateLiveFail2BanJail(
+	base: string,
+	jailId: string,
+	patch: { maxRetry: number; findTimeMins: number; banTimeMins: number },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/jails/${encodeURIComponent(jailId)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Jail updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating Fail2Ban jail' };
+	}
+}
+
+export async function banLiveFail2BanIp(
+	base: string,
+	payload: { ip: string; jail: string; expiresIn: string },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/bans`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'IP banned' : `Ban failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error banning IP' };
+	}
+}
+
+export async function unbanLiveFail2BanIp(
+	base: string,
+	banId: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/bans/${encodeURIComponent(banId)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'IP unbanned' : `Unban failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error unbanning IP' };
+	}
+}
+
+export async function updateLiveFail2BanIgnoreIps(
+	base: string,
+	ignoreIps: string[],
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/fail2ban-shield/proxy/allowlist`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ ignoreIps })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Allowlist updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating Fail2Ban allowlist' };
 	}
 }

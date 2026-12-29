@@ -10,6 +10,8 @@ members = [
     "crates/vpanel-plugin-backup",
     "crates/vpanel-plugin-mail",
     "crates/vpanel-plugin-dns",
+    "crates/vpanel-plugin-redis",
+    "crates/vpanel-plugin-fail2ban",
 ]
 
 [workspace.package]

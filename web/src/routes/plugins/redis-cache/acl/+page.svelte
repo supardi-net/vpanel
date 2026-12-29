@@ -55,7 +55,8 @@
 		panelStore.addRedisAclUser({
 			username,
 			keyPattern,
-			permissions
+			permissions,
+			password: generatedPassword
 		});
 		username = '';
 		keyPattern = '~app:*';

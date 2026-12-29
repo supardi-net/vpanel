@@ -282,39 +282,41 @@
 				<article class="vp-card flex flex-col justify-between p-5">
 					<div>
 						<div class="flex items-start justify-between gap-3">
-							<div class="flex items-center gap-3">
+							<div class="flex min-w-0 flex-1 items-center gap-3">
 								<div
 									class="flex size-10 shrink-0 items-center justify-center rounded-xl border"
 									style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--accent);"
 								>
 									<PluginIcon icon={plugin.icon} size={20} />
 								</div>
-								<div class="min-w-0">
-									<div class="flex items-center gap-1.5">
+								<div class="min-w-0 flex-1">
+									<div class="flex items-center gap-1.5 min-w-0">
 										<h3 class="truncate text-sm font-semibold">{plugin.name}</h3>
 										{#if plugin.verified}
-											<span title="Verified Ed25519 signature" style="color: var(--ok);">
+											<span class="shrink-0" title="Verified Ed25519 signature" style="color: var(--ok);">
 												<ShieldCheck size={14} />
 											</span>
 										{/if}
 									</div>
-									<p class="font-mono text-[11px]" style="color: var(--text-muted);">
+									<p class="truncate font-mono text-[11px]" style="color: var(--text-muted);">
 										v{plugin.version} · {plugin.author}
 									</p>
 								</div>
 							</div>
 
-							{#if plugin.status === 'installed'}
-								{#if plugin.enabled}
-									<Badge tone="ok" dot>{t('common.active')}</Badge>
+							<div class="shrink-0">
+								{#if plugin.status === 'installed'}
+									{#if plugin.enabled}
+										<Badge tone="ok" dot>{t('common.active')}</Badge>
+									{:else}
+										<Badge tone="warn">{t('common.disabled')}</Badge>
+									{/if}
+								{:else if isBusy(plugin)}
+									<Badge tone="info" dot>{t('common.working')}</Badge>
 								{:else}
-									<Badge tone="warn">{t('common.disabled')}</Badge>
+									<Badge tone="neutral">{t('common.available')}</Badge>
 								{/if}
-							{:else if isBusy(plugin)}
-								<Badge tone="info" dot>{t('common.working')}</Badge>
-							{:else}
-								<Badge tone="neutral">{t('common.available')}</Badge>
-							{/if}
+							</div>
 						</div>
 
 						<p class="mt-3 text-xs leading-relaxed" style="color: var(--text-secondary);">

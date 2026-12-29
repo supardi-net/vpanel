@@ -1205,6 +1205,8 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "s3-backup" => "vpanel-plugin-backup",
         "mail-suite" => "vpanel-plugin-mail",
         "powerdns" => "vpanel-plugin-dns",
+        "redis-cache" => "vpanel-plugin-redis",
+        "fail2ban-shield" => "vpanel-plugin-fail2ban",
         _ => return None,
     };
 

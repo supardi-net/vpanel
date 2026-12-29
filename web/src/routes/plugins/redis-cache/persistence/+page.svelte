@@ -2,7 +2,6 @@
 	import type { RedisData } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { toastStore } from '#lib/stores/toast.svelte';
 	import { CheckCircle2, HardDrive, Save } from '@lucide/svelte';
 
 	const mode = $derived(panelStore.redis.persistenceMode);
@@ -42,10 +41,7 @@
 	];
 
 	function triggerBgSave() {
-		toastStore.push('Background snapshot (BGSAVE) started', {
-			description: 'Writing dump.rdb to /var/lib/redis/dump.rdb',
-			tone: 'ok'
-		});
+		panelStore.triggerRedisBgSave();
 	}
 </script>
 

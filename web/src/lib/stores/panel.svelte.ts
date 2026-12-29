@@ -5,8 +5,10 @@ import {
 	addLivePgHbaRule,
 	addLiveSshKey,
 	appendLiveAuditLog,
+	applyLiveFail2BanPreset,
 	applyLiveOsUpdates,
 	applyLiveSecurityBaseline,
+	banLiveFail2BanIp,
 	checkLiveBackupVault,
 	connectLiveMetricsWs,
 	controlLiveDockerContainer,
@@ -26,6 +28,7 @@ import {
 	createLivePgBackup,
 	createLivePgDatabase,
 	createLivePgRole,
+	createLiveRedisAclUser,
 	createLiveSftpAccount,
 	createLiveUser,
 	deleteLiveAlertChannel,
@@ -45,6 +48,7 @@ import {
 	deleteLiveMailQueueItem,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
+	deleteLiveRedisAclUser,
 	deleteLiveSftpAccount,
 	deleteLiveSshKey,
 	dropLivePgDatabase,
@@ -61,6 +65,7 @@ import {
 	fetchLiveDeployWebhooks,
 	fetchLiveDnsState,
 	fetchLiveDockerState,
+	fetchLiveFail2BanState,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
 	fetchLiveMailState,
@@ -68,6 +73,7 @@ import {
 	fetchLiveOsUpdates,
 	fetchLivePlugins,
 	fetchLivePostgresState,
+	fetchLiveRedisState,
 	fetchLiveSecurityAudit,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
@@ -79,6 +85,7 @@ import {
 	fetchLiveSystemSummary,
 	fetchLiveUsers,
 	flushLiveMailQueue,
+	flushLiveRedisCache,
 	installLivePlugin,
 	issueLiveHostingSsoToken,
 	logoutLive,
@@ -107,6 +114,7 @@ import {
 	toggleLiveCronJob,
 	toggleLiveDeployWebhook,
 	toggleLiveDnsZoneSec,
+	toggleLiveFail2BanJail,
 	toggleLiveFirewallGlobal,
 	toggleLiveHostingTenantSuspend,
 	toggleLiveMailMailbox,
@@ -115,9 +123,13 @@ import {
 	toggleLiveSftpAccount,
 	toggleLiveUserStatus,
 	toggleLiveUserTotp,
+	triggerLiveRedisBgSave,
+	unbanLiveFail2BanIp,
 	uninstallLivePlugin,
 	updateLiveDnsConfig,
 	updateLiveDockerSecurity,
+	updateLiveFail2BanIgnoreIps,
+	updateLiveFail2BanJail,
 	updateLiveMailAntiSpam,
 	updateLiveMailDomainPolicy,
 	updateLiveMailSmtp,
@@ -125,6 +137,7 @@ import {
 	updateLiveNginxSite,
 	updateLivePgTuning,
 	updateLivePlugin,
+	updateLiveRedisConfig,
 	updateLiveSecurityPolicy,
 	updateLiveSettings,
 	verifyLiveMailDomainDns,
@@ -857,14 +870,22 @@ class PanelStore {
 				const localDnsActive = mergedLocalPlugins.some(
 					(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
 				);
-				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns] =
+				const localRedisActive = mergedLocalPlugins.some(
+					(p) => p.id === 'redis-cache' && p.status === 'installed' && p.enabled
+				);
+				const localFail2BanActive = mergedLocalPlugins.some(
+					(p) => p.id === 'fail2ban-shield' && p.status === 'installed' && p.enabled
+				);
+				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns, liveRedis, liveFail2Ban] =
 					await Promise.all([
 						localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
 						localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
 						localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
 						localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null),
 						localMailActive ? fetchLiveMailState(base) : Promise.resolve(null),
-						localDnsActive ? fetchLiveDnsState(base) : Promise.resolve(null)
+						localDnsActive ? fetchLiveDnsState(base) : Promise.resolve(null),
+						localRedisActive ? fetchLiveRedisState(base) : Promise.resolve(null),
+						localFail2BanActive ? fetchLiveFail2BanState(base) : Promise.resolve(null)
 					]);
 
 				const localNode: ServerNodeState = {
@@ -882,6 +903,8 @@ class PanelStore {
 					...(liveBackup ? { backup: liveBackup } : {}),
 					...(liveMail ? { mail: liveMail } : {}),
 					...(liveDns ? { powerdns: liveDns } : {}),
+					...(liveRedis ? { redis: liveRedis } : {}),
+					...(liveFail2Ban ? { fail2ban: liveFail2Ban } : {}),
 					...(liveSecurity ? { security: liveSecurity } : {}),
 					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 					...(liveMailer ? { mailer: liveMailer } : {}),
@@ -1051,15 +1074,23 @@ class PanelStore {
 		const dnsActive = (plugins ?? []).some(
 			(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
 		);
-		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns] = await Promise.all([
+		const redisActive = (plugins ?? []).some(
+			(p) => p.id === 'redis-cache' && p.status === 'installed' && p.enabled
+		);
+		const fail2banActive = (plugins ?? []).some(
+			(p) => p.id === 'fail2ban-shield' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns, liveRedis, liveFail2Ban] = await Promise.all([
 			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
 			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
 			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null),
 			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null),
 			mailActive ? fetchLiveMailState(base, nodeId) : Promise.resolve(null),
-			dnsActive ? fetchLiveDnsState(base, nodeId) : Promise.resolve(null)
+			dnsActive ? fetchLiveDnsState(base, nodeId) : Promise.resolve(null),
+			redisActive ? fetchLiveRedisState(base, nodeId) : Promise.resolve(null),
+			fail2banActive ? fetchLiveFail2BanState(base, nodeId) : Promise.resolve(null)
 		]);
-		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail || liveDns) {
+		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail || liveDns || liveRedis || liveFail2Ban) {
 			this.updateServer(serverId, (srv) => ({
 				...srv,
 				...(liveNginx ? { nginx: liveNginx } : {}),
@@ -1067,7 +1098,9 @@ class PanelStore {
 				...(livePostgres ? { postgres: livePostgres } : {}),
 				...(liveBackup ? { backup: liveBackup } : {}),
 				...(liveMail ? { mail: liveMail } : {}),
-				...(liveDns ? { powerdns: liveDns } : {})
+				...(liveDns ? { powerdns: liveDns } : {}),
+				...(liveRedis ? { redis: liveRedis } : {}),
+				...(liveFail2Ban ? { fail2ban: liveFail2Ban } : {})
 			}));
 		}
 	}
@@ -1434,6 +1467,18 @@ class PanelStore {
 			const liveDns = await fetchLiveDnsState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveDns) {
 				this.updateServer(serverId, (srv) => ({ ...srv, powerdns: liveDns }));
+			}
+		}
+		if (id === 'redis-cache' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveRedis = await fetchLiveRedisState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveRedis) {
+				this.updateServer(serverId, (srv) => ({ ...srv, redis: liveRedis }));
+			}
+		}
+		if (id === 'fail2ban-shield' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveF2b = await fetchLiveFail2BanState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveF2b) {
+				this.updateServer(serverId, (srv) => ({ ...srv, fail2ban: liveF2b }));
 			}
 		}
 		this.logActivity(
@@ -3595,6 +3640,17 @@ class PanelStore {
 
 	// ==================== REDIS IN-MEMORY CACHE ====================
 
+	private syncLiveRedis(serverId = this.activeServerId) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const base = this.liveApiBase;
+		const nodeId = this.liveNodeId(serverId);
+		void fetchLiveRedisState(base, nodeId).then((fresh) => {
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, redis: fresh }));
+			}
+		});
+	}
+
 	updateRedisConfig(
 		patch: Partial<
 			Pick<
@@ -3603,17 +3659,31 @@ class PanelStore {
 			>
 		>
 	) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			redis: { ...srv.redis, ...patch }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveRedisConfig(this.liveApiBase, patch, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? 'Redis configuration applied' : 'Redis config failed', {
+						description: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					});
+					this.syncLiveRedis(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push('Redis configuration applied', { tone: 'ok' });
 	}
 
-	addRedisAclUser(input: { username: string; keyPattern: string; permissions: string }) {
+	addRedisAclUser(input: { username: string; keyPattern: string; permissions: string; password?: string }) {
 		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
 		if (!clean) return;
+		const targetServerId = this.activeServerId;
 		const user: RedisAclUser = {
 			id: `racl-${Date.now()}`,
 			username: clean,
@@ -3627,30 +3697,103 @@ class PanelStore {
 			redis: { ...srv.redis, aclUsers: [user, ...srv.redis.aclUsers] }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void createLiveRedisAclUser(
+				this.liveApiBase,
+				{
+					username: clean,
+					keyPattern: user.keyPattern,
+					permissions: user.permissions,
+					password: input.password
+				},
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? `Redis ACL user "${clean}" created` : 'ACL creation rejected', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveRedis(targetServerId);
+			});
+			return;
+		}
 		toastStore.push(`Redis ACL user "${clean}" created`, { tone: 'ok' });
 	}
 
 	removeRedisAclUser(id: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			redis: { ...srv.redis, aclUsers: srv.redis.aclUsers.filter((u) => u.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveRedisAclUser(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? 'Redis ACL user removed' : 'Remove failed', {
+						description: res.message,
+						tone: res.ok ? 'info' : 'danger'
+					});
+					this.syncLiveRedis(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push('Redis ACL user removed', { tone: 'info' });
 	}
 
+	triggerRedisBgSave() {
+		const targetServerId = this.activeServerId;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void triggerLiveRedisBgSave(this.liveApiBase, this.liveNodeId(targetServerId)).then((res) => {
+				toastStore.push(res.ok ? 'Background snapshot (BGSAVE) started' : 'BGSAVE failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveRedis(targetServerId);
+			});
+			return;
+		}
+		toastStore.push('Background snapshot (BGSAVE) started', {
+			description: 'Writing dump.rdb to /var/lib/redis/dump.rdb',
+			tone: 'ok'
+		});
+	}
+
 	flushRedisCache() {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			redis: { ...srv.redis, totalKeys: 0, memoryUsedMb: 4 }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void flushLiveRedisCache(this.liveApiBase, this.liveNodeId(targetServerId)).then((res) => {
+				toastStore.push(res.ok ? 'Redis cache flushed' : 'Flush failed', {
+					description: res.message,
+					tone: res.ok ? 'warn' : 'danger'
+				});
+				this.syncLiveRedis(targetServerId);
+			});
+			return;
+		}
 		toastStore.push('Redis cache flushed', { tone: 'warn' });
 	}
 
 	// ==================== FAIL2BAN INTRUSION SHIELD ====================
 
+	private syncLiveFail2Ban(serverId = this.activeServerId) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const base = this.liveApiBase;
+		const nodeId = this.liveNodeId(serverId);
+		void fetchLiveFail2BanState(base, nodeId).then((fresh) => {
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, fail2ban: fresh }));
+			}
+		});
+	}
+
 	toggleFail2BanJail(jailId: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			fail2ban: {
@@ -3661,10 +3804,23 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLiveFail2BanJail(this.liveApiBase, jailId, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? 'Fail2Ban jail updated' : 'Jail toggle failed', {
+						description: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					});
+					this.syncLiveFail2Ban(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push('Fail2Ban jail updated', { tone: 'ok' });
 	}
 
 	applyFail2BanPreset(preset: Fail2BanData['preset']) {
+		const targetServerId = this.activeServerId;
 		const map: Record<string, { maxRetry: number; banTimeMins: number }> = {
 			standard: { maxRetry: 5, banTimeMins: 60 },
 			aggressive: { maxRetry: 3, banTimeMins: 240 },
@@ -3686,12 +3842,39 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void applyLiveFail2BanPreset(this.liveApiBase, preset, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? `Fail2Ban preset "${preset}" applied` : 'Preset failed', {
+						description: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					});
+					this.syncLiveFail2Ban(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push(`Fail2Ban preset "${preset}" applied`, { tone: 'ok' });
 	}
 
 	banIpManually(input: { ip: string; jail: string; expiresIn: string }) {
 		const ip = input.ip.trim();
 		if (!ip) return;
+		const targetServerId = this.activeServerId;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void banLiveFail2BanIp(
+				this.liveApiBase,
+				{ ip, jail: input.jail, expiresIn: input.expiresIn },
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? `Banned IP ${ip}` : 'Ban rejected', {
+					description: res.message,
+					tone: res.ok ? 'warn' : 'danger'
+				});
+				this.syncLiveFail2Ban(targetServerId);
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			fail2ban: {
@@ -3721,6 +3904,7 @@ class PanelStore {
 	unbanIp(id: string) {
 		const target = this.fail2ban.bannedIps.find((b) => b.id === id);
 		if (!target) return;
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			fail2ban: {
@@ -3739,19 +3923,47 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void unbanLiveFail2BanIp(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(res.ok ? `Unbanned IP ${target.ip}` : 'Unban failed', {
+						description: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					});
+					this.syncLiveFail2Ban(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push(`Unbanned IP ${target.ip}`, { tone: 'ok' });
 	}
 
 	updateFail2BanIgnoreIps(ignoreIps: string[]) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			fail2ban: { ...srv.fail2ban, ignoreIps }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveFail2BanIgnoreIps(
+				this.liveApiBase,
+				ignoreIps,
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? 'Fail2Ban allowlist updated' : 'Allowlist rejected', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveFail2Ban(targetServerId);
+			});
+			return;
+		}
 		toastStore.push('Fail2Ban allowlist updated', { tone: 'ok' });
 	}
 
 	updateFail2BanJail(jailId: string, patch: Partial<Fail2BanJail>) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			fail2ban: {
@@ -3760,6 +3972,25 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveFail2BanJail(
+				this.liveApiBase,
+				jailId,
+				{
+					maxRetry: patch.maxRetry ?? 5,
+					findTimeMins: patch.findTimeMins ?? 10,
+					banTimeMins: patch.banTimeMins ?? 60
+				},
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? 'Jail policy saved' : 'Jail update failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveFail2Ban(targetServerId);
+			});
+			return;
+		}
 		toastStore.push('Jail policy saved', { tone: 'ok' });
 	}
 

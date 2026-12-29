@@ -15,7 +15,9 @@ for pair in \
   "postgres-db:vpanel-plugin-postgres" \
   "s3-backup:vpanel-plugin-backup" \
   "mail-suite:vpanel-plugin-mail" \
-  "powerdns:vpanel-plugin-dns"; do
+  "powerdns:vpanel-plugin-dns" \
+  "redis-cache:vpanel-plugin-redis" \
+  "fail2ban-shield:vpanel-plugin-fail2ban"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"
@@ -120,6 +122,57 @@ if command -v pg_ctlcluster >/dev/null 2>&1; then
   if [[ -n "${PG_VER:-}" && -n "${PG_NAME:-}" ]]; then
     pg_ctlcluster "$PG_VER" "$PG_NAME" start >/dev/null 2>&1 || true
   fi
+fi
+
+# Start real local Redis 7 server (bound strictly to 127.0.0.1:6379) for vpanel-plugin-redis
+if command -v redis-server >/dev/null 2>&1; then
+  mkdir -p /var/lib/redis /run/redis
+  redis-server --daemonize yes --bind 127.0.0.1 --port 6379 --protected-mode yes \
+    --dir /var/lib/redis --maxmemory 256mb --maxmemory-policy allkeys-lru \
+    --slowlog-log-slower-than 10000 >/dev/null 2>&1 || true
+fi
+
+# Start real Fail2Ban daemon for vpanel-plugin-fail2ban (monitors real auth/nginx/mail logs)
+if command -v fail2ban-client >/dev/null 2>&1; then
+  mkdir -p /run/fail2ban /var/log/nginx /etc/fail2ban/jail.d
+  touch /var/log/auth.log /var/log/mail.log /var/log/dovecot.log /var/log/nginx/error.log /var/log/fail2ban.log
+  if [[ ! -f /etc/fail2ban/jail.d/99-vpanel.local ]]; then
+    cat > /etc/fail2ban/jail.d/99-vpanel.local <<'EOF'
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1
+backend = polling
+banaction = dummy
+
+[sshd]
+enabled = true
+maxretry = 5
+findtime = 10m
+bantime = 60m
+logpath = /var/log/auth.log
+
+[nginx-http-auth]
+enabled = true
+maxretry = 5
+findtime = 10m
+bantime = 60m
+logpath = /var/log/nginx/error.log
+
+[postfix-sasl]
+enabled = true
+maxretry = 5
+findtime = 10m
+bantime = 60m
+logpath = /var/log/mail.log
+
+[dovecot]
+enabled = true
+maxretry = 5
+findtime = 10m
+bantime = 60m
+logpath = /var/log/dovecot.log
+EOF
+  fi
+  fail2ban-client -x start >/dev/null 2>&1 || true
 fi
 
 # Configure & start real Postfix (SMTP :25/:587) + Dovecot (IMAP :143 + LMTP + SASL) + OpenDKIM (:8891)

@@ -21,14 +21,16 @@ COPY crates ./crates
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
-    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns && \
+    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban && \
     cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
     cp /src/target/release/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-postgres && \
     cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup && \
     cp /src/target/release/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-mail && \
-    cp /src/target/release/vpanel-plugin-dns /usr/local/bin/vpanel-plugin-dns
+    cp /src/target/release/vpanel-plugin-dns /usr/local/bin/vpanel-plugin-dns && \
+    cp /src/target/release/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-redis && \
+    cp /src/target/release/vpanel-plugin-fail2ban /usr/local/bin/vpanel-plugin-fail2ban
 
 # ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Official Sidecars ----------
 FROM rust:1-bookworm AS control-builder
@@ -39,14 +41,16 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
-    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns && \
+    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban && \
     cp /src/target/release/vpaneld /usr/local/bin/vpaneld && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
     cp /src/target/release/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-postgres && \
     cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup && \
     cp /src/target/release/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-mail && \
-    cp /src/target/release/vpanel-plugin-dns /usr/local/bin/vpanel-plugin-dns
+    cp /src/target/release/vpanel-plugin-dns /usr/local/bin/vpanel-plugin-dns && \
+    cp /src/target/release/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-redis && \
+    cp /src/target/release/vpanel-plugin-fail2ban /usr/local/bin/vpanel-plugin-fail2ban
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx/PG/Postfix/Dovecot) ----------
 FROM debian:bookworm-slim AS control-plane
@@ -59,6 +63,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     curl \
     dovecot-imapd \
     dovecot-lmtpd \
+    fail2ban \
     iproute2 \
     nano \
     nginx-light \
@@ -69,6 +74,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     postgresql \
     postgresql-contrib \
     procps \
+    redis-server \
     restic \
     rspamd \
     ufw \
@@ -85,6 +91,8 @@ COPY --from=control-builder /usr/local/bin/vpanel-plugin-postgres /usr/local/lib
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-backup /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-mail /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-dns /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-dns
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-redis /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-redis
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-fail2ban /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 COPY deploy/docker/entrypoint-control.sh /usr/local/bin/entrypoint-control.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh \
@@ -94,6 +102,8 @@ RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-dns \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-redis \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban \
     && /usr/local/bin/seed-sandbox.sh control-plane
 
 EXPOSE 80 443 8443 2083
@@ -113,6 +123,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     nginx-light \
     openssl \
     procps \
+    redis-server \
     restic \
     rspamd \
     ufw \
@@ -127,6 +138,8 @@ COPY --from=agent-builder /usr/local/bin/vpanel-plugin-postgres /usr/local/lib/v
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-backup /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-mail /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-dns /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-dns
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-redis /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-redis
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-fail2ban /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
@@ -135,6 +148,8 @@ RUN chmod +x /usr/local/bin/seed-sandbox.sh \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-dns \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-redis \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban \
     && /usr/local/bin/seed-sandbox.sh headless-agent
 
 EXPOSE 80 9443
