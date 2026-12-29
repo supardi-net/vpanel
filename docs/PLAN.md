@@ -35,7 +35,8 @@ Tujuan: Menyelesaikan antarmuka pengguna modern, responsif, dan terstruktur penu
 - [x] **Cron Jobs**: Daftar cron schedule, preset ekspresi, modal tambah job, run now
 - [x] **Users & SSH Keys**: Manajemen user, role akses, tambah/hapus SSH public keys
 - [x] **Firewall**: Status firewall, aturan port/protokol/source, modal tambah rule, quick presets
-- [x] **Security Center & Live CIS/OWASP Audit (`/security`)**: Skor keamanan 0–100 real-time (host + seluruh plugin aktif), 1-Klik Fix & Apply Enterprise Baseline, kontrol SSH/OS hardening (`unattended-upgrades`, `sysctl`, key-only SSH) serta Panel 2FA & IP/VPN Allowlist
+- [x] **Security Center & Live CIS/OWASP Audit (`/security`)**: Skor keamanan 0–100 real-time (host + seluruh plugin aktif + Trivy Docker Image CVE), 1-Klik Fix & Apply Enterprise Baseline, kontrol SSH/OS hardening (`unattended-upgrades`, `sysctl`, key-only SSH) serta Panel 2FA & IP/VPN Allowlist
+- [x] **Phase 1.5 Enterprise Core Polish**: Halaman **Login 2FA/Passkey (`/login`)**, **Command Palette (`Ctrl+K`)**, **Immutable Audit Logs (`/audit`)** + export CSV/JSON, **Alert Channels (`/settings/notifications`)**, **Firewall Anti-Lockout**, **Sessions & Scoped API Tokens**, **File Manager `chmod`/Upload/Download**, **OS CVE Updates (`apt`/`dnf`)**, dan **Cron Execution Logs**
 - [x] **Multi-Server Fleet (`/servers`) & Server Switcher**: Kelola banyak VPS node dengan state plugin/service/firewall/cron terisolasi per node + modal koneksi node baru (mTLS Agent / SSH Tunnel)
 - [x] **i18n Multibahasa (Default English + Indonesian)**: Kamus type-safe di `web/src/lib/i18n/` dengan penggantian bahasa di Settings
 - [x] **Settings Terkategori**: Navigasi kiri dengan sub-route terpisah (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`)

@@ -15,6 +15,8 @@
 		Plus,
 		Puzzle,
 		Server,
+		ShieldAlert,
+		ShieldCheck,
 		Terminal
 	} from '@lucide/svelte';
 
@@ -67,6 +69,75 @@
 				</a>
 			</div>
 		</div>
+	</section>
+
+	<!-- Security Posture & OS Security Patches Strip -->
+	<section class="grid grid-cols-1 gap-3 md:grid-cols-2">
+		<a
+			href="/security"
+			class="vp-card flex items-center justify-between gap-4 p-4 transition-colors hover:border-[var(--border-strong)]"
+		>
+			<div class="flex items-center gap-3">
+				<div
+					class="flex size-10 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-bold"
+					style={panelStore.securityAudit.score >= 85
+						? 'background: var(--ok-soft); color: var(--ok);'
+						: 'background: var(--warn-soft); color: var(--warn);'}
+				>
+					{panelStore.securityAudit.grade}
+				</div>
+				<div>
+					<div class="flex items-center gap-2">
+						<span class="text-xs font-semibold">Security Posture Score</span>
+						<span class="font-mono text-xs font-semibold">
+							{panelStore.securityAudit.score}/100
+						</span>
+					</div>
+					<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+						{panelStore.securityAudit.failedCount === 0
+							? 'All CIS & OWASP baseline checks passed'
+							: `${panelStore.securityAudit.failedCount} check(s) need attention (${panelStore.securityAudit.criticalCount} critical)`}
+					</p>
+				</div>
+			</div>
+			<span class="text-xs font-medium shrink-0" style="color: var(--accent);">Audit →</span>
+		</a>
+
+		<a
+			href="/services"
+			class="vp-card flex items-center justify-between gap-4 p-4 transition-colors hover:border-[var(--border-strong)]"
+		>
+			<div class="flex items-center gap-3">
+				<div
+					class="flex size-10 shrink-0 items-center justify-center rounded-xl"
+					style={panelStore.pendingSecurityOsUpdatesCount > 0
+						? 'background: var(--warn-soft); color: var(--warn);'
+						: 'background: var(--ok-soft); color: var(--ok);'}
+				>
+					{#if panelStore.pendingSecurityOsUpdatesCount > 0}
+						<ShieldAlert size={18} />
+					{:else}
+						<ShieldCheck size={18} />
+					{/if}
+				</div>
+				<div>
+					<div class="flex items-center gap-2">
+						<span class="text-xs font-semibold">OS Security Patches (apt/dnf)</span>
+						<Badge tone={panelStore.pendingSecurityOsUpdatesCount > 0 ? 'warn' : 'ok'}>
+							{panelStore.pendingSecurityOsUpdatesCount > 0
+								? `${panelStore.pendingSecurityOsUpdatesCount} CVE`
+								: 'Up to date'}
+						</Badge>
+					</div>
+					<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+						{panelStore.osUpdates.length > 0
+							? `${panelStore.osUpdates.length} OS package update(s) ready (isolated from .vpkg plugins)`
+							: 'Kernel, OpenSSL, and OpenSSH are fully patched'}
+					</p>
+				</div>
+			</div>
+			<span class="text-xs font-medium shrink-0" style="color: var(--accent);">Manage →</span>
+		</a>
 	</section>
 
 	<!-- Live System Metrics -->

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import { page } from '$app/state';
+	import CommandPalette from '#lib/components/layout/CommandPalette.svelte';
 	import Sidebar from '#lib/components/layout/Sidebar.svelte';
 	import Topbar from '#lib/components/layout/Topbar.svelte';
 	import PageSkeleton from '#lib/components/ui/PageSkeleton.svelte';
@@ -15,6 +16,9 @@
 	let { children }: LayoutProps = $props();
 	let mobileMenuOpen = $state(false);
 	let desktopSidebarOpen = $state(true);
+	let paletteOpen = $state(false);
+
+	const isAuthPage = $derived(page.url.pathname === '/login');
 
 	$effect(() => {
 		i18n.init();
@@ -51,33 +55,45 @@
 
 <svelte:window
 	onkeydown={(e) => {
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+			e.preventDefault();
+			if (!isAuthPage) paletteOpen = !paletteOpen;
+			return;
+		}
 		if (e.key === 'Escape' && mobileMenuOpen) {
 			mobileMenuOpen = false;
 		}
 	}}
 />
 
-<div class="flex min-h-dvh w-full">
-	<Sidebar
-		desktopOpen={desktopSidebarOpen}
-		mobileOpen={mobileMenuOpen}
-		oncloseMobile={() => (mobileMenuOpen = false)}
-	/>
-
-	<div class="flex min-w-0 flex-1 flex-col">
-		<Topbar
-			desktopSidebarOpen={desktopSidebarOpen}
-			mobileMenuOpen={mobileMenuOpen}
-			ontoggleSidebar={toggleSidebar}
+{#if isAuthPage}
+	{@render children()}
+{:else}
+	<div class="flex min-h-dvh w-full">
+		<Sidebar
+			desktopOpen={desktopSidebarOpen}
+			mobileOpen={mobileMenuOpen}
+			oncloseMobile={() => (mobileMenuOpen = false)}
 		/>
-		<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
-			{#if panelStore.isLoadingNode}
-				<PageSkeleton variant={skeletonVariant} />
-			{:else}
-				{@render children()}
-			{/if}
-		</main>
+
+		<div class="flex min-w-0 flex-1 flex-col">
+			<Topbar
+				desktopSidebarOpen={desktopSidebarOpen}
+				mobileMenuOpen={mobileMenuOpen}
+				ontoggleSidebar={toggleSidebar}
+				onopenPalette={() => (paletteOpen = true)}
+			/>
+			<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
+				{#if panelStore.isLoadingNode}
+					<PageSkeleton variant={skeletonVariant} />
+				{:else}
+					{@render children()}
+				{/if}
+			</main>
+		</div>
 	</div>
-</div>
+
+	<CommandPalette open={paletteOpen} onclose={() => (paletteOpen = false)} />
+{/if}
 
 <ToastRegion />

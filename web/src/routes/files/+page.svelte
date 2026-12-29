@@ -6,20 +6,73 @@
 	import {
 		ArrowUp,
 		ChevronRight,
+		Download,
 		FileCode2,
 		FilePlus2,
 		Folder,
 		FolderPlus,
 		Save,
-		Trash2
+		Search,
+		Shield,
+		Trash2,
+		Upload
 	} from '@lucide/svelte';
 
 	let currentPath = $state('/etc/vpanel');
+	let searchQuery = $state('');
 	let editingFile = $state<FileEntry | null>(null);
 	let editorBuffer = $state('');
+	let chmodEntry = $state<FileEntry | null>(null);
+	let chmodPerm = $state('-rw-r--r--');
+	let chmodOwner = $state('root:root');
+	let uploadInputEl = $state<HTMLInputElement | null>(null);
 
 	let createModalType = $state<'file' | 'dir' | null>(null);
 	let newName = $state('');
+
+	const chmodPresets = [
+		{ label: '0644 · Standard Config File', perm: '-rw-r--r--' },
+		{ label: '0600 · Private Key / Secret', perm: '-rw-------' },
+		{ label: '0640 · Group Readable Log', perm: '-rw-r-----' },
+		{ label: '0755 · Executable / Public Dir', perm: '-rwxr-xr-x' },
+		{ label: '0750 · Private Dir', perm: 'drwxr-x---' }
+	];
+
+	function openChmod(entry: FileEntry) {
+		chmodEntry = entry;
+		chmodPerm = entry.permissions;
+		chmodOwner = entry.owner;
+	}
+
+	function saveChmod(e: SubmitEvent) {
+		e.preventDefault();
+		if (!chmodEntry) return;
+		panelStore.updateFilePermissions(chmodEntry.path, chmodPerm, chmodOwner);
+		chmodEntry = null;
+	}
+
+	function downloadEntry(entry: FileEntry) {
+		try {
+			const blob = new Blob([entry.content ?? ''], { type: 'text/plain' });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = entry.name;
+			a.click();
+			URL.revokeObjectURL(url);
+		} catch {
+			// headless fallback
+		}
+	}
+
+	async function handleFileUpload(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+		const text = await file.text();
+		panelStore.createFileOrDir(currentPath, file.name, 'file', text);
+		input.value = '';
+	}
 
 	const breadcrumbs = $derived.by(() => {
 		const parts = currentPath.split('/').filter(Boolean);
@@ -33,8 +86,10 @@
 	});
 
 	const entries = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
 		return panelStore.files
 			.filter((f) => f.parent === currentPath)
+			.filter((f) => (!q ? true : f.name.toLowerCase().includes(q)))
 			.sort((a, b) => {
 				if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
 				return a.name.localeCompare(b.name);
@@ -81,7 +136,21 @@
 			</p>
 		</div>
 
-		<div class="flex items-center gap-2">
+		<div class="flex flex-wrap items-center gap-2">
+			<input
+				bind:this={uploadInputEl}
+				type="file"
+				class="hidden"
+				onchange={(e) => void handleFileUpload(e)}
+			/>
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => uploadInputEl?.click()}
+			>
+				<Upload size={14} />
+				Upload
+			</button>
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary"
@@ -137,9 +206,25 @@
 			{/each}
 		</div>
 
-		<span class="font-mono text-xs" style="color: var(--text-muted);">
-			{t('files.itemsCount', { count: entries.length })}
-		</span>
+		<div class="flex items-center gap-3">
+			<div class="relative w-44 sm:w-56">
+				<Search
+					size={13}
+					class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+					style="color: var(--text-muted);"
+				/>
+				<input
+					type="search"
+					aria-label="Filter files in directory"
+					placeholder="Filter files..."
+					class="vp-input w-full py-1 pl-8 text-xs"
+					bind:value={searchQuery}
+				/>
+			</div>
+			<span class="font-mono text-xs whitespace-nowrap" style="color: var(--text-muted);">
+				{t('files.itemsCount', { count: entries.length })}
+			</span>
+		</div>
 	</div>
 
 	<!-- Files Table -->
@@ -202,6 +287,25 @@
 									<button
 										type="button"
 										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Permissions {entry.name}"
+										title="chmod / chown"
+										onclick={() => openChmod(entry)}
+									>
+										<Shield size={13} />
+									</button>
+									{#if entry.type === 'file'}
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1.5"
+											aria-label="Download {entry.name}"
+											onclick={() => downloadEntry(entry)}
+										>
+											<Download size={13} />
+										</button>
+									{/if}
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label="{t('common.delete')} {entry.name}"
 										onclick={() => panelStore.deleteFile(entry.path)}
@@ -217,6 +321,49 @@
 		</table>
 	</div>
 </div>
+
+<!-- Permissions (chmod / chown) Modal -->
+<Modal
+	open={chmodEntry !== null}
+	title={chmodEntry ? `Permissions — ${chmodEntry.name}` : 'Permissions'}
+	subtitle={chmodEntry ? chmodEntry.path : undefined}
+	onclose={() => (chmodEntry = null)}
+>
+	<form id="chmod-form" class="space-y-4" onsubmit={saveChmod}>
+		<div class="space-y-1.5">
+			<span class="block text-xs font-medium">Quick Security Presets</span>
+			<div class="flex flex-wrap gap-1.5">
+				{#each chmodPresets as p (p.perm)}
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary text-[11px]"
+						onclick={() => (chmodPerm = p.perm)}
+					>
+						{p.label}
+					</button>
+				{/each}
+			</div>
+		</div>
+		<div class="grid gap-3 sm:grid-cols-2">
+			<label class="block space-y-1 text-xs font-medium">
+				<span>POSIX Mode</span>
+				<input type="text" required class="vp-input w-full font-mono" bind:value={chmodPerm} />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Owner (user:group)</span>
+				<input type="text" required class="vp-input w-full font-mono" bind:value={chmodOwner} />
+			</label>
+		</div>
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (chmodEntry = null)}>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="chmod-form" class="vp-btn vp-btn-primary">
+			Apply chmod / chown
+		</button>
+	{/snippet}
+</Modal>
 
 <!-- Editor Modal -->
 <Modal

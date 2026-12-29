@@ -10,6 +10,7 @@
 		LayoutDashboard,
 		Plus,
 		Puzzle,
+		ScrollText,
 		Server,
 		Settings,
 		Shield,
@@ -51,6 +52,7 @@
 		{ href: '/users', labelKey: 'nav.users', icon: Users },
 		{ href: '/firewall', labelKey: 'nav.firewall', icon: Shield },
 		{ href: '/security', labelKey: 'nav.security', icon: ShieldCheck, badge: 'security' },
+		{ href: '/audit', labelKey: 'nav.audit', icon: ScrollText },
 		{ href: '/settings/general', labelKey: 'nav.settings', icon: Settings }
 	];
 

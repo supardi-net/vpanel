@@ -1,6 +1,9 @@
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
 	ActivityEvent,
+	AlertChannel,
+	ApiToken,
+	AuditLogEntry,
 	BackupPolicy,
 	BackupTarget,
 	CronJob,
@@ -25,6 +28,8 @@ import type {
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
+	OsPackageUpdate,
+	PanelSession,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
@@ -49,7 +54,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v11';
+const STORAGE_KEY = 'vpanel:mock-state:v12';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -136,6 +141,14 @@ class PanelStore {
 	settings = $derived<PanelSettings>(this.activeServer.settings);
 	activities = $derived<ActivityEvent[]>(this.activeServer.activities);
 	security = $derived<HostSecurityConfig>(this.activeServer.security);
+	sessions = $derived<PanelSession[]>(this.activeServer.sessions);
+	apiTokens = $derived<ApiToken[]>(this.activeServer.apiTokens);
+	auditLogs = $derived<AuditLogEntry[]>(this.activeServer.auditLogs);
+	osUpdates = $derived<OsPackageUpdate[]>(this.activeServer.osUpdates);
+	alertChannels = $derived<AlertChannel[]>(this.activeServer.alertChannels);
+	pendingSecurityOsUpdatesCount = $derived(
+		this.activeServer.osUpdates.filter((u) => u.isSecurityCve).length
+	);
 
 	securityAudit = $derived.by(() => {
 		const srv = this.activeServer;
@@ -490,9 +503,20 @@ class PanelStore {
 			message,
 			tone
 		};
+		const auditEntry: AuditLogEntry = {
+			id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+			timestamp: `${nowFull()}:00`,
+			actor,
+			sourceIp: '114.122.41.18',
+			category,
+			action: message,
+			target: this.servers.find((s) => s.id === serverId)?.system.hostname ?? serverId,
+			status: tone === 'danger' ? 'denied' : tone === 'warn' ? 'warn' : 'ok'
+		};
 		this.updateServer(serverId, (s) => ({
 			...s,
-			activities: [entry, ...s.activities].slice(0, 20)
+			activities: [entry, ...s.activities].slice(0, 20),
+			auditLogs: [auditEntry, ...s.auditLogs].slice(0, 100)
 		}));
 	}
 
@@ -2263,8 +2287,26 @@ class PanelStore {
 					: f
 			)
 		}));
+		this.logActivity(this.activeServerId, 'system', `Edited file ${path}`, 'info');
 		this.persist();
 		toastStore.push('File saved', { description: path, tone: 'ok' });
+	}
+
+	updateFilePermissions(path: string, permissions: string, owner: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			files: srv.files.map((f) =>
+				f.path === path ? { ...f, permissions, owner: owner.trim() || f.owner, modifiedAt: nowFull() } : f
+			)
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Updated permissions on ${path} (${permissions}, ${owner})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push('File permissions updated', { description: `${path} → ${permissions}`, tone: 'ok' });
 	}
 
 	deleteFile(path: string) {
@@ -2307,10 +2349,21 @@ class PanelStore {
 	runCronJobNow(id: string) {
 		const target = this.cronJobs.find((c) => c.id === id);
 		if (!target) return;
+		const durationMs = 180 + Math.floor(Math.random() * 620);
+		const output = `[${nowFull()}] Executing as ${target.user}: ${target.command}\n[${nowFull()}] Completed cleanly in ${durationMs}ms (exit code 0).`;
 		this.updateActive((srv) => ({
 			...srv,
 			cronJobs: srv.cronJobs.map((c) =>
-				c.id === id ? { ...c, lastRun: `Today, ${nowHHMM()}`, lastStatus: 'success' } : c
+				c.id === id
+					? {
+							...c,
+							lastRun: `Today, ${nowHHMM()}`,
+							lastStatus: 'success',
+							lastExitCode: 0,
+							lastDurationMs: durationMs,
+							lastOutput: output
+						}
+					: c
 			)
 		}));
 		this.logActivity(
@@ -2649,6 +2702,179 @@ class PanelStore {
 			description: `Hardened ${fixable.length} control(s). New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
 			tone: 'ok'
 		});
+	}
+
+	// ==================== ENTERPRISE AUTH, SESSIONS, TOKENS, OS UPDATES & ALERTS ====================
+
+	recordLoginEvent(method: 'passkey' | 'password-totp', username = 'supardi') {
+		const auditEntry: AuditLogEntry = {
+			id: `aud-${Date.now()}`,
+			timestamp: `${nowFull()}:00`,
+			actor: username,
+			sourceIp: '114.122.41.18',
+			category: 'auth',
+			action:
+				method === 'passkey'
+					? 'WebAuthn Passkey login verified'
+					: 'Password + 2FA TOTP login verified',
+			target: 'vPanel Control Plane',
+			status: 'ok'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			auditLogs: [auditEntry, ...srv.auditLogs].slice(0, 100)
+		}));
+		this.persist();
+		toastStore.push(`Signed in as ${username}`, {
+			description: method === 'passkey' ? 'Verified via hardware Passkey' : 'Verified via 2FA TOTP',
+			tone: 'ok'
+		});
+	}
+
+	toggleUser2FA(userId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			users: srv.users.map((u) =>
+				u.id === userId ? { ...u, twoFactorEnabled: !u.twoFactorEnabled } : u
+			)
+		}));
+		this.logActivity(this.activeServerId, 'security', 'Updated user 2FA enforcement status', 'ok');
+		this.persist();
+		toastStore.push('User 2FA status updated', { tone: 'ok' });
+	}
+
+	revokeSession(sessionId: string) {
+		const target = this.sessions.find((s) => s.id === sessionId);
+		if (!target || target.current) return;
+		this.updateActive((srv) => ({
+			...srv,
+			sessions: srv.sessions.filter((s) => s.id !== sessionId)
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Revoked browser session from ${target.ip} (${target.device})`,
+			'warn'
+		);
+		this.persist();
+		toastStore.push('Session revoked', { description: `${target.ip} signed out`, tone: 'warn' });
+	}
+
+	createApiToken(input: { name: string; scopes: string[]; expiresDays: number }) {
+		const cleanName = input.name.trim();
+		if (!cleanName) return null;
+		const chars = 'abcdef0123456789';
+		let rand = '';
+		for (let i = 0; i < 32; i += 1) {
+			rand += chars[Math.floor(Math.random() * chars.length)];
+		}
+		const secret = `vp_live_${rand}`;
+		const token: ApiToken = {
+			id: `tok-${Date.now()}`,
+			name: cleanName,
+			prefix: `vp_live_${rand.slice(0, 4)}...${rand.slice(-4)}`,
+			scopes: input.scopes.length > 0 ? input.scopes : ['metrics:read'],
+			createdAt: `Today, ${nowHHMM()}`,
+			lastUsed: 'Never',
+			expiresAt: `${input.expiresDays} days`
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			apiTokens: [token, ...srv.apiTokens]
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Issued scoped API token "${cleanName}" (${token.scopes.join(', ')})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`API token "${cleanName}" created`, { tone: 'ok' });
+		return { token, secret };
+	}
+
+	revokeApiToken(id: string) {
+		const target = this.apiTokens.find((t) => t.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			apiTokens: srv.apiTokens.filter((t) => t.id !== id)
+		}));
+		this.logActivity(this.activeServerId, 'security', `Revoked API token "${target.name}"`, 'warn');
+		this.persist();
+		toastStore.push(`Revoked token "${target.name}"`, { tone: 'warn' });
+	}
+
+	applyOsSecurityUpdates(onlySecurity = true) {
+		const matching = this.osUpdates.filter((u) => (onlySecurity ? u.isSecurityCve : true));
+		if (matching.length === 0) return;
+		this.updateActive((srv) => ({
+			...srv,
+			osUpdates: onlySecurity ? srv.osUpdates.filter((u) => !u.isSecurityCve) : []
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Applied ${matching.length} OS package update(s): ${matching.map((u) => u.pkg).join(', ')}`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Applied ${matching.length} OS update(s)`, {
+			description: 'Security patches installed via apt without touching vPanel .vpkg plugins.',
+			tone: 'ok'
+		});
+	}
+
+	addAlertChannel(input: { name: string; type: AlertChannel['type']; target: string; events: string[] }) {
+		if (!input.name.trim() || !input.target.trim()) return;
+		const next: AlertChannel = {
+			id: `alrt-${Date.now()}`,
+			name: input.name.trim(),
+			type: input.type,
+			target: input.target.trim(),
+			enabled: true,
+			events: input.events.length > 0 ? input.events : ['server.offline', 'security.critical_cve']
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			alertChannels: [next, ...srv.alertChannels]
+		}));
+		this.logActivity(this.activeServerId, 'system', `Added alert channel "${next.name}" (${next.type})`, 'ok');
+		this.persist();
+		toastStore.push(`Alert channel "${next.name}" added`, { tone: 'ok' });
+	}
+
+	toggleAlertChannel(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			alertChannels: srv.alertChannels.map((c) => (c.id === id ? { ...c, enabled: !c.enabled } : c))
+		}));
+		this.persist();
+	}
+
+	testAlertChannel(id: string) {
+		const target = this.alertChannels.find((c) => c.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			alertChannels: srv.alertChannels.map((c) =>
+				c.id === id ? { ...c, lastTested: `Today, ${nowHHMM()}` } : c
+			)
+		}));
+		this.persist();
+		toastStore.push(`Test alert sent to ${target.name}`, {
+			description: `Delivered via ${target.type.toUpperCase()} (${target.target})`,
+			tone: 'ok'
+		});
+	}
+
+	removeAlertChannel(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			alertChannels: srv.alertChannels.filter((c) => c.id !== id)
+		}));
+		this.persist();
+		toastStore.push('Alert channel removed', { tone: 'info' });
 	}
 
 	// ==================== SETTINGS & RESET ====================

@@ -4,7 +4,7 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Plus, Power, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/svelte';
+	import { Lock, Plus, Power, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let port = $state('');
@@ -29,6 +29,12 @@
 		},
 		{ label: 'DNS (53)', port: '53', protocol: 'any' as const, comment: 'Authoritative DNS' }
 	];
+
+	function isAntiLockoutProtected(rule: FirewallRule): boolean {
+		const ports = rule.port.split(',').map((p) => p.trim());
+		const panelPortStr = String(panelStore.settings.panelPort);
+		return rule.action === 'allow' && (ports.includes('22') || ports.includes(panelPortStr));
+	}
 
 	function handleAdd(e: SubmitEvent) {
 		e.preventDefault();
@@ -79,6 +85,17 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs font-mono"
+					onclick={() =>
+						panelStore.updateSettings({
+							defaultInboundPolicy:
+								panelStore.settings.defaultInboundPolicy === 'deny' ? 'allow' : 'deny'
+						})}
+				>
+					Default: {panelStore.settings.defaultInboundPolicy.toUpperCase()}
+				</button>
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary"
@@ -153,6 +170,9 @@
 						<td>
 							<div class="flex flex-wrap items-center gap-2 text-xs">
 								<span>{rule.comment}</span>
+								{#if isAntiLockoutProtected(rule)}
+									<Badge tone="ok">Anti-Lockout Protected</Badge>
+								{/if}
 								{#if rule.managedByPlugin}
 									<Badge tone="accent">Plugin: {rule.managedByPlugin}</Badge>
 								{/if}
@@ -160,23 +180,33 @@
 						</td>
 						<td>
 							<div class="flex items-center justify-end gap-1">
-								<button
-									type="button"
-									class="vp-btn vp-btn-ghost p-1.5"
-									aria-label="Toggle rule {rule.port}"
-									onclick={() => panelStore.toggleFirewallRule(rule.id)}
-								>
-									<Power size={14} />
-								</button>
-								<button
-									type="button"
-									class="vp-btn vp-btn-ghost p-1.5"
-									style="color: var(--danger);"
-									aria-label="{t('common.delete')} rule {rule.port}"
-									onclick={() => panelStore.deleteFirewallRule(rule.id)}
-								>
-									<Trash2 size={14} />
-								</button>
+								{#if isAntiLockoutProtected(rule)}
+									<span
+										class="inline-flex items-center gap-1 px-2 py-1 text-[11px]"
+										style="color: var(--text-muted);"
+										title="Protected so you cannot lock yourself out of SSH or vPanel"
+									>
+										<Lock size={12} /> Locked
+									</span>
+								{:else}
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Toggle rule {rule.port}"
+										onclick={() => panelStore.toggleFirewallRule(rule.id)}
+									>
+										<Power size={14} />
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										style="color: var(--danger);"
+										aria-label="{t('common.delete')} rule {rule.port}"
+										onclick={() => panelStore.deleteFirewallRule(rule.id)}
+									>
+										<Trash2 size={14} />
+									</button>
+								{/if}
 							</div>
 						</td>
 					</tr>

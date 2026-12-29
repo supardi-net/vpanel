@@ -3,15 +3,16 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { themeStore } from '#lib/stores/theme.svelte';
-	import { Menu, Moon, PanelLeftClose, PanelLeftOpen, Server, Sun } from '@lucide/svelte';
+	import { Command, Menu, Moon, PanelLeftClose, PanelLeftOpen, Server, Sun } from '@lucide/svelte';
 
 	interface Props {
 		desktopSidebarOpen: boolean;
 		mobileMenuOpen: boolean;
 		ontoggleSidebar: () => void;
+		onopenPalette?: () => void;
 	}
 
-	let { desktopSidebarOpen, mobileMenuOpen, ontoggleSidebar }: Props = $props();
+	let { desktopSidebarOpen, mobileMenuOpen, ontoggleSidebar, onopenPalette }: Props = $props();
 
 	const pageTitle = $derived.by(() => {
 		const path = page.url.pathname;
@@ -29,6 +30,7 @@
 		if (path.startsWith('/users')) return t('nav.users');
 		if (path.startsWith('/firewall')) return t('nav.firewall');
 		if (path.startsWith('/security')) return t('nav.security');
+		if (path.startsWith('/audit')) return t('nav.audit');
 		if (path.startsWith('/settings')) return t('nav.settings');
 		return 'vPanel';
 	});
@@ -74,6 +76,19 @@
 	</div>
 
 	<div class="flex items-center gap-2">
+		<!-- Quick Command Palette Trigger (Ctrl+K) -->
+		{#if onopenPalette}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary hidden items-center gap-1.5 px-2.5 py-1 text-xs sm:inline-flex"
+				aria-label="Open Command Palette (Ctrl+K)"
+				onclick={onopenPalette}
+			>
+				<Command size={13} />
+				<span class="font-mono text-[11px]" style="color: var(--text-muted);">Ctrl K</span>
+			</button>
+		{/if}
+
 		<!-- Server Status Pill -->
 		<div
 			class="hidden items-center gap-2 rounded-full border px-2.5 py-1 text-xs md:flex"

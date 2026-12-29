@@ -135,4 +135,35 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		).toBe(true);
 		expect(panelStore.securityAudit.criticalCount).toBe(0);
 	});
+
+	it('manages enterprise core features: API tokens, sessions, OS CVE patches, alerts, and chmod', () => {
+		const res = panelStore.createApiToken({
+			name: 'Terraform CI',
+			scopes: ['metrics:read', 'docker:deploy'],
+			expiresDays: 90
+		});
+		expect(res?.secret).toMatch(/^vp_live_/);
+		expect(panelStore.apiTokens.some((t) => t.name === 'Terraform CI')).toBe(true);
+
+		const sesBefore = panelStore.sessions.length;
+		panelStore.revokeSession('ses-2');
+		expect(panelStore.sessions.length).toBe(sesBefore - 1);
+
+		expect(panelStore.pendingSecurityOsUpdatesCount).toBeGreaterThan(0);
+		panelStore.applyOsSecurityUpdates(true);
+		expect(panelStore.pendingSecurityOsUpdatesCount).toBe(0);
+
+		panelStore.updateFilePermissions('/etc/vpanel/config.toml', '-rw-------', 'root:root');
+		expect(
+			panelStore.files.find((f) => f.path === '/etc/vpanel/config.toml')?.permissions
+		).toBe('-rw-------');
+
+		panelStore.addAlertChannel({
+			name: 'PagerDuty Webhook',
+			type: 'webhook',
+			target: 'https://events.pagerduty.com/v2/enqueue',
+			events: ['server.offline']
+		});
+		expect(panelStore.alertChannels.some((c) => c.name === 'PagerDuty Webhook')).toBe(true);
+	});
 });

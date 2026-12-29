@@ -196,6 +196,9 @@ export interface CronJob {
 	lastRun: string;
 	lastStatus: 'success' | 'failed' | 'never';
 	nextRun: string;
+	lastExitCode?: number;
+	lastDurationMs?: number;
+	lastOutput?: string;
 }
 
 export interface PanelUser {
@@ -208,6 +211,60 @@ export interface PanelUser {
 	sudo: boolean;
 	lastLogin: string;
 	status: 'active' | 'locked';
+	twoFactorEnabled?: boolean;
+	passkeyCount?: number;
+}
+
+export interface PanelSession {
+	id: string;
+	username: string;
+	ip: string;
+	location: string;
+	device: string;
+	createdAt: string;
+	lastActive: string;
+	current?: boolean;
+}
+
+export interface ApiToken {
+	id: string;
+	name: string;
+	prefix: string;
+	scopes: string[];
+	createdAt: string;
+	lastUsed: string;
+	expiresAt: string;
+}
+
+export interface AuditLogEntry {
+	id: string;
+	timestamp: string;
+	actor: string;
+	sourceIp: string;
+	category: 'security' | 'plugin' | 'service' | 'system' | 'auth';
+	action: string;
+	target: string;
+	status: 'ok' | 'warn' | 'denied';
+}
+
+export interface OsPackageUpdate {
+	id: string;
+	pkg: string;
+	currentVersion: string;
+	candidateVersion: string;
+	isSecurityCve: boolean;
+	cveId?: string;
+	sizeKb: number;
+}
+
+export interface AlertChannel {
+	id: string;
+	name: string;
+	type: 'telegram' | 'slack' | 'discord' | 'webhook' | 'email';
+	target: string;
+	enabled: boolean;
+	events: string[];
+	lastTested?: string;
 }
 
 export interface SshKey {
@@ -732,6 +789,11 @@ export interface ServerNodeState {
 	sshKeys: SshKey[];
 	firewallRules: FirewallRule[];
 	security: HostSecurityConfig;
+	sessions: PanelSession[];
+	apiTokens: ApiToken[];
+	auditLogs: AuditLogEntry[];
+	osUpdates: OsPackageUpdate[];
+	alertChannels: AlertChannel[];
 	settings: PanelSettings;
 	activities: ActivityEvent[];
 }

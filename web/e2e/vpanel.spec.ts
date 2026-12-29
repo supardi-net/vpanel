@@ -11,9 +11,11 @@ const CORE_ROUTES = [
 	{ path: '/users', heading: 'Users & SSH' },
 	{ path: '/firewall', heading: 'Firewall' },
 	{ path: '/security', heading: 'Security Audit' },
+	{ path: '/audit', heading: 'Audit Logs' },
 	{ path: '/settings/general', heading: 'Settings' },
 	{ path: '/settings/appearance', heading: 'Settings' },
 	{ path: '/settings/plugins', heading: 'Settings' },
+	{ path: '/settings/notifications', heading: 'Settings' },
 	{ path: '/settings/advanced', heading: 'Settings' }
 ];
 
@@ -470,5 +472,80 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			':1.23.16-alpine'
 		);
 		await expect(page.locator('tr', { hasText: 'louislam/uptime-kuma' })).toContainText('Clean');
+	});
+
+	test('enterprise core phase 1.5: Login Passkey, Ctrl+K Palette, Audit Logs, Alerts, Firewall Guard, Sessions/Tokens, chmod, OS CVEs & Cron Logs', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+		});
+
+		// 1. Zero-Trust Login Screen (/login) -> Passkey 1-click sign-in
+		await page.goto('/login');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+		await expect(page.getByRole('heading', { name: /Sign in to vPanel/i })).toBeVisible();
+		await page.getByRole('button', { name: /Sign in with Passkey/i }).click();
+		await expect(page).toHaveURL(/\/$/);
+		await expect(page.getByText('Security Posture Score')).toBeVisible();
+
+		// 2. Command Palette (Ctrl+K) -> jump to Global Audit Logs
+		await page.keyboard.press('Control+k');
+		const palette = page.locator('dialog[open]');
+		await expect(palette).toBeVisible();
+		await palette.getByLabel(/Search commands/i).fill('Global Audit');
+		await palette.getByRole('button', { name: /Global Audit Logs/i }).click();
+		await expect(page).toHaveURL(/\/audit$/);
+		await expect(page.getByText('WebAuthn Passkey login verified')).toBeVisible();
+
+		// 3. Alert Channels & Webhooks (/settings/notifications)
+		await page.goto('/settings/notifications');
+		await page.getByRole('button', { name: /Add Channel/i }).click();
+		const alertDialog = page.locator('dialog[open]');
+		await alertDialog.getByPlaceholder('SRE Slack #alerts').fill('Ops Slack');
+		await alertDialog
+			.getByPlaceholder('https://hooks.slack.com/services/...')
+			.fill('https://hooks.slack.com/services/T00/B00/XXXX');
+		await alertDialog.getByRole('button', { name: /Save Channel/i }).click();
+		await expect(page.getByText('Ops Slack', { exact: true })).toBeVisible();
+
+		// 4. Firewall Anti-Lockout Guard
+		await page.goto('/firewall');
+		await expect(page.locator('tr', { hasText: '22/tcp' })).toContainText('Anti-Lockout Protected');
+
+		// 5. Users: Sessions Revoke & Scoped API Token Generation
+		await page.goto('/users');
+		await page.getByRole('tab', { name: /Sessions & API Tokens/i }).click();
+		await page.getByRole('button', { name: /Create API Token/i }).click();
+		const tokDialog = page.locator('dialog[open]');
+		await tokDialog.getByPlaceholder('Terraform CI Runner').fill('Deploy Bot');
+		await tokDialog.getByRole('button', { name: /Generate Token/i }).click();
+		await expect(tokDialog).toContainText('Copy your API token now');
+		await tokDialog.getByRole('button', { name: /^Done$/i }).click();
+		await expect(page.getByText('Deploy Bot', { exact: true })).toBeVisible();
+
+		// 6. File Manager: chmod / chown modal
+		await page.goto('/files');
+		await page.getByRole('button', { name: 'Permissions config.toml' }).click();
+		const chmodDialog = page.locator('dialog[open]');
+		await chmodDialog.getByRole('button', { name: /0600/i }).click();
+		await chmodDialog.getByRole('button', { name: /Apply chmod/i }).click();
+		await expect(page.locator('tr', { hasText: 'config.toml' })).toContainText('-rw-------');
+
+		// 7. Services: OS Security CVE Updates (isolated from .vpkg)
+		await page.goto('/services');
+		await page.getByRole('tab', { name: /OS Security Updates/i }).click();
+		await page.getByRole('button', { name: /Apply Security CVEs Only/i }).click();
+		await expect(page.getByRole('button', { name: /Apply Security CVEs Only \(0\)/i })).toBeDisabled();
+
+		// 8. Cron Jobs: Execution Output Modal
+		await page.goto('/cron');
+		await page.getByRole('button', { name: /Output SSL Certificate/i }).click();
+		await expect(page.locator('dialog[open]')).toContainText('Exit code: 0');
+
+		expect(errors).toEqual([]);
 	});
 });

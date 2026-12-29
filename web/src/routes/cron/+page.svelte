@@ -1,11 +1,16 @@
 <script lang="ts">
+	import type { CronJob } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Play, Plus, Power, Trash2 } from '@lucide/svelte';
+	import { FileText, Play, Plus, Power, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
+	let viewingLogJobId = $state<string | null>(null);
+	const viewingLogJob = $derived<CronJob | null>(
+		viewingLogJobId ? panelStore.cronJobs.find((j) => j.id === viewingLogJobId) ?? null : null
+	);
 	let name = $state('');
 	let schedule = $state('0 2 * * *');
 	let humanSchedule = $state('Daily at 02:00');
@@ -96,7 +101,12 @@
 								{:else}
 									<Badge tone="neutral">{t('cron.statusNever')}</Badge>
 								{/if}
-								<div class="text-[11px]" style="color: var(--text-muted);">{job.lastRun}</div>
+								<div class="text-[11px]" style="color: var(--text-muted);">
+									{job.lastRun}
+									{#if job.lastExitCode !== undefined}
+										· exit {job.lastExitCode}
+									{/if}
+								</div>
 							</div>
 						</td>
 						<td>
@@ -108,6 +118,15 @@
 								>
 									<Play size={12} />
 									{t('common.run')}
+								</button>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
+									title="View last execution output"
+									aria-label="Output {job.name}"
+									onclick={() => (viewingLogJobId = job.id)}
+								>
+									<FileText size={14} />
 								</button>
 								<button
 									type="button"
@@ -209,6 +228,39 @@
 		</button>
 		<button type="submit" form="add-cron-form" class="vp-btn vp-btn-primary">
 			{t('cron.saveJob')}
+		</button>
+	{/snippet}
+</Modal>
+
+<!-- Last Execution Output Modal -->
+<Modal
+	open={viewingLogJob !== null}
+	title={viewingLogJob ? `Execution Output — ${viewingLogJob.name}` : 'Execution Output'}
+	subtitle={viewingLogJob
+		? `Last run: ${viewingLogJob.lastRun} · Exit code: ${viewingLogJob.lastExitCode ?? 'N/A'}${viewingLogJob.lastDurationMs ? ` · ${viewingLogJob.lastDurationMs}ms` : ''}`
+		: undefined}
+	size="lg"
+	onclose={() => (viewingLogJobId = null)}
+>
+	{#if viewingLogJob}
+		<pre
+			class="overflow-x-auto rounded-lg border p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap"
+			style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+		>{viewingLogJob.lastOutput ?? 'No execution output captured yet. Click Run to execute this job now.'}</pre>
+	{/if}
+	{#snippet footer()}
+		{#if viewingLogJob}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => panelStore.runCronJobNow(viewingLogJob.id)}
+			>
+				<Play size={13} />
+				Run Again
+			</button>
+		{/if}
+		<button type="button" class="vp-btn vp-btn-primary" onclick={() => (viewingLogJobId = null)}>
+			{t('common.close')}
 		</button>
 	{/snippet}
 </Modal>

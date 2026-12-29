@@ -1,5 +1,8 @@
 import type {
 	ActivityEvent,
+	AlertChannel,
+	ApiToken,
+	AuditLogEntry,
 	CronJob,
 	DockerData,
 	Fail2BanData,
@@ -9,6 +12,8 @@ import type {
 	MailServerData,
 	MetricSample,
 	NginxData,
+	OsPackageUpdate,
+	PanelSession,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
@@ -1340,7 +1345,10 @@ export const INITIAL_CRON_JOBS: CronJob[] = [
 		enabled: true,
 		lastRun: 'Today, 03:00',
 		lastStatus: 'success',
-		nextRun: 'Tomorrow, 03:00'
+		nextRun: 'Tomorrow, 03:00',
+		lastExitCode: 0,
+		lastDurationMs: 1420,
+		lastOutput: '[03:00:01] Checking 4 ACME certificates...\n[03:00:02] app.vpanel.dev valid (62d remaining) — skipped\n[03:00:02] All certificates healthy. Exit 0.'
 	},
 	{
 		id: 'cron-2',
@@ -1352,7 +1360,10 @@ export const INITIAL_CRON_JOBS: CronJob[] = [
 		enabled: true,
 		lastRun: 'Today, 11:30',
 		lastStatus: 'success',
-		nextRun: 'Today, 12:00'
+		nextRun: 'Today, 12:00',
+		lastExitCode: 0,
+		lastDurationMs: 280,
+		lastOutput: '[11:30:00] Removed 14 stale cache files (48.2 MB reclaimed).\nDone.'
 	},
 	{
 		id: 'cron-3',
@@ -1364,7 +1375,10 @@ export const INITIAL_CRON_JOBS: CronJob[] = [
 		enabled: true,
 		lastRun: 'Dec 28, 06:00',
 		lastStatus: 'success',
-		nextRun: 'Jan 4, 06:00'
+		nextRun: 'Jan 4, 06:00',
+		lastExitCode: 0,
+		lastDurationMs: 640,
+		lastOutput: '[06:00:00] NVMe SMART status: PASSED (wear 2%, temp 34C)\n[06:00:01] Root disk usage: 21.8% — OK'
 	},
 	{
 		id: 'cron-4',
@@ -1376,7 +1390,10 @@ export const INITIAL_CRON_JOBS: CronJob[] = [
 		enabled: false,
 		lastRun: 'Dec 24, 01:15',
 		lastStatus: 'failed',
-		nextRun: 'Disabled'
+		nextRun: 'Disabled',
+		lastExitCode: 23,
+		lastDurationMs: 410,
+		lastOutput: 'rsync: [Receiver] mkdir "/mnt/archive" failed: Permission denied (13)\nrsync error: some files/attrs were not transferred (code 23)'
 	}
 ];
 
@@ -1390,7 +1407,9 @@ export const INITIAL_USERS: PanelUser[] = [
 		shell: '/bin/bash',
 		sudo: true,
 		lastLogin: 'Today, 11:44 · 114.122.41.18',
-		status: 'active'
+		status: 'active',
+		twoFactorEnabled: true,
+		passkeyCount: 2
 	},
 	{
 		id: 'usr-2',
@@ -1401,7 +1420,9 @@ export const INITIAL_USERS: PanelUser[] = [
 		shell: '/bin/bash',
 		sudo: false,
 		lastLogin: 'Today, 10:15 · GitHub Actions',
-		status: 'active'
+		status: 'active',
+		twoFactorEnabled: false,
+		passkeyCount: 0
 	},
 	{
 		id: 'usr-3',
@@ -1412,7 +1433,156 @@ export const INITIAL_USERS: PanelUser[] = [
 		shell: '/usr/sbin/nologin',
 		sudo: false,
 		lastLogin: 'Dec 26, 14:22 · 103.28.11.4',
-		status: 'active'
+		status: 'active',
+		twoFactorEnabled: true,
+		passkeyCount: 1
+	}
+];
+
+export const INITIAL_SESSIONS: PanelSession[] = [
+	{
+		id: 'ses-1',
+		username: 'supardi',
+		ip: '114.122.41.18',
+		location: 'Jakarta, ID',
+		device: 'Chrome 132 · Linux x86_64',
+		createdAt: 'Today, 09:12',
+		lastActive: 'Just now',
+		current: true
+	},
+	{
+		id: 'ses-2',
+		username: 'supardi',
+		ip: '100.64.12.8',
+		location: 'Tailscale VPN',
+		device: 'Safari · iOS 19',
+		createdAt: 'Yesterday, 21:40',
+		lastActive: '2h ago',
+		current: false
+	}
+];
+
+export const INITIAL_API_TOKENS: ApiToken[] = [
+	{
+		id: 'tok-1',
+		name: 'GitHub Actions Deploy',
+		prefix: 'vp_live_9f2a...4d8c',
+		scopes: ['plugins:read', 'docker:deploy', 'services:reload'],
+		createdAt: 'Dec 10, 2026',
+		lastUsed: '18 mins ago',
+		expiresAt: 'Mar 10, 2027'
+	},
+	{
+		id: 'tok-2',
+		name: 'Prometheus Metrics Scraper',
+		prefix: 'vp_live_3c7e...1b02',
+		scopes: ['metrics:read'],
+		createdAt: 'Dec 01, 2026',
+		lastUsed: '12 secs ago',
+		expiresAt: 'Jun 01, 2027'
+	}
+];
+
+export const INITIAL_AUDIT_LOGS: AuditLogEntry[] = [
+	{
+		id: 'aud-1',
+		timestamp: '2026-12-29 11:44:12',
+		actor: 'supardi',
+		sourceIp: '114.122.41.18',
+		category: 'auth',
+		action: 'Passkey WebAuthn login verified',
+		target: 'vPanel Control Plane',
+		status: 'ok'
+	},
+	{
+		id: 'aud-2',
+		timestamp: '2026-12-29 11:32:04',
+		actor: 'vpaneld',
+		sourceIp: '127.0.0.1',
+		category: 'security',
+		action: 'Verified Ed25519 signature for plugin index',
+		target: 'registry.vpanel.dev/stable',
+		status: 'ok'
+	},
+	{
+		id: 'aud-3',
+		timestamp: '2026-12-29 10:18:45',
+		actor: 'deploy',
+		sourceIp: '140.82.115.22',
+		category: 'service',
+		action: 'Reloaded systemd unit',
+		target: 'nginx.service',
+		status: 'ok'
+	},
+	{
+		id: 'aud-4',
+		timestamp: '2026-12-29 09:05:19',
+		actor: 'unknown',
+		sourceIp: '185.220.101.44',
+		category: 'auth',
+		action: 'Rejected invalid password login attempt',
+		target: 'SSH / Panel Auth',
+		status: 'denied'
+	},
+	{
+		id: 'aud-5',
+		timestamp: '2026-12-29 08:40:00',
+		actor: 'supardi',
+		sourceIp: '114.122.41.18',
+		category: 'plugin',
+		action: 'Renewed ACME TLS certificates',
+		target: 'nginx-proxy (4 sites)',
+		status: 'ok'
+	}
+];
+
+export const INITIAL_OS_UPDATES: OsPackageUpdate[] = [
+	{
+		id: 'os-1',
+		pkg: 'openssl',
+		currentVersion: '3.0.13-0ubuntu3.4',
+		candidateVersion: '3.0.13-0ubuntu3.6',
+		isSecurityCve: true,
+		cveId: 'CVE-2025-31133',
+		sizeKb: 1480
+	},
+	{
+		id: 'os-2',
+		pkg: 'openssh-server',
+		currentVersion: '9.6p1-3ubuntu13.5',
+		candidateVersion: '9.6p1-3ubuntu13.7',
+		isSecurityCve: true,
+		cveId: 'CVE-2025-26465',
+		sizeKb: 640
+	},
+	{
+		id: 'os-3',
+		pkg: 'curl',
+		currentVersion: '8.5.0-2ubuntu10.4',
+		candidateVersion: '8.5.0-2ubuntu10.6',
+		isSecurityCve: false,
+		sizeKb: 228
+	}
+];
+
+export const INITIAL_ALERT_CHANNELS: AlertChannel[] = [
+	{
+		id: 'alrt-1',
+		name: 'Ops Telegram Group',
+		type: 'telegram',
+		target: 'chat_id: -10029481022',
+		enabled: true,
+		events: ['server.offline', 'security.critical_cve', 'backup.failed'],
+		lastTested: 'Today, 09:00'
+	},
+	{
+		id: 'alrt-2',
+		name: 'Security Webhook (SIEM)',
+		type: 'webhook',
+		target: 'https://hooks.vpanel.dev/v1/siem-ingest',
+		enabled: true,
+		events: ['security.critical_cve', 'fail2ban.spike', 'plugin.permission_diff'],
+		lastTested: 'Yesterday'
 	}
 ];
 
@@ -2561,6 +2731,11 @@ export function createBlankServerNode(input: {
 		sshKeys: structuredClone(INITIAL_SSH_KEYS).slice(0, 1),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
 		security: structuredClone(INITIAL_HOST_SECURITY),
+		sessions: structuredClone(INITIAL_SESSIONS),
+		apiTokens: structuredClone(INITIAL_API_TOKENS),
+		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
+		osUpdates: structuredClone(INITIAL_OS_UPDATES),
+		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: input.hostname
@@ -2614,6 +2789,11 @@ export function createInitialPersistedState(): PersistedPanelState {
 		sshKeys: structuredClone(INITIAL_SSH_KEYS),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES),
 		security: structuredClone(INITIAL_HOST_SECURITY),
+		sessions: structuredClone(INITIAL_SESSIONS),
+		apiTokens: structuredClone(INITIAL_API_TOKENS),
+		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
+		osUpdates: structuredClone(INITIAL_OS_UPDATES),
+		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
 		settings: structuredClone(INITIAL_SETTINGS),
 		activities: structuredClone(INITIAL_ACTIVITIES)
 	};
@@ -2724,6 +2904,11 @@ export function createInitialPersistedState(): PersistedPanelState {
 			sshPasswordAuthDisabled: true,
 			unattendedSecurityUpdates: true
 		},
+		sessions: structuredClone(INITIAL_SESSIONS),
+		apiTokens: structuredClone(INITIAL_API_TOKENS),
+		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
+		osUpdates: structuredClone(INITIAL_OS_UPDATES).slice(0, 1),
+		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'edge-sgp-02.vpanel.dev',
@@ -2815,6 +3000,11 @@ export function createInitialPersistedState(): PersistedPanelState {
 		sshKeys: structuredClone(INITIAL_SSH_KEYS),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
 		security: structuredClone(INITIAL_HOST_SECURITY),
+		sessions: structuredClone(INITIAL_SESSIONS),
+		apiTokens: structuredClone(INITIAL_API_TOKENS),
+		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
+		osUpdates: structuredClone(INITIAL_OS_UPDATES),
+		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'db-fra-03.vpanel.dev',
@@ -2917,6 +3107,11 @@ export function createInitialPersistedState(): PersistedPanelState {
 			...structuredClone(INITIAL_HOST_SECURITY),
 			unattendedSecurityUpdates: true
 		},
+		sessions: structuredClone(INITIAL_SESSIONS),
+		apiTokens: structuredClone(INITIAL_API_TOKENS),
+		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
+		osUpdates: structuredClone(INITIAL_OS_UPDATES),
+		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'allinone-jkt-04.vpanel.dev',

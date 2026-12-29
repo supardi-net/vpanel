@@ -5,10 +5,55 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Copy, KeyRound, Lock, Plus, Trash2, Unlock, UserPlus } from '@lucide/svelte';
+	import {
+		Copy,
+		Fingerprint,
+		KeyRound,
+		Lock,
+		LogOut,
+		Plus,
+		ShieldCheck,
+		Trash2,
+		Unlock,
+		UserPlus
+	} from '@lucide/svelte';
 
+	let activeTab = $state<'users' | 'ssh' | 'sessions'>('users');
 	let addUserOpen = $state(false);
 	let addKeyOpen = $state(false);
+	let addTokenOpen = $state(false);
+
+	let tokenName = $state('');
+	let tokenExpiresDays = $state(90);
+	let tokenScopes = $state<string[]>(['metrics:read', 'plugins:read']);
+	let newlyCreatedSecret = $state<string | null>(null);
+
+	const availableScopes = [
+		'metrics:read',
+		'plugins:read',
+		'docker:deploy',
+		'services:reload',
+		'backups:run'
+	];
+
+	function toggleScope(sc: string) {
+		tokenScopes = tokenScopes.includes(sc)
+			? tokenScopes.filter((s) => s !== sc)
+			: [...tokenScopes, sc];
+	}
+
+	function handleCreateToken(e: SubmitEvent) {
+		e.preventDefault();
+		const res = panelStore.createApiToken({
+			name: tokenName,
+			scopes: tokenScopes,
+			expiresDays: Number(tokenExpiresDays) || 90
+		});
+		if (res) {
+			newlyCreatedSecret = res.secret;
+			tokenName = '';
+		}
+	}
 
 	let username = $state('');
 	let fullName = $state('');
@@ -62,7 +107,38 @@
 	}
 </script>
 
-<div class="space-y-8">
+<div class="space-y-6">
+	<!-- Enterprise Access Tabs -->
+	<div
+		class="inline-flex flex-wrap rounded-xl border p-1 text-xs"
+		style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+		role="tablist"
+		aria-label="Users and access sections"
+	>
+		{#each [
+			{ id: 'users', label: `Users & RBAC (${panelStore.users.length})` },
+			{ id: 'ssh', label: `SSH Keys (${panelStore.sshKeys.length})` },
+			{
+				id: 'sessions',
+				label: `Sessions & API Tokens (${panelStore.sessions.length + panelStore.apiTokens.length})`
+			}
+		] as tab (tab.id)}
+			<button
+				type="button"
+				role="tab"
+				aria-selected={activeTab === tab.id}
+				class="rounded-lg px-3 py-1.5 font-medium transition-colors"
+				style={activeTab === tab.id
+					? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+					: 'color: var(--text-secondary);'}
+				onclick={() => (activeTab = tab.id as typeof activeTab)}
+			>
+				{tab.label}
+			</button>
+		{/each}
+	</div>
+
+	{#if activeTab === 'users'}
 	<section class="space-y-4">
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 			<div>
@@ -88,6 +164,7 @@
 					<tr>
 						<th>{t('users.colUser')}</th>
 						<th>{t('users.colRole')}</th>
+						<th>2FA / Passkey</th>
 						<th>{t('users.colShell')}</th>
 						<th>{t('users.colLastLogin')}</th>
 						<th>{t('common.status')}</th>
@@ -110,6 +187,26 @@
 									<Badge tone={user.role === 'owner' ? 'accent' : 'neutral'}>{user.role}</Badge>
 									{#if user.sudo}
 										<Badge tone="warn">sudo</Badge>
+									{/if}
+								</div>
+							</td>
+							<td>
+								<div class="flex flex-wrap items-center gap-1.5">
+									<button
+										type="button"
+										class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
+										style={user.twoFactorEnabled
+											? 'background: var(--ok-soft); border-color: transparent; color: var(--ok);'
+											: 'background: var(--warn-soft); border-color: transparent; color: var(--warn);'}
+										onclick={() => panelStore.toggleUser2FA(user.id)}
+									>
+										<ShieldCheck size={11} />
+										{user.twoFactorEnabled ? '2FA Active' : 'Enable 2FA'}
+									</button>
+									{#if (user.passkeyCount ?? 0) > 0}
+										<span class="inline-flex items-center gap-1 font-mono text-[10px]" style="color: var(--text-muted);">
+											<Fingerprint size={11} /> {user.passkeyCount}
+										</span>
 									{/if}
 								</div>
 							</td>
@@ -144,7 +241,7 @@
 			</table>
 		</div>
 	</section>
-
+	{:else if activeTab === 'ssh'}
 	<section class="space-y-4">
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 			<div>
@@ -220,7 +317,243 @@
 			{/each}
 		</div>
 	</section>
+	{:else}
+	<!-- Active Sessions & Scoped API Tokens -->
+	<div class="space-y-6">
+		<section class="space-y-3">
+			<div>
+				<h2 class="text-base font-semibold tracking-tight">Active Browser Sessions</h2>
+				<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+					Immediately revoke unrecognized or idle administrative sessions.
+				</p>
+			</div>
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div tabindex="0" role="region" aria-label="Active browser sessions" class="vp-table-wrapper">
+				<table class="vp-table">
+					<thead>
+						<tr>
+							<th>User &amp; Device</th>
+							<th>Source IP &amp; Location</th>
+							<th>Last Active</th>
+							<th class="text-right">Action</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each panelStore.sessions as ses (ses.id)}
+							<tr>
+								<th scope="row">
+									<div class="flex items-center gap-2">
+										<span class="font-mono text-xs font-semibold">{ses.username}</span>
+										{#if ses.current}
+											<Badge tone="ok" dot>Current Session</Badge>
+										{/if}
+									</div>
+									<div class="text-xs font-normal" style="color: var(--text-secondary);">
+										{ses.device}
+									</div>
+								</th>
+								<td class="font-mono text-xs">
+									<div>{ses.ip}</div>
+									<div class="text-[11px]" style="color: var(--text-muted);">{ses.location}</div>
+								</td>
+								<td class="text-xs" style="color: var(--text-secondary);">{ses.lastActive}</td>
+								<td class="text-right">
+									{#if !ses.current}
+										<button
+											type="button"
+											class="vp-btn vp-btn-danger px-2.5 py-1 text-xs"
+											onclick={() => panelStore.revokeSession(ses.id)}
+										>
+											<LogOut size={12} />
+											Revoke
+										</button>
+									{/if}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="space-y-3">
+			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div>
+					<h2 class="text-base font-semibold tracking-tight">Scoped API Tokens (CI/CD &amp; Automation)</h2>
+					<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+						Issue least-privilege bearer tokens instead of sharing admin passwords in scripts.
+					</p>
+				</div>
+				<button
+					type="button"
+					class="vp-btn vp-btn-primary self-start"
+					onclick={() => {
+						newlyCreatedSecret = null;
+						addTokenOpen = true;
+					}}
+				>
+					<Plus size={14} />
+					Create API Token
+				</button>
+			</div>
+
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div tabindex="0" role="region" aria-label="Scoped API tokens" class="vp-table-wrapper">
+				<table class="vp-table">
+					<thead>
+						<tr>
+							<th>Token Name &amp; Prefix</th>
+							<th>Scopes</th>
+							<th>Last Used / Expires</th>
+							<th class="text-right">Action</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each panelStore.apiTokens as tok (tok.id)}
+							<tr>
+								<th scope="row">
+									<div class="text-xs font-semibold">{tok.name}</div>
+									<div class="font-mono text-[11px] font-normal" style="color: var(--text-muted);">
+										{tok.prefix}
+									</div>
+								</th>
+								<td>
+									<div class="flex flex-wrap gap-1">
+										{#each tok.scopes as sc (sc)}
+											<Badge tone="neutral">{sc}</Badge>
+										{/each}
+									</div>
+								</td>
+								<td class="text-xs" style="color: var(--text-secondary);">
+									<div>Used: {tok.lastUsed}</div>
+									<div class="text-[11px]" style="color: var(--text-muted);">Expires: {tok.expiresAt}</div>
+								</td>
+								<td class="text-right">
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										style="color: var(--danger);"
+										aria-label={`Revoke ${tok.name}`}
+										onclick={() => panelStore.revokeApiToken(tok.id)}
+									>
+										<Trash2 size={14} />
+									</button>
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</div>
+	{/if}
 </div>
+
+<Modal
+	open={addTokenOpen}
+	title="Issue Scoped API Token"
+	subtitle="Token secret is shown only once immediately after creation."
+	onclose={() => {
+		addTokenOpen = false;
+		newlyCreatedSecret = null;
+	}}
+>
+	{#if newlyCreatedSecret}
+		<div class="space-y-4">
+			<div
+				class="rounded-xl border p-4 space-y-2"
+				style="background: var(--ok-soft); border-color: transparent;"
+			>
+				<p class="text-xs font-semibold" style="color: var(--ok);">
+					Copy your API token now — it will not be shown again!
+				</p>
+				<div class="flex items-center gap-2">
+					<input
+						type="text"
+						readonly
+						class="vp-input flex-1 font-mono text-xs"
+						value={newlyCreatedSecret}
+					/>
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary shrink-0"
+						onclick={() => void copyKey(newlyCreatedSecret ?? '')}
+					>
+						<Copy size={13} />
+						Copy
+					</button>
+				</div>
+			</div>
+		</div>
+	{:else}
+		<form id="add-api-token-form" class="space-y-4" onsubmit={handleCreateToken}>
+			<div class="grid gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Token Name</span>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						type="text"
+						required
+						autofocus
+						placeholder="Terraform CI Runner"
+						class="vp-input w-full"
+						bind:value={tokenName}
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Expiration</span>
+					<select class="vp-input w-full" bind:value={tokenExpiresDays}>
+						<option value={30}>30 days</option>
+						<option value={90}>90 days (Recommended)</option>
+						<option value={180}>180 days</option>
+					</select>
+				</label>
+			</div>
+
+			<div class="space-y-2">
+				<span class="block text-xs font-medium">Allowed Scopes</span>
+				<div class="flex flex-wrap gap-2">
+					{#each availableScopes as sc (sc)}
+						<label
+							class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs cursor-pointer"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+						>
+							<input
+								type="checkbox"
+								class="size-3.5 accent-indigo-500"
+								checked={tokenScopes.includes(sc)}
+								onchange={() => toggleScope(sc)}
+							/>
+							{sc}
+						</label>
+					{/each}
+				</div>
+			</div>
+		</form>
+	{/if}
+
+	{#snippet footer()}
+		{#if newlyCreatedSecret}
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary"
+				onclick={() => {
+					addTokenOpen = false;
+					newlyCreatedSecret = null;
+				}}
+			>
+				Done
+			</button>
+		{:else}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addTokenOpen = false)}>
+				Cancel
+			</button>
+			<button type="submit" form="add-api-token-form" class="vp-btn vp-btn-primary">
+				Generate Token
+			</button>
+		{/if}
+	{/snippet}
+</Modal>
 
 <Modal open={addUserOpen} title={t('users.modalAddUser')} onclose={() => (addUserOpen = false)}>
 	<form id="add-user-form" onsubmit={handleCreateUser} class="space-y-3.5">

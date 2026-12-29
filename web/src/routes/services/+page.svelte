@@ -4,15 +4,33 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { FileText, Play, RotateCw, Search, Square } from '@lucide/svelte';
+	import {
+		ArrowUpCircle,
+		CheckCircle2,
+		FileText,
+		Play,
+		RotateCw,
+		Search,
+		ShieldAlert,
+		Square
+	} from '@lucide/svelte';
 
+	let activeSection = $state<'services' | 'os-updates'>('services');
 	let search = $state('');
 	let filter = $state<'all' | 'active' | 'inactive' | 'plugin'>('all');
 	let viewingServiceName = $state<string | null>(null);
+	let logQuery = $state('');
 
 	const viewingService = $derived<SystemService | null>(
 		viewingServiceName ? panelStore.services.find((s) => s.name === viewingServiceName) ?? null : null
 	);
+
+	const filteredServiceLogs = $derived.by(() => {
+		if (!viewingService) return [];
+		const q = logQuery.trim().toLowerCase();
+		if (!q) return viewingService.logs;
+		return viewingService.logs.filter((l) => l.toLowerCase().includes(q));
+	});
 
 	const filteredServices = $derived.by(() => {
 		const q = search.trim().toLowerCase();
@@ -27,6 +45,43 @@
 </script>
 
 <div class="space-y-5">
+	<!-- Section Switcher: Systemd Services vs OS Security Updates -->
+	<div
+		class="inline-flex rounded-xl border p-1 text-xs"
+		style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+		role="tablist"
+		aria-label="Services and OS Updates"
+	>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'services'}
+			class="rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'services'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => (activeSection = 'services')}
+		>
+			Systemd Units ({panelStore.services.length})
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'os-updates'}
+			class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'os-updates'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => (activeSection = 'os-updates')}
+		>
+			<span>OS Security Updates (apt/dnf)</span>
+			{#if panelStore.pendingSecurityOsUpdatesCount > 0}
+				<Badge tone="warn">{panelStore.pendingSecurityOsUpdatesCount} CVE</Badge>
+			{/if}
+		</button>
+	</div>
+
+	{#if activeSection === 'services'}
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
 			<h2 class="text-lg font-semibold tracking-tight">{t('services.title')}</h2>
@@ -181,6 +236,87 @@
 			</tbody>
 		</table>
 	</div>
+	{:else}
+	<!-- OS Security Updates Panel (Strictly Isolated from .vpkg Plugins) -->
+	<section class="space-y-4">
+		<div class="vp-card p-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+			<div>
+				<div class="flex items-center gap-2">
+					<ShieldAlert size={16} style="color: var(--warn);" />
+					<h2 class="text-base font-semibold tracking-tight">OS Package &amp; Security CVE Updates</h2>
+				</div>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Managed via native distro repository (<code class="font-mono">apt</code>/<code class="font-mono">dnf</code>) and strictly isolated from vPanel <code class="font-mono">.vpkg</code> plugin updates.
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2 shrink-0">
+				<button
+					type="button"
+					class="vp-btn vp-btn-primary text-xs"
+					disabled={panelStore.pendingSecurityOsUpdatesCount === 0}
+					onclick={() => panelStore.applyOsSecurityUpdates(true)}
+				>
+					<ArrowUpCircle size={14} />
+					Apply Security CVEs Only ({panelStore.pendingSecurityOsUpdatesCount})
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					disabled={panelStore.osUpdates.length === 0}
+					onclick={() => panelStore.applyOsSecurityUpdates(false)}
+				>
+					Upgrade All ({panelStore.osUpdates.length})
+				</button>
+			</div>
+		</div>
+
+		{#if panelStore.osUpdates.length === 0}
+			<div class="vp-card flex flex-col items-center justify-center p-10 text-center">
+				<CheckCircle2 size={28} style="color: var(--ok);" />
+				<p class="mt-3 text-sm font-semibold">Operating System is fully patched!</p>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Zero pending CVE or package advisories for {panelStore.system.os}.
+				</p>
+			</div>
+		{:else}
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div tabindex="0" role="region" aria-label="Pending OS package updates" class="vp-table-wrapper">
+				<table class="vp-table">
+					<thead>
+						<tr>
+							<th>Package</th>
+							<th>Advisory</th>
+							<th>Installed → Candidate</th>
+							<th>Download</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each panelStore.osUpdates as upd (upd.id)}
+							<tr>
+								<th scope="row" class="font-mono text-xs font-semibold">{upd.pkg}</th>
+								<td>
+									{#if upd.isSecurityCve}
+										<Badge tone="danger" dot>{upd.cveId ?? 'Security CVE'}</Badge>
+									{:else}
+										<Badge tone="neutral">Bugfix / Minor</Badge>
+									{/if}
+								</td>
+								<td class="font-mono text-xs">
+									<span style="color: var(--text-muted);">{upd.currentVersion}</span>
+									<span> → </span>
+									<span style="color: var(--ok);">{upd.candidateVersion}</span>
+								</td>
+								<td class="font-mono text-xs" style="color: var(--text-secondary);">
+									{upd.sizeKb} KB
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{/if}
+	</section>
+	{/if}
 </div>
 
 <Modal
@@ -188,16 +324,39 @@
 	title={viewingService ? t('services.logsTitle', { name: viewingService.name }) : ''}
 	subtitle={viewingService?.description}
 	size="lg"
-	onclose={() => (viewingServiceName = null)}
+	onclose={() => {
+		viewingServiceName = null;
+		logQuery = '';
+	}}
 >
 	{#if viewingService}
-		<div
-			class="rounded-lg border p-4 font-mono text-xs leading-relaxed"
-			style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
-		>
-			{#each viewingService.logs as line, idx (idx)}
-				<div class="py-0.5">{line}</div>
-			{/each}
+		<div class="space-y-3">
+			<div class="relative">
+				<Search
+					size={13}
+					class="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+					style="color: var(--text-muted);"
+				/>
+				<input
+					type="search"
+					aria-label="Filter journalctl logs"
+					placeholder="Filter log lines (e.g. error, warn, started)..."
+					class="vp-input w-full pl-9 text-xs font-mono"
+					bind:value={logQuery}
+				/>
+			</div>
+			<div
+				class="rounded-lg border p-4 font-mono text-xs leading-relaxed"
+				style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+			>
+				{#if filteredServiceLogs.length === 0}
+					<div class="text-slate-400">No log lines match your filter.</div>
+				{:else}
+					{#each filteredServiceLogs as line, idx (idx)}
+						<div class="py-0.5">{line}</div>
+					{/each}
+				{/if}
+			</div>
 		</div>
 	{/if}
 
