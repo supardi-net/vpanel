@@ -11,6 +11,9 @@ use crate::db::ControlPlaneDb;
 use crate::embed::{admin_spa_fallback, customer_portal_fallback, ui_is_compiled};
 use crate::fleet::{build_fleet_router, FleetState};
 use crate::ops::{build_ops_router, OpsState};
+use crate::portal::{
+    build_admin_hosting_router, build_customer_portal_api_router, AdminHostingState, PortalState,
+};
 
 pub fn build_admin_router(
     collector: MetricsCollector,
@@ -26,8 +29,8 @@ pub fn build_admin_router(
     let sftp_accounts = SftpAccountManager::new(&plugins_dir);
     let plugins = PluginEngine::init(plugins_dir);
     let state = CoreApiState {
-        collector,
-        safe_fs: SafeFs::new(files_root),
+        collector: collector.clone(),
+        safe_fs: SafeFs::new(files_root.clone()),
         plugins: plugins.clone(),
         security,
         settings,
@@ -45,11 +48,23 @@ pub fn build_admin_router(
     };
 
     let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
-    let ops_router = build_ops_router(OpsState::new(db, auth.clone(), plugins));
+    let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins));
+    let admin_hosting_router = build_admin_hosting_router(AdminHostingState {
+        db: db.clone(),
+        auth: auth.clone(),
+        files_root: files_root.clone(),
+    });
+    let portal_api_router = build_customer_portal_api_router(PortalState {
+        db,
+        collector,
+        files_root,
+    });
 
     let mut router = build_core_api_router(state)
         .merge(fleet_router)
-        .merge(ops_router);
+        .merge(ops_router)
+        .merge(admin_hosting_router)
+        .merge(portal_api_router);
     if ui_active {
         let fallback_auth = auth.clone();
         router = router.fallback(move |headers, uri| {
@@ -63,11 +78,22 @@ pub fn build_admin_router(
         .layer(TraceLayer::new_for_http())
 }
 
-pub fn build_customer_portal_router(collector: MetricsCollector) -> Router {
+pub fn build_customer_portal_router(
+    collector: MetricsCollector,
+    db: ControlPlaneDb,
+    files_root: PathBuf,
+) -> Router {
     let summary = collector.summary();
     let version = env!("CARGO_PKG_VERSION").to_string();
     let ui_embedded = ui_is_compiled();
     let hostname = summary.hostname;
+    let health_collector = collector.clone();
+
+    let portal_api = build_customer_portal_api_router(PortalState {
+        db,
+        collector,
+        files_root,
+    });
 
     Router::new()
         .route(
@@ -75,7 +101,7 @@ pub fn build_customer_portal_router(collector: MetricsCollector) -> Router {
             get(move || {
                 let version = version.clone();
                 let hostname = hostname.clone();
-                let collector = collector.clone();
+                let collector = health_collector.clone();
                 async move {
                     Json(HealthResponse {
                         status: "ok".to_string(),
@@ -89,6 +115,7 @@ pub fn build_customer_portal_router(collector: MetricsCollector) -> Router {
                 }
             }),
         )
+        .merge(portal_api)
         .fallback(customer_portal_fallback)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -277,10 +304,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn customer_portal_isolates_admin_apis_and_redirects_root() {
-        let collector = MetricsCollector::new("Test", "0.2.0-test");
-        let app = build_customer_portal_router(collector);
+    async fn customer_portal_isolates_admin_apis_and_supports_real_sqlite_auth_flow() {
+        let collector = MetricsCollector::new("Test", "0.4.0-test");
+        let db = ControlPlaneDb::open_in_memory().unwrap();
+        let files_root = std::env::temp_dir().join("vpanel-portal-test-files");
+        let app = build_customer_portal_router(collector, db.clone(), files_root.clone());
 
+        // 1. Root redirects to /portal/login, Admin APIs remain 100% 404 isolated
         let root_res = app
             .clone()
             .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
@@ -289,6 +319,7 @@ mod tests {
         assert_eq!(root_res.status(), StatusCode::TEMPORARY_REDIRECT);
 
         let admin_api_res = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/system/summary")
@@ -298,5 +329,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(admin_api_res.status(), StatusCode::NOT_FOUND);
+
+        // 2. Wrong password -> 401
+        let bad_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/portal/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"identifier":"tokobagus","password":"wrong-password"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_login.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Valid Argon2id customer login -> sets vpanel_portal_session cookie
+        let good_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/portal/v1/auth/login")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"identifier":"tokobagus","password":"portal-demo-2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(good_login.status(), StatusCode::OK);
+        let set_cookie = good_login
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("portal login must set HttpOnly cookie")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.starts_with("vpanel_portal_session="));
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+        // 4. Addon domain persisted to SQLite & detached cleanly
+        let add_dom = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/portal/v1/domains")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"domain":"promo.tokobagus.test"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(add_dom.status(), StatusCode::CREATED);
+
+        let del_dom = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/portal/v1/domains/promo.tokobagus.test")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_dom.status(), StatusCode::OK);
+
+        // 5. Logout revokes portal session
+        let logout_res = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/portal/v1/auth/logout")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(logout_res.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&files_root);
     }
 }

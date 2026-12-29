@@ -1,6 +1,16 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import {
+		addLivePortalDomain,
+		changeLivePortalPassword,
+		exchangeLivePortalSso,
+		fetchLivePortalMe,
+		logoutLivePortal,
+		removeLivePortalDomain,
+		resolveLiveApiBase
+	} from '#lib/api/client';
+	import type { HostingPackage, HostingTenant } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
@@ -15,6 +25,7 @@
 		ExternalLink,
 		FolderOpen,
 		Globe,
+		KeyRound,
 		Layers,
 		Lock,
 		LogOut,
@@ -28,16 +39,71 @@
 	} from '@lucide/svelte';
 
 	const tenantParam = $derived(page.url.searchParams.get('tenant') ?? 'tokobagus');
-	const isImpersonating = $derived(page.url.searchParams.get('impersonate') === '1');
+	const ssoParam = $derived(page.url.searchParams.get('sso'));
+
+	let livePortalBase = $state<string | null>(null);
+	let livePortalDetected = $state(false);
+	let livePortalLoading = $state(false);
+	let liveTenant = $state<HostingTenant | null>(null);
+	let livePackage = $state<HostingPackage | null>(null);
+	let liveImpersonated = $state(false);
+	let liveServerIpv4 = $state<string | null>(null);
+	let portalBooted = false;
+
+	$effect(() => {
+		if (portalBooted) return;
+		portalBooted = true;
+		const base = resolveLiveApiBase();
+		if (base === null) return;
+		const ssoToken = ssoParam;
+		void (async () => {
+			if (ssoToken) {
+				livePortalLoading = true;
+				const ex = await exchangeLivePortalSso(ssoToken, base);
+				livePortalLoading = false;
+				if (ex.ok && ex.tenant) {
+					livePortalBase = base;
+					livePortalDetected = true;
+					liveTenant = ex.tenant;
+					livePackage = ex.package ?? null;
+					liveImpersonated = ex.impersonated ?? true;
+					toastStore.push(`Admin SSO active for ${ex.tenant.username}`, { tone: 'ok' });
+					return;
+				}
+			}
+			const me = await fetchLivePortalMe(base);
+			if (!me) return;
+			livePortalBase = base;
+			livePortalDetected = true;
+			liveServerIpv4 = me.serverIpv4;
+			if (!me.authenticated || !me.tenant) {
+				void goto('/portal/login');
+				return;
+			}
+			liveTenant = me.tenant;
+			livePackage = me.package;
+			liveImpersonated = me.impersonated;
+		})();
+	});
+
+	const isImpersonating = $derived(
+		livePortalDetected ? liveImpersonated : page.url.searchParams.get('impersonate') === '1'
+	);
 
 	const tenant = $derived(
-		panelStore.hosting.tenants.find((t) => t.username === tenantParam) ??
-			panelStore.hosting.tenants[0] ??
-			null
+		livePortalDetected
+			? liveTenant
+			: panelStore.hosting.tenants.find((t) => t.username === tenantParam) ??
+					panelStore.hosting.tenants[0] ??
+					null
 	);
 
 	const pkg = $derived(
-		tenant ? panelStore.hosting.packages.find((p) => p.id === tenant.packageId) ?? null : null
+		livePortalDetected
+			? livePackage
+			: tenant
+				? panelStore.hosting.packages.find((p) => p.id === tenant.packageId) ?? null
+				: null
 	);
 
 	const tenantSites = $derived(
@@ -53,6 +119,9 @@
 
 	let activeTab = $state<'overview' | 'domains' | 'apps' | 'access'>('overview');
 	let newAddon = $state('');
+	let currentPw = $state('');
+	let nextPw = $state('');
+	let savingPw = $state(false);
 	let userMenuOpen = $state(false);
 	let logoutConfirmOpen = $state(false);
 	let menuWrapperEl = $state<HTMLDivElement | null>(null);
@@ -66,6 +135,11 @@
 	async function confirmPortalLogout() {
 		logoutConfirmOpen = false;
 		userMenuOpen = false;
+		if (livePortalDetected && livePortalBase !== null) {
+			await logoutLivePortal(livePortalBase);
+			liveTenant = null;
+			livePackage = null;
+		}
 		toastStore.push('Signed out of Customer Portal', { tone: 'info' });
 		await goto('/portal/login');
 	}
@@ -74,16 +148,68 @@
 		return Math.min(100, Math.round((used / Math.max(1, max)) * 100));
 	}
 
-	function handleAddAddon(e: SubmitEvent) {
+	async function handleAddAddon(e: SubmitEvent) {
 		e.preventDefault();
 		if (!tenant || !newAddon.trim()) return;
+		if (livePortalDetected && livePortalBase !== null) {
+			const res = await addLivePortalDomain(newAddon.trim(), livePortalBase);
+			if (!res.ok || !res.tenant) {
+				toastStore.push('Cannot add domain', { description: res.message, tone: 'warn' });
+				return;
+			}
+			liveTenant = res.tenant;
+			toastStore.push(res.message, { tone: 'ok' });
+			newAddon = '';
+			return;
+		}
 		panelStore.addTenantAddonDomain(tenant.id, newAddon);
 		newAddon = '';
 	}
 
+	async function handleRemoveAddon(dom: string) {
+		if (!tenant) return;
+		if (livePortalDetected && livePortalBase !== null) {
+			const res = await removeLivePortalDomain(dom, livePortalBase);
+			if (!res.ok || !res.tenant) {
+				toastStore.push('Cannot remove domain', { description: res.message, tone: 'danger' });
+				return;
+			}
+			liveTenant = res.tenant;
+			toastStore.push(res.message, { tone: 'info' });
+			return;
+		}
+		panelStore.removeTenantAddonDomain(tenant.id, dom);
+	}
+
+	async function handleChangePortalPassword(e: SubmitEvent) {
+		e.preventDefault();
+		if (!nextPw.trim()) return;
+		savingPw = true;
+		try {
+			if (livePortalDetected && livePortalBase !== null) {
+				const res = await changeLivePortalPassword(currentPw, nextPw, livePortalBase);
+				toastStore.push(res.ok ? 'Portal password updated' : 'Password update failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				if (res.ok) {
+					currentPw = '';
+					nextPw = '';
+				}
+				return;
+			}
+			toastStore.push('Portal password updated (Mock Mode)', { tone: 'ok' });
+			currentPw = '';
+			nextPw = '';
+		} finally {
+			savingPw = false;
+		}
+	}
+
 	async function copySftp() {
 		if (!tenant) return;
-		const uri = `sftp://${tenant.username}@${panelStore.system.ipv4}:22/home/${tenant.username}/public_html`;
+		const hostIp = liveServerIpv4 ?? panelStore.system.ipv4;
+		const uri = `sftp://${tenant.username}@${hostIp}:22/home/${tenant.username}/public_html`;
 		try {
 			await navigator.clipboard.writeText(uri);
 		} catch {
@@ -216,7 +342,11 @@
 	</header>
 
 	<main class="mx-auto w-full max-w-6xl flex-1 px-4 py-6 space-y-6 lg:px-8">
-		{#if !tenant || !pkg}
+		{#if livePortalLoading}
+			<div class="vp-card p-10 text-center space-y-2">
+				<p class="text-sm font-semibold">Verifying Customer Portal session…</p>
+			</div>
+		{:else if !tenant || !pkg}
 			<div class="vp-card p-10 text-center space-y-3">
 				<p class="text-sm font-semibold">No active hosting account selected</p>
 				<a href="/portal/login" class="vp-btn vp-btn-primary">Sign in to Hosting Portal</a>
@@ -460,7 +590,7 @@
 											target: dom,
 											confirmLabel: 'Remove Domain'
 										});
-										if (ok) panelStore.removeTenantAddonDomain(tenant.id, dom);
+										if (ok) await handleRemoveAddon(dom);
 									}}
 								>
 									<Trash2 size={13} style="color: var(--danger);" />
@@ -548,6 +678,52 @@
 							</div>
 						{/each}
 					</div>
+				</section>
+
+				<section class="vp-card p-5 space-y-4">
+					<div class="flex items-center justify-between gap-2">
+						<div>
+							<h3 class="text-sm font-semibold flex items-center gap-2">
+								<KeyRound size={15} style="color: var(--accent);" />
+								Account Security &amp; Password
+							</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Rotate your Customer Hosting Portal password (stored as Argon2id hash in isolated SQLite).
+							</p>
+						</div>
+						{#if livePortalDetected}
+							<Badge tone="ok" dot>Live SQLite Auth</Badge>
+						{/if}
+					</div>
+					<form class="grid gap-3 sm:grid-cols-3 items-end" onsubmit={handleChangePortalPassword}>
+						{#if !isImpersonating}
+							<label class="block space-y-1 text-xs font-medium">
+								<span>Current Password</span>
+								<input
+									type="password"
+									autocomplete="current-password"
+									required
+									class="vp-input w-full"
+									bind:value={currentPw}
+								/>
+							</label>
+						{/if}
+						<label class="block space-y-1 text-xs font-medium">
+							<span>New Password (min 8 chars)</span>
+							<input
+								type="password"
+								autocomplete="new-password"
+								minlength="8"
+								required
+								class="vp-input w-full"
+								bind:value={nextPw}
+							/>
+						</label>
+						<button type="submit" disabled={savingPw} class="vp-btn vp-btn-primary text-xs">
+							<Lock size={13} />
+							{savingPw ? 'Updating…' : 'Update Portal Password'}
+						</button>
+					</form>
 				</section>
 			{/if}
 		{/if}

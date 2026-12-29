@@ -353,4 +353,28 @@ curl -sf -b "$COOKIE_JAR" -X POST "http://127.0.0.1:8443/api/v1/sftp-accounts/${
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/sftp-accounts/${SFTP_ID}" | grep -q '"ok":true'
 echo "Real SFTP Chroot Provisioning, OpenSSH Drop-In, Lock & Delete -> OK!"
 
-echo ">>> ALL 14-STEP 3-NODE DOCKER SANDBOX + 4 OFFICIAL SIDECARS + CORE ADMIN 100% LIVE TESTS PASSED!"
+echo ">>> 15. Verifying Live Isolated Customer Hosting Portal (:2083) SQLite Auth, Quotas & SSO..."
+PORTAL_COOKIE=$(mktemp)
+# Admin API MUST stay 404 on :2083
+test "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:2083/api/v1/hosting/state)" = "404"
+# Wrong password -> HTTP 401
+test "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"identifier":"tokobagus","password":"wrong-password"}' \
+  http://127.0.0.1:2083/api/portal/v1/auth/login)" = "401"
+# Real Argon2id customer login on :2083 -> sets isolated vpanel_portal_session cookie
+curl -sf -c "$PORTAL_COOKIE" -X POST -H "Content-Type: application/json" \
+  -d '{"identifier":"tokobagus","password":"portal-demo-2026"}' \
+  http://127.0.0.1:2083/api/portal/v1/auth/login | grep -q '"username":"tokobagus"'
+curl -sf -b "$PORTAL_COOKIE" http://127.0.0.1:2083/api/portal/v1/me | grep -q '"authenticated":true'
+# Verify portal cookie CANNOT authenticate Admin :8443 APIs (domain-separated HMAC key!)
+test "$(curl -s -b "$PORTAL_COOKIE" -o /dev/null -w "%{http_code}" http://127.0.0.1:8443/api/v1/system/summary)" = "401"
+# Addon domain persisted to SQLite & scaffolded on disk -> removed cleanly
+curl -sf -b "$PORTAL_COOKIE" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"shop-e2e.tokobagus.test"}' \
+  http://127.0.0.1:2083/api/portal/v1/domains | grep -q '"shop-e2e.tokobagus.test"'
+curl -sf -b "$PORTAL_COOKIE" -X DELETE http://127.0.0.1:2083/api/portal/v1/domains/shop-e2e.tokobagus.test | grep -q '"ok":true'
+curl -sf -b "$PORTAL_COOKIE" -X POST http://127.0.0.1:2083/api/portal/v1/auth/logout | grep -q '"ok":true'
+rm -f "$PORTAL_COOKIE"
+echo "Live Isolated Customer Portal (:2083 Argon2id Auth, Cookie Isolation, Domains & Logout) -> OK!"
+
+echo ">>> ALL 15-STEP 3-NODE DOCKER SANDBOX + 100% CORE & PORTAL LIVE TESTS PASSED!"

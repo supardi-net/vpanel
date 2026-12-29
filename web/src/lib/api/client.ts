@@ -12,6 +12,8 @@ import type {
 	FileEntry,
 	FirewallRule,
 	FtpAccount,
+	HostingPackage,
+	HostingTenant,
 	HostSecurityConfig,
 	LiveMetrics,
 	NginxData,
@@ -2550,5 +2552,386 @@ export async function deleteLiveSftpAccount(
 		};
 	} catch {
 		return { ok: false, message: 'Network error deleting SFTP account' };
+	}
+}
+
+// ---------- Live Customer Hosting Portal (:2083) & Admin WHM Hosting (:8443) ----------
+
+export interface LivePortalMeResponse {
+	authenticated: boolean;
+	impersonated: boolean;
+	serverHostname: string;
+	serverIpv4: string;
+	portalPort: number;
+	tenant: HostingTenant | null;
+	package: HostingPackage | null;
+}
+
+export async function fetchLivePortalMe(base = ''): Promise<LivePortalMeResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/me`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		const ct = res.headers.get('content-type') ?? '';
+		if (!ct.includes('application/json')) return null;
+		return (await res.json()) as LivePortalMeResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function loginLivePortal(
+	identifier: string,
+	password: string,
+	base = ''
+): Promise<{
+	ok: boolean;
+	tenant?: HostingTenant;
+	package?: HostingPackage | null;
+	impersonated?: boolean;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/auth/login`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ identifier, password })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			package?: HostingPackage | null;
+			impersonated?: boolean;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			package: data.package,
+			impersonated: data.impersonated,
+			message: data.message ?? (res.ok ? 'Signed in' : `Sign-in failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Hosting Portal server' };
+	}
+}
+
+export async function exchangeLivePortalSso(
+	token: string,
+	base = ''
+): Promise<{
+	ok: boolean;
+	tenant?: HostingTenant;
+	package?: HostingPackage | null;
+	impersonated?: boolean;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/auth/sso`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ token })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			package?: HostingPackage | null;
+			impersonated?: boolean;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			package: data.package,
+			impersonated: data.impersonated,
+			message: data.message ?? (res.ok ? 'SSO active' : `SSO failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error verifying SSO token' };
+	}
+}
+
+export async function logoutLivePortal(base = ''): Promise<void> {
+	try {
+		await fetch(`${base}/api/portal/v1/auth/logout`, {
+			method: 'POST',
+			credentials: 'include'
+		});
+	} catch {
+		// ignore
+	}
+}
+
+export async function forgotLivePortalPassword(
+	identifier: string,
+	base = ''
+): Promise<{
+	ok: boolean;
+	delivery?: 'email' | 'manual-link';
+	resetUrl?: string;
+	via?: string;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/auth/forgot`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ identifier })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			delivery?: 'email' | 'manual-link';
+			resetUrl?: string;
+			via?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			delivery: data.delivery,
+			resetUrl: data.resetUrl,
+			via: data.via,
+			message: data.message ?? (res.ok ? 'Reset link issued' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error requesting password reset' };
+	}
+}
+
+export async function changeLivePortalPassword(
+	currentPassword: string,
+	newPassword: string,
+	base = ''
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/auth/change-password`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ currentPassword, newPassword })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Password updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating password' };
+	}
+}
+
+export async function addLivePortalDomain(
+	domain: string,
+	base = ''
+): Promise<{ ok: boolean; tenant?: HostingTenant; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/domains`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			message: data.message ?? (res.ok ? 'Domain added' : `Add failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding addon domain' };
+	}
+}
+
+export async function removeLivePortalDomain(
+	domain: string,
+	base = ''
+): Promise<{ ok: boolean; tenant?: HostingTenant; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/domains/${encodeURIComponent(domain)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			message: data.message ?? (res.ok ? 'Domain removed' : `Remove failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing addon domain' };
+	}
+}
+
+export async function fetchLiveAdminHostingState(
+	base: string
+): Promise<{ packages: HostingPackage[]; tenants: HostingTenant[] } | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as { packages: HostingPackage[]; tenants: HostingTenant[] };
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveHostingTenant(
+	base: string,
+	payload: {
+		username: string;
+		ownerEmail: string;
+		primaryDomain: string;
+		packageId: string;
+		password?: string;
+	}
+): Promise<{
+	ok: boolean;
+	tenant?: HostingTenant;
+	generatedPassword?: string | null;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/tenants`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			generatedPassword?: string | null;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			generatedPassword: data.generatedPassword,
+			message: data.message ?? (res.ok ? 'Hosting account created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error provisioning hosting account' };
+	}
+}
+
+export async function toggleLiveHostingTenantSuspend(
+	base: string,
+	id: string,
+	suspended: boolean,
+	reason?: string
+): Promise<{ ok: boolean; tenant?: HostingTenant; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/tenants/${encodeURIComponent(id)}/suspend`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ suspended, reason })
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tenant?: HostingTenant;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			tenant: data.tenant,
+			message: data.message ?? (res.ok ? 'Account status updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating account status' };
+	}
+}
+
+export async function deleteLiveHostingTenant(base: string, id: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/tenants/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Account terminated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error terminating account' };
+	}
+}
+
+export async function issueLiveHostingSsoToken(
+	base: string,
+	id: string
+): Promise<{ ok: boolean; token?: string; portalUrl?: string; message?: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/tenants/${encodeURIComponent(id)}/sso-token`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			token?: string;
+			portalUrl?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			token: data.token,
+			portalUrl: data.portalUrl,
+			message: data.message
+		};
+	} catch {
+		return { ok: false, message: 'Network error issuing SSO token' };
+	}
+}
+
+export async function createLiveHostingPackage(
+	base: string,
+	pkg: Omit<HostingPackage, 'id'>
+): Promise<HostingPackage | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/packages`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(pkg)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as HostingPackage;
+	} catch {
+		return null;
+	}
+}
+
+export async function deleteLiveHostingPackage(base: string, id: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/packages/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Package deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting hosting package' };
 	}
 }

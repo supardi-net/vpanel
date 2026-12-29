@@ -2,6 +2,7 @@ mod db;
 mod embed;
 mod fleet;
 mod ops;
+mod portal;
 mod routes;
 
 use tokio::net::TcpListener;
@@ -48,7 +49,7 @@ async fn main() {
         collector.clone(),
         cfg.files_root.clone(),
         cfg.plugins_dir.clone(),
-        db,
+        db.clone(),
         auth,
         cfg.headless,
     );
@@ -72,7 +73,11 @@ async fn main() {
     let portal_handle = if !cfg.headless {
         if let Some(portal_addr) = cfg.portal_addr {
             if portal_addr != cfg.admin_addr {
-                let portal_app = build_customer_portal_router(collector.clone());
+                let portal_app = build_customer_portal_router(
+                    collector.clone(),
+                    db.clone(),
+                    cfg.files_root.clone(),
+                );
                 let portal_listener = TcpListener::bind(portal_addr).await.unwrap_or_else(|e| {
                     panic!("failed to bind customer portal listener on {portal_addr}: {e}")
                 });

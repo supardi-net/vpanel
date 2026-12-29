@@ -7,13 +7,20 @@ use aes_gcm::{
     aead::{Aead, KeyInit},
     Aes256Gcm, Nonce,
 };
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
+use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+type HmacSha256 = Hmac<Sha256>;
 
 const ENC_PREFIX: &str = "enc:v1:";
 
@@ -142,6 +149,65 @@ pub struct StoredDeployWebhook {
     pub enabled: bool,
     pub last_triggered: String,
     pub last_status: String,
+}
+
+/// Matches `HostingPackageFeatures` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingPackageFeaturesRecord {
+    pub ssh_access: bool,
+    pub wp_staging: bool,
+    pub git_webhooks: bool,
+    pub redis_cache: bool,
+    pub cron_jobs: bool,
+    pub webmail_sso: bool,
+}
+
+/// Matches `HostingPackage` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingPackageRecord {
+    pub id: String,
+    pub name: String,
+    pub disk_quota_gb: u32,
+    pub bandwidth_gb: u32,
+    pub max_inodes: u64,
+    pub max_domains: u32,
+    pub max_databases: u32,
+    pub max_mailboxes: u32,
+    pub cpu_cores_limit: u32,
+    pub ram_limit_gb: u32,
+    pub features: HostingPackageFeaturesRecord,
+}
+
+/// Matches `HostingTenant` in `web/src/lib/api/types.ts`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingTenantRecord {
+    pub id: String,
+    pub username: String,
+    pub owner_email: String,
+    pub primary_domain: String,
+    pub addon_domains: Vec<String>,
+    pub package_id: String,
+    pub disk_used_gb: f64,
+    pub bandwidth_used_gb: f64,
+    pub inodes_used: u64,
+    pub domains_count: u32,
+    pub databases_count: u32,
+    pub mailboxes_count: u32,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suspend_reason: Option<String>,
+    pub isolated_cgroup: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PortalSessionRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub impersonated: bool,
 }
 
 #[derive(Clone)]
@@ -334,14 +400,70 @@ impl ControlPlaneDb {
                 message TEXT NOT NULL,
                 FOREIGN KEY (webhook_id) REFERENCES deploy_webhooks(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS hosting_packages (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                disk_quota_gb INTEGER NOT NULL,
+                bandwidth_gb INTEGER NOT NULL,
+                max_inodes INTEGER NOT NULL,
+                max_domains INTEGER NOT NULL,
+                max_databases INTEGER NOT NULL,
+                max_mailboxes INTEGER NOT NULL,
+                cpu_cores_limit INTEGER NOT NULL,
+                ram_limit_gb INTEGER NOT NULL,
+                features_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hosting_tenants (
+                id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                owner_email TEXT NOT NULL,
+                primary_domain TEXT UNIQUE NOT NULL,
+                addon_domains_json TEXT NOT NULL,
+                package_id TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                disk_used_gb REAL NOT NULL DEFAULT 0.0,
+                bandwidth_used_gb REAL NOT NULL DEFAULT 0.0,
+                inodes_used INTEGER NOT NULL DEFAULT 0,
+                databases_count INTEGER NOT NULL DEFAULT 0,
+                mailboxes_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                suspend_reason TEXT,
+                isolated_cgroup INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                last_portal_login TEXT,
+                FOREIGN KEY (package_id) REFERENCES hosting_packages(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS portal_sessions (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                impersonated INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                last_active TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY (tenant_id) REFERENCES hosting_tenants(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS portal_tokens (
+                token_hash TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (tenant_id) REFERENCES hosting_tenants(id) ON DELETE CASCADE
+            );
             "#,
         )
         .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
 
-        Ok(Self {
+        let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             cipher_key,
-        })
+        };
+        db.seed_default_hosting_if_empty();
+        Ok(db)
     }
 
     // ---------- Fleet Nodes ----------
@@ -808,6 +930,685 @@ impl ControlPlaneDb {
             .map(|n| n > 0)
             .unwrap_or(false)
     }
+
+    // ---------- Customer Hosting Portal & Multi-Tenant SQLite Store ----------
+
+    fn portal_signing_key(&self) -> [u8; 32] {
+        // Domain-separated key derived from master key so Admin cookies and Portal cookies
+        // can NEVER cross-authenticate even if both keys originate from the same host.
+        let mut hasher = Sha256::new();
+        hasher.update(b"vpanel-portal-session-v1:");
+        hasher.update(self.cipher_key);
+        let digest = hasher.finalize();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        out
+    }
+
+    fn seed_default_hosting_if_empty(&self) {
+        let existing = self.list_hosting_packages();
+        if !existing.is_empty() {
+            return;
+        }
+        let defaults = vec![
+            HostingPackageRecord {
+                id: "pkg-starter".to_string(),
+                name: "Starter Shared".to_string(),
+                disk_quota_gb: 10,
+                bandwidth_gb: 250,
+                max_inodes: 150_000,
+                max_domains: 3,
+                max_databases: 3,
+                max_mailboxes: 5,
+                cpu_cores_limit: 1,
+                ram_limit_gb: 1,
+                features: HostingPackageFeaturesRecord {
+                    ssh_access: false,
+                    wp_staging: false,
+                    git_webhooks: false,
+                    redis_cache: false,
+                    cron_jobs: true,
+                    webmail_sso: true,
+                },
+            },
+            HostingPackageRecord {
+                id: "pkg-business".to_string(),
+                name: "Business Cloud".to_string(),
+                disk_quota_gb: 50,
+                bandwidth_gb: 1000,
+                max_inodes: 400_000,
+                max_domains: 15,
+                max_databases: 15,
+                max_mailboxes: 30,
+                cpu_cores_limit: 2,
+                ram_limit_gb: 4,
+                features: HostingPackageFeaturesRecord {
+                    ssh_access: true,
+                    wp_staging: true,
+                    git_webhooks: true,
+                    redis_cache: true,
+                    cron_jobs: true,
+                    webmail_sso: true,
+                },
+            },
+            HostingPackageRecord {
+                id: "pkg-agency".to_string(),
+                name: "Agency Pro".to_string(),
+                disk_quota_gb: 150,
+                bandwidth_gb: 4000,
+                max_inodes: 1_000_000,
+                max_domains: 50,
+                max_databases: 50,
+                max_mailboxes: 100,
+                cpu_cores_limit: 4,
+                ram_limit_gb: 8,
+                features: HostingPackageFeaturesRecord {
+                    ssh_access: true,
+                    wp_staging: true,
+                    git_webhooks: true,
+                    redis_cache: true,
+                    cron_jobs: true,
+                    webmail_sso: true,
+                },
+            },
+        ];
+        for pkg in &defaults {
+            let _ = self.upsert_hosting_package(pkg);
+        }
+
+        // Seed 1 sandbox customer account with real Argon2id password hash so `:2083` can be tested immediately
+        let default_pass = std::env::var("VPANEL_PORTAL_DEMO_PASSWORD")
+            .unwrap_or_else(|_| "portal-demo-2026".to_string());
+        let _ = self.create_hosting_tenant(
+            "tokobagus",
+            "owner@tokobagus.test",
+            "tokobagus.test",
+            "pkg-business",
+            &default_pass,
+        );
+    }
+
+    pub fn list_hosting_packages(&self) -> Vec<HostingPackageRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, name, disk_quota_gb, bandwidth_gb, max_inodes, max_domains, max_databases, max_mailboxes, cpu_cores_limit, ram_limit_gb, features_json FROM hosting_packages ORDER BY disk_quota_gb ASC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            let f_json: String = row.get(10)?;
+            let features = serde_json::from_str::<HostingPackageFeaturesRecord>(&f_json)
+                .unwrap_or(HostingPackageFeaturesRecord {
+                    ssh_access: false,
+                    wp_staging: false,
+                    git_webhooks: false,
+                    redis_cache: false,
+                    cron_jobs: true,
+                    webmail_sso: true,
+                });
+            Ok(HostingPackageRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                disk_quota_gb: row.get::<_, i64>(2)?.max(1) as u32,
+                bandwidth_gb: row.get::<_, i64>(3)?.max(1) as u32,
+                max_inodes: row.get::<_, i64>(4)?.max(1000) as u64,
+                max_domains: row.get::<_, i64>(5)?.max(1) as u32,
+                max_databases: row.get::<_, i64>(6)?.max(0) as u32,
+                max_mailboxes: row.get::<_, i64>(7)?.max(0) as u32,
+                cpu_cores_limit: row.get::<_, i64>(8)?.max(1) as u32,
+                ram_limit_gb: row.get::<_, i64>(9)?.max(1) as u32,
+                features,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn get_hosting_package(&self, id: &str) -> Option<HostingPackageRecord> {
+        self.list_hosting_packages()
+            .into_iter()
+            .find(|p| p.id == id)
+    }
+
+    pub fn upsert_hosting_package(&self, pkg: &HostingPackageRecord) -> Result<(), String> {
+        let features_json = serde_json::to_string(&pkg.features)
+            .map_err(|e| format!("failed to serialize package features: {e}"))?;
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                r#"
+                INSERT INTO hosting_packages (id, name, disk_quota_gb, bandwidth_gb, max_inodes, max_domains, max_databases, max_mailboxes, cpu_cores_limit, ram_limit_gb, features_json)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    disk_quota_gb = excluded.disk_quota_gb,
+                    bandwidth_gb = excluded.bandwidth_gb,
+                    max_inodes = excluded.max_inodes,
+                    max_domains = excluded.max_domains,
+                    max_databases = excluded.max_databases,
+                    max_mailboxes = excluded.max_mailboxes,
+                    cpu_cores_limit = excluded.cpu_cores_limit,
+                    ram_limit_gb = excluded.ram_limit_gb,
+                    features_json = excluded.features_json
+                "#,
+                params![
+                    pkg.id,
+                    pkg.name,
+                    pkg.disk_quota_gb as i64,
+                    pkg.bandwidth_gb as i64,
+                    pkg.max_inodes as i64,
+                    pkg.max_domains as i64,
+                    pkg.max_databases as i64,
+                    pkg.max_mailboxes as i64,
+                    pkg.cpu_cores_limit as i64,
+                    pkg.ram_limit_gb as i64,
+                    features_json
+                ],
+            )
+            .map_err(|e| format!("failed to upsert hosting package: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_hosting_package(&self, id: &str) -> Result<bool, String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        let in_use: i64 = guard
+            .query_row(
+                "SELECT COUNT(*) FROM hosting_tenants WHERE package_id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if in_use > 0 {
+            return Err("Cannot delete hosting package while active accounts use it".to_string());
+        }
+        guard
+            .execute("DELETE FROM hosting_packages WHERE id = ?1", params![id])
+            .map(|n| n > 0)
+            .map_err(|e| format!("failed to delete hosting package: {e}"))
+    }
+
+    fn row_to_tenant(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostingTenantRecord> {
+        let addons_json: String = row.get(4)?;
+        let addon_domains = serde_json::from_str::<Vec<String>>(&addons_json).unwrap_or_default();
+        let domains_count = (1 + addon_domains.len()) as u32;
+        Ok(HostingTenantRecord {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            owner_email: row.get(2)?,
+            primary_domain: row.get(3)?,
+            addon_domains,
+            package_id: row.get(5)?,
+            disk_used_gb: row.get(6)?,
+            bandwidth_used_gb: row.get(7)?,
+            inodes_used: row.get::<_, i64>(8)?.max(0) as u64,
+            domains_count,
+            databases_count: row.get::<_, i64>(9)?.max(0) as u32,
+            mailboxes_count: row.get::<_, i64>(10)?.max(0) as u32,
+            status: row.get(11)?,
+            suspend_reason: row.get(12)?,
+            isolated_cgroup: row.get::<_, i64>(13)? != 0,
+            created_at: row.get(14)?,
+        })
+    }
+
+    pub fn list_hosting_tenants(&self) -> Vec<HostingTenantRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, username, owner_email, primary_domain, addon_domains_json, package_id, disk_used_gb, bandwidth_used_gb, inodes_used, databases_count, mailboxes_count, status, suspend_reason, isolated_cgroup, created_at FROM hosting_tenants ORDER BY rowid DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], Self::row_to_tenant) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn get_hosting_tenant_by_id(&self, id: &str) -> Option<HostingTenantRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return None;
+        };
+        guard
+            .query_row(
+                "SELECT id, username, owner_email, primary_domain, addon_domains_json, package_id, disk_used_gb, bandwidth_used_gb, inodes_used, databases_count, mailboxes_count, status, suspend_reason, isolated_cgroup, created_at FROM hosting_tenants WHERE id = ?1",
+                params![id],
+                Self::row_to_tenant,
+            )
+            .ok()
+    }
+
+    pub fn find_hosting_tenant_by_identifier(
+        &self,
+        identifier: &str,
+    ) -> Option<(HostingTenantRecord, String)> {
+        let q = identifier.trim().to_lowercase();
+        let Ok(guard) = self.conn.lock() else {
+            return None;
+        };
+        guard
+            .query_row(
+                "SELECT id, username, owner_email, primary_domain, addon_domains_json, package_id, disk_used_gb, bandwidth_used_gb, inodes_used, databases_count, mailboxes_count, status, suspend_reason, isolated_cgroup, created_at, password_hash FROM hosting_tenants WHERE lower(username) = ?1 OR lower(owner_email) = ?1 OR lower(primary_domain) = ?1",
+                params![q],
+                |row| {
+                    let tenant = Self::row_to_tenant(row)?;
+                    let pw_hash: String = row.get(15)?;
+                    Ok((tenant, pw_hash))
+                },
+            )
+            .ok()
+    }
+
+    pub fn create_hosting_tenant(
+        &self,
+        username: &str,
+        owner_email: &str,
+        primary_domain: &str,
+        package_id: &str,
+        password_plain: &str,
+    ) -> Result<HostingTenantRecord, String> {
+        let clean_user = username.trim().to_lowercase();
+        if clean_user.len() < 3
+            || clean_user.len() > 24
+            || !clean_user
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            return Err(
+                "Username must be 3-24 chars (lowercase letters, digits, '_' or '-')".to_string(),
+            );
+        }
+        let clean_domain = primary_domain.trim().to_lowercase();
+        validate_portal_domain(&clean_domain)?;
+        let clean_email = owner_email.trim().to_lowercase();
+        if !clean_email.contains('@') || clean_email.len() < 5 {
+            return Err("Valid owner email address is required".to_string());
+        }
+        if password_plain.len() < 8 {
+            return Err("Account password must be at least 8 characters".to_string());
+        }
+        if self.get_hosting_package(package_id).is_none() {
+            return Err(format!("Hosting package '{package_id}' does not exist"));
+        }
+
+        let pw_hash = hash_portal_password(password_plain)?;
+        let id = format!("ten-{}", Utc::now().timestamp_millis());
+        let created_at = Utc::now().format("%Y-%m-%d").to_string();
+
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                r#"
+                INSERT INTO hosting_tenants (id, username, owner_email, primary_domain, addon_domains_json, package_id, password_hash, disk_used_gb, bandwidth_used_gb, inodes_used, databases_count, mailboxes_count, status, suspend_reason, isolated_cgroup, created_at)
+                VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6, 0.01, 0.0, 128, 0, 0, 'active', NULL, 1, ?7)
+                "#,
+                params![id, clean_user, clean_email, clean_domain, package_id, pw_hash, created_at],
+            )
+            .map_err(|e| format!("failed to create hosting account (duplicate username/domain?): {e}"))?;
+        drop(guard);
+
+        self.get_hosting_tenant_by_id(&id)
+            .ok_or_else(|| "created tenant could not be reloaded".to_string())
+    }
+
+    pub fn verify_hosting_tenant_login(
+        &self,
+        identifier: &str,
+        password_plain: &str,
+    ) -> Result<HostingTenantRecord, (u16, String)> {
+        let Some((tenant, pw_hash)) = self.find_hosting_tenant_by_identifier(identifier) else {
+            return Err((401, "Invalid hosting username/email or password".to_string()));
+        };
+        if !verify_portal_password(password_plain, &pw_hash) {
+            return Err((401, "Invalid hosting username/email or password".to_string()));
+        }
+        if tenant.status != "active" {
+            let reason = tenant
+                .suspend_reason
+                .clone()
+                .unwrap_or_else(|| "Please contact hosting billing support.".to_string());
+            return Err((
+                403,
+                format!("Account '{}' is suspended: {reason}", tenant.username),
+            ));
+        }
+        if let Ok(guard) = self.conn.lock() {
+            let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+            let _ = guard.execute(
+                "UPDATE hosting_tenants SET last_portal_login = ?1 WHERE id = ?2",
+                params![now, tenant.id],
+            );
+        }
+        Ok(tenant)
+    }
+
+    pub fn change_hosting_tenant_password(
+        &self,
+        tenant_id: &str,
+        current_password: Option<&str>,
+        new_password: &str,
+    ) -> Result<(), String> {
+        if new_password.len() < 8 {
+            return Err("New password must be at least 8 characters".to_string());
+        }
+        if let Some(cur) = current_password {
+            let stored_hash: String = {
+                let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+                guard
+                    .query_row(
+                        "SELECT password_hash FROM hosting_tenants WHERE id = ?1",
+                        params![tenant_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| "Hosting account not found".to_string())?
+            };
+            if !verify_portal_password(cur, &stored_hash) {
+                return Err("Current password is incorrect".to_string());
+            }
+        }
+        let next_hash = hash_portal_password(new_password)?;
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "UPDATE hosting_tenants SET password_hash = ?1 WHERE id = ?2",
+                params![next_hash, tenant_id],
+            )
+            .map_err(|e| format!("failed to update password: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_hosting_tenant_status(
+        &self,
+        tenant_id: &str,
+        suspended: bool,
+        reason: Option<String>,
+    ) -> Result<HostingTenantRecord, String> {
+        let status = if suspended { "suspended" } else { "active" };
+        let clean_reason = if suspended {
+            Some(reason.unwrap_or_else(|| "Suspended by server administrator".to_string()))
+        } else {
+            None
+        };
+        {
+            let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+            let changed = guard
+                .execute(
+                    "UPDATE hosting_tenants SET status = ?1, suspend_reason = ?2 WHERE id = ?3",
+                    params![status, clean_reason, tenant_id],
+                )
+                .map_err(|e| format!("failed to update tenant status: {e}"))?;
+            if changed == 0 {
+                return Err("Hosting account not found".to_string());
+            }
+            if suspended {
+                let _ = guard.execute(
+                    "DELETE FROM portal_sessions WHERE tenant_id = ?1",
+                    params![tenant_id],
+                );
+            }
+        }
+        self.get_hosting_tenant_by_id(tenant_id)
+            .ok_or_else(|| "Hosting account not found".to_string())
+    }
+
+    pub fn add_hosting_tenant_addon_domain(
+        &self,
+        tenant_id: &str,
+        raw_domain: &str,
+    ) -> Result<HostingTenantRecord, (u16, String)> {
+        let domain = raw_domain.trim().to_lowercase();
+        validate_portal_domain(&domain).map_err(|e| (400, e))?;
+
+        let Some(mut tenant) = self.get_hosting_tenant_by_id(tenant_id) else {
+            return Err((404, "Hosting account not found".to_string()));
+        };
+        let Some(pkg) = self.get_hosting_package(&tenant.package_id) else {
+            return Err((500, "Assigned hosting package missing".to_string()));
+        };
+
+        if tenant.primary_domain == domain || tenant.addon_domains.contains(&domain) {
+            return Err((400, format!("Domain '{domain}' is already attached to this account")));
+        }
+        if tenant.domains_count >= pkg.max_domains {
+            return Err((
+                403,
+                format!(
+                    "Domain quota reached ({}/{}) for {} plan. Upgrade plan to add more domains.",
+                    tenant.domains_count, pkg.max_domains, pkg.name
+                ),
+            ));
+        }
+
+        tenant.addon_domains.push(domain);
+        let addons_json = serde_json::to_string(&tenant.addon_domains)
+            .map_err(|e| (500, format!("failed to serialize domains: {e}")))?;
+        {
+            let guard = self.conn.lock().map_err(|_| (500, "DB lock poisoned".to_string()))?;
+            guard
+                .execute(
+                    "UPDATE hosting_tenants SET addon_domains_json = ?1 WHERE id = ?2",
+                    params![addons_json, tenant_id],
+                )
+                .map_err(|e| (500, format!("failed to persist addon domain: {e}")))?;
+        }
+        self.get_hosting_tenant_by_id(tenant_id)
+            .ok_or_else(|| (404, "Hosting account not found".to_string()))
+    }
+
+    pub fn remove_hosting_tenant_addon_domain(
+        &self,
+        tenant_id: &str,
+        raw_domain: &str,
+    ) -> Result<HostingTenantRecord, (u16, String)> {
+        let domain = raw_domain.trim().to_lowercase();
+        let Some(mut tenant) = self.get_hosting_tenant_by_id(tenant_id) else {
+            return Err((404, "Hosting account not found".to_string()));
+        };
+        if tenant.primary_domain == domain {
+            return Err((400, "Primary domain cannot be removed from a hosting account".to_string()));
+        }
+        let before = tenant.addon_domains.len();
+        tenant.addon_domains.retain(|d| d != &domain);
+        if tenant.addon_domains.len() == before {
+            return Err((404, format!("Addon domain '{domain}' not found")));
+        }
+        let addons_json = serde_json::to_string(&tenant.addon_domains)
+            .map_err(|e| (500, format!("failed to serialize domains: {e}")))?;
+        {
+            let guard = self.conn.lock().map_err(|_| (500, "DB lock poisoned".to_string()))?;
+            guard
+                .execute(
+                    "UPDATE hosting_tenants SET addon_domains_json = ?1 WHERE id = ?2",
+                    params![addons_json, tenant_id],
+                )
+                .map_err(|e| (500, format!("failed to persist addon domains: {e}")))?;
+        }
+        self.get_hosting_tenant_by_id(tenant_id)
+            .ok_or_else(|| (404, "Hosting account not found".to_string()))
+    }
+
+    pub fn delete_hosting_tenant(&self, tenant_id: &str) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        guard
+            .execute("DELETE FROM hosting_tenants WHERE id = ?1", params![tenant_id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    // ---------- Isolated Portal Sessions (`vpanel_portal_session`) & Single-Use Tokens ----------
+
+    pub fn create_portal_session(&self, tenant_id: &str, impersonated: bool) -> Result<String, String> {
+        let mut raw_id = [0u8; 18];
+        OsRng.fill_bytes(&mut raw_id);
+        let session_id = hex::encode(raw_id);
+        let now = Utc::now();
+        let now_str = now.format("%Y-%m-%d %H:%M UTC").to_string();
+        let ttl_secs = if impersonated { 3600 } else { 7 * 86400 };
+        let expires_at = now.timestamp() + ttl_secs;
+
+        {
+            let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+            let _ = guard.execute(
+                "DELETE FROM portal_sessions WHERE expires_at < ?1",
+                params![now.timestamp()],
+            );
+            guard
+                .execute(
+                    "INSERT INTO portal_sessions (id, tenant_id, impersonated, created_at, last_active, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![session_id, tenant_id, if impersonated { 1 } else { 0 }, now_str, now_str, expires_at],
+                )
+                .map_err(|e| format!("failed to store portal session: {e}"))?;
+        }
+
+        let key = self.portal_signing_key();
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&key).expect("HMAC key");
+        mac.update(session_id.as_bytes());
+        let sig = hex::encode(mac.finalize().into_bytes());
+        Ok(format!("{session_id}.{sig}"))
+    }
+
+    pub fn verify_portal_session_cookie(&self, cookie_header: Option<&str>) -> Option<PortalSessionRecord> {
+        let header = cookie_header?;
+        let token = header.split(';').find_map(|part| {
+            let trimmed = part.trim();
+            trimmed.strip_prefix("vpanel_portal_session=")
+        })?;
+        let (session_id, sig_hex) = token.split_once('.')?;
+        let provided_sig = hex::decode(sig_hex).ok()?;
+
+        let key = self.portal_signing_key();
+        let mut mac = <HmacSha256 as Mac>::new_from_slice(&key).ok()?;
+        mac.update(session_id.as_bytes());
+        mac.verify_slice(&provided_sig).ok()?;
+
+        let now = Utc::now().timestamp();
+        let guard = self.conn.lock().ok()?;
+        let rec = guard
+            .query_row(
+                "SELECT id, tenant_id, impersonated, expires_at FROM portal_sessions WHERE id = ?1",
+                params![session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? != 0,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .ok()?;
+
+        if rec.3 < now {
+            let _ = guard.execute("DELETE FROM portal_sessions WHERE id = ?1", params![session_id]);
+            return None;
+        }
+        let now_str = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        let _ = guard.execute(
+            "UPDATE portal_sessions SET last_active = ?1 WHERE id = ?2",
+            params![now_str, session_id],
+        );
+
+        Some(PortalSessionRecord {
+            id: rec.0,
+            tenant_id: rec.1,
+            impersonated: rec.2,
+        })
+    }
+
+    pub fn revoke_portal_session(&self, session_id: &str) {
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute("DELETE FROM portal_sessions WHERE id = ?1", params![session_id]);
+        }
+    }
+
+    pub fn issue_portal_token(&self, tenant_id: &str, kind: &str, ttl_secs: i64) -> Result<String, String> {
+        let mut raw = [0u8; 24];
+        OsRng.fill_bytes(&mut raw);
+        let plain = format!("vpt_{}", hex::encode(raw));
+        let token_hash = hex::encode(Sha256::digest(plain.as_bytes()));
+        let expires_at = Utc::now().timestamp() + ttl_secs;
+
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "INSERT INTO portal_tokens (token_hash, tenant_id, kind, expires_at, used) VALUES (?1, ?2, ?3, ?4, 0)",
+                params![token_hash, tenant_id, kind, expires_at],
+            )
+            .map_err(|e| format!("failed to store portal token: {e}"))?;
+        Ok(plain)
+    }
+
+    pub fn consume_portal_token(&self, plain_token: &str, expected_kind: &str) -> Option<String> {
+        let token_hash = hex::encode(Sha256::digest(plain_token.trim().as_bytes()));
+        let now = Utc::now().timestamp();
+        let guard = self.conn.lock().ok()?;
+        let row = guard
+            .query_row(
+                "SELECT tenant_id, kind, expires_at, used FROM portal_tokens WHERE token_hash = ?1",
+                params![token_hash],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .ok()?;
+
+        if row.1 != expected_kind || row.2 < now || row.3 != 0 {
+            return None;
+        }
+        let _ = guard.execute(
+            "UPDATE portal_tokens SET used = 1 WHERE token_hash = ?1",
+            params![token_hash],
+        );
+        Some(row.0)
+    }
+}
+
+pub fn validate_portal_domain(domain: &str) -> Result<(), String> {
+    if domain.len() < 3 || domain.len() > 253 || !domain.contains('.') {
+        return Err("Domain must be a valid FQDN (e.g. shop.example.com)".to_string());
+    }
+    if domain.starts_with('.') || domain.ends_with('.') || domain.contains("..") {
+        return Err("Domain contains invalid dot placement".to_string());
+    }
+    for label in domain.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err("Domain contains invalid characters".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn hash_portal_password(plain: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(plain.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("Argon2id hashing failed: {e}"))
+}
+
+fn verify_portal_password(plain: &str, stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(plain.as_bytes(), &parsed)
+        .is_ok()
 }
 
 #[cfg(test)]

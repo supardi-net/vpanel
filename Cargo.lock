@@ -2447,6 +2447,7 @@ name = "vpaneld"
 version = "0.4.0"
 dependencies = [
  "aes-gcm",
+ "argon2",
  "axum",
  "base64 0.22.1",
  "chrono",

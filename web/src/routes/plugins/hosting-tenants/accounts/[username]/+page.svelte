@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -61,6 +62,19 @@
 		return Math.min(100, Math.round((used / Math.max(1, max)) * 100));
 	}
 
+	async function launchCustomerPortal() {
+		if (!tenant) return;
+		panelStore.recordPortalLogin(tenant.username, true);
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const url = await panelStore.openLiveCustomerPortalSso(tenant.id);
+			if (url) {
+				await goto(url);
+			}
+			return;
+		}
+		await goto(`/portal?tenant=${encodeURIComponent(tenant.username)}&impersonate=1`);
+	}
+
 	function handleAddAddon(e: SubmitEvent) {
 		e.preventDefault();
 		if (!tenant || !newAddonDomain.trim()) return;
@@ -103,14 +117,14 @@
 
 			<div class="flex flex-wrap items-center gap-2">
 				{#if tenant.status === 'active'}
-					<a
-						href="/portal?tenant={encodeURIComponent(tenant.username)}&impersonate=1"
+					<button
+						type="button"
 						class="vp-btn vp-btn-secondary text-xs"
-						onclick={() => panelStore.recordPortalLogin(tenant.username, true)}
+						onclick={() => void launchCustomerPortal()}
 					>
 						<ExternalLink size={13} />
 						Open Customer Portal
-					</a>
+					</button>
 				{/if}
 				<button
 					type="button"

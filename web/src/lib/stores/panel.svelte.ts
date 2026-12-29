@@ -15,6 +15,8 @@ import {
 	createLiveBackupTarget,
 	createLiveDeployWebhook,
 	createLiveDockerContainer,
+	createLiveHostingPackage,
+	createLiveHostingTenant,
 	createLiveNginxSite,
 	createLivePgBackup,
 	createLivePgDatabase,
@@ -28,12 +30,15 @@ import {
 	deleteLiveCronJob,
 	deleteLiveDeployWebhook,
 	deleteLiveFirewallRule,
+	deleteLiveHostingPackage,
+	deleteLiveHostingTenant,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
 	deleteLiveSftpAccount,
 	deleteLiveSshKey,
 	dropLivePgDatabase,
 	dropLivePgRole,
+	fetchLiveAdminHostingState,
 	fetchLiveAlertChannels,
 	fetchLiveApiTokens,
 	fetchLiveAuditLogs,
@@ -61,6 +66,7 @@ import {
 	fetchLiveSystemSummary,
 	fetchLiveUsers,
 	installLivePlugin,
+	issueLiveHostingSsoToken,
 	logoutLive,
 	probeLiveBackend,
 	pruneLiveDockerUnused,
@@ -86,6 +92,7 @@ import {
 	toggleLiveCronJob,
 	toggleLiveDeployWebhook,
 	toggleLiveFirewallGlobal,
+	toggleLiveHostingTenantSuspend,
 	toggleLivePgExtension,
 	toggleLivePlugin,
 	toggleLiveSftpAccount,
@@ -770,7 +777,8 @@ class PanelStore {
 				liveSshKeys,
 				liveOsUpdates,
 				liveSettings,
-				liveSftpAccounts
+				liveSftpAccounts,
+				liveHostingState
 			] = await Promise.all([
 				fetchLiveSystemSummary(base),
 				fetchLiveServices(base, 40),
@@ -789,7 +797,8 @@ class PanelStore {
 				fetchLiveSshKeys(base),
 				fetchLiveOsUpdates(base),
 				fetchLiveSettings(base),
-				fetchLiveSftpAccounts(base)
+				fetchLiveSftpAccounts(base),
+				fetchLiveAdminHostingState(base)
 			]);
 
 			const mappedSessions: PanelSession[] | null = liveSessions
@@ -850,6 +859,15 @@ class PanelStore {
 					...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
 					...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
 					...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {}),
+					...(liveHostingState
+						? {
+								hosting: {
+									...template.hosting,
+									packages: liveHostingState.packages,
+									tenants: liveHostingState.tenants
+								}
+							}
+						: {}),
 					settings: {
 						...template.settings,
 						...(liveSettings ?? {}),
@@ -4605,7 +4623,48 @@ class PanelStore {
 			description: `Home /home/${cleanUser} & cgroups v2 limits applied.`,
 			tone: 'ok'
 		});
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			void createLiveHostingTenant(base, {
+				username: cleanUser,
+				ownerEmail: tenant.ownerEmail,
+				primaryDomain: cleanDomain,
+				packageId: input.packageId
+			}).then((res) => {
+				if (res.ok && res.tenant) {
+					const created = res.tenant;
+					this.updateActive((srv) => ({
+						...srv,
+						hosting: {
+							...srv.hosting,
+							tenants: srv.hosting.tenants.map((t) =>
+								t.username === cleanUser ? created : t
+							)
+						}
+					}));
+					if (res.generatedPassword) {
+						toastStore.push(`Portal password for ${created.username}`, {
+							description: `Generated password: ${res.generatedPassword}`,
+							tone: 'info'
+						});
+					}
+				}
+			});
+		}
 		return tenant;
+	}
+
+	async openLiveCustomerPortalSso(tenantId: string): Promise<string | null> {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return null;
+		const res = await issueLiveHostingSsoToken(this.liveApiBase, tenantId);
+		if (!res.ok || !res.portalUrl) {
+			toastStore.push('Failed to issue SSO token', {
+				description: res.message ?? 'Could not create impersonation token.',
+				tone: 'danger'
+			});
+			return null;
+		}
+		return res.portalUrl;
 	}
 
 	updateHostingTenant(id: string, patch: Partial<HostingTenant>) {
@@ -4649,6 +4708,9 @@ class PanelStore {
 		);
 		this.persist();
 		toastStore.push(`Account ${target.username} suspended`, { description: cleanReason, tone: 'warn' });
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLiveHostingTenantSuspend(this.liveApiBase, id, true, cleanReason);
+		}
 	}
 
 	unsuspendHostingTenant(id: string) {
@@ -4666,6 +4728,9 @@ class PanelStore {
 		this.logActivity(this.activeServerId, 'plugin', `Unsuspended hosting account "${target.username}"`, 'ok');
 		this.persist();
 		toastStore.push(`Account ${target.username} reactivated`, { tone: 'ok' });
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLiveHostingTenantSuspend(this.liveApiBase, id, false);
+		}
 	}
 
 	toggleHostingTenantStatus(id: string) {
@@ -4766,6 +4831,9 @@ class PanelStore {
 		}
 		this.persist();
 		toastStore.push('Hosting account terminated', { tone: 'warn' });
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveHostingTenant(this.liveApiBase, id);
+		}
 	}
 
 	addHostingPackage(pkg: Omit<HostingPackage, 'id'>) {
@@ -4777,6 +4845,19 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push(`Hosting package "${pkg.name}" created`, { tone: 'ok' });
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void createLiveHostingPackage(this.liveApiBase, pkg).then((created) => {
+				if (created) {
+					this.updateActive((srv) => ({
+						...srv,
+						hosting: {
+							...srv.hosting,
+							packages: srv.hosting.packages.map((p) => (p.id === next.id ? created : p))
+						}
+					}));
+				}
+			});
+		}
 	}
 
 	updateHostingPackage(id: string, patch: Partial<Omit<HostingPackage, 'id'>>) {
@@ -4806,6 +4887,9 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('Hosting package removed', { tone: 'info' });
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveHostingPackage(this.liveApiBase, id);
+		}
 	}
 
 	updateHostingBillingConfig(patch: { billingWebhookUrl?: string; cgroupIsolationDefault?: boolean }) {

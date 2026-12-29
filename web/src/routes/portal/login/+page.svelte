@@ -1,5 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import {
+		fetchLivePortalMe,
+		forgotLivePortalPassword,
+		loginLivePortal,
+		resolveLiveApiBase
+	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -9,6 +15,10 @@
 	let identifier = $state('');
 	let password = $state('');
 	let errorMsg = $state('');
+	let submitting = $state(false);
+	let livePortalDetected = $state(false);
+	let liveServerHost = $state<string | null>(null);
+	let livePortalPort = $state<number | null>(null);
 
 	let forgotOpen = $state(false);
 	let forgotUser = $state('');
@@ -16,9 +26,47 @@
 		null
 	);
 
+	let livePortalBase = $state<string | null>(null);
+
+	$effect(() => {
+		const base = resolveLiveApiBase();
+		if (base === null) return;
+		let cancelled = false;
+		void fetchLivePortalMe(base).then((me) => {
+			if (cancelled || !me) return;
+			livePortalBase = base;
+			livePortalDetected = true;
+			liveServerHost = me.serverHostname;
+			livePortalPort = me.portalPort;
+			if (me.authenticated) {
+				void goto('/portal');
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
 	async function handleLogin(e: SubmitEvent) {
 		e.preventDefault();
 		errorMsg = '';
+
+		if (livePortalDetected && livePortalBase !== null) {
+			submitting = true;
+			const res = await loginLivePortal(identifier.trim(), password, livePortalBase);
+			submitting = false;
+			if (!res.ok || !res.tenant) {
+				errorMsg = res.message;
+				return;
+			}
+			toastStore.push(`Welcome back, ${res.tenant.username}`, {
+				description: `Signed in to isolated Customer Portal (${res.tenant.primaryDomain}).`,
+				tone: 'ok'
+			});
+			await goto('/portal');
+			return;
+		}
+
 		const q = identifier.trim().toLowerCase();
 		const matched = panelStore.hosting.tenants.find(
 			(t) =>
@@ -44,8 +92,23 @@
 		await goto(`/portal?tenant=${encodeURIComponent(matched.username)}`);
 	}
 
-	function handleForgot(e: SubmitEvent) {
+	async function handleForgot(e: SubmitEvent) {
 		e.preventDefault();
+		if (livePortalDetected && livePortalBase !== null) {
+			const res = await forgotLivePortalPassword(forgotUser.trim(), livePortalBase);
+			if (!res.ok || !res.resetUrl) {
+				toastStore.push(res.message, { tone: 'warn' });
+				return;
+			}
+			const origin = typeof window !== 'undefined' ? window.location.origin : '';
+			resetResult = {
+				delivery: res.delivery ?? 'manual-link',
+				resetUrl: res.resetUrl.startsWith('http') ? res.resetUrl : `${origin}${res.resetUrl}`,
+				via: res.via ?? 'SQLite Portal Token'
+			};
+			return;
+		}
+
 		const q = forgotUser.trim().toLowerCase();
 		const matched = panelStore.hosting.tenants.find(
 			(t) => t.username.toLowerCase() === q || t.ownerEmail.toLowerCase() === q
@@ -80,7 +143,7 @@
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Customer Hosting Portal</h1>
 			<p class="text-xs" style="color: var(--text-secondary);">
-				Customer Portal · <span class="font-mono">{panelStore.system.hostname}:{panelStore.settings.customerPortalPort}</span> · Isolated cPanel Mode
+				Customer Portal · <span class="font-mono">{liveServerHost ?? panelStore.system.hostname}:{livePortalPort ?? panelStore.settings.customerPortalPort}</span> · Isolated cPanel Mode
 			</p>
 		</div>
 
@@ -138,14 +201,18 @@
 					</div>
 				{/if}
 
-				<button type="submit" class="vp-btn vp-btn-primary w-full justify-center py-2.5">
+				<button
+					type="submit"
+					disabled={submitting}
+					class="vp-btn vp-btn-primary w-full justify-center py-2.5"
+				>
 					<Lock size={14} />
-					Sign in to Hosting Account
+					{submitting ? 'Verifying Argon2id credentials…' : 'Sign in to Hosting Account'}
 				</button>
 			</form>
 
 			<!-- Quick Demo Customer Switcher (only shown in standalone Mock Mode) -->
-			{#if panelStore.backendMode === 'mock'}
+			{#if !livePortalDetected && panelStore.backendMode === 'mock'}
 				<div class="border-t pt-4 space-y-2" style="border-color: var(--border-subtle);">
 					<p class="text-[11px] font-medium" style="color: var(--text-muted);">
 						Demo Customer Accounts (click to fill):
