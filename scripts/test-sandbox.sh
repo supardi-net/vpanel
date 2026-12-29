@@ -318,4 +318,39 @@ echo "$BK_CHECK" | grep -q '"ok":true'
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/snapshots/${SNAP_ID}" | grep -q '"ok":true'
 echo "Real Restic Forget & Prune (${SNAP_ID}) -> OK!"
 
-echo ">>> ALL 13-STEP 3-NODE DOCKER SANDBOX + 4 OFFICIAL SIDECARS (NGINX + DOCKER + POSTGRES + RESTIC BACKUP) TESTS PASSED!"
+echo ">>> 14. Verifying Persisted Node Settings & Real SFTP Chroot Accounts (Local + Edge Agent)..."
+SET_PUT=$(curl -sf -b "$COOKIE_JAR" -X PUT -H "Content-Type: application/json" \
+  -d '{"timezone":"Asia/Jakarta","registryChannel":"beta"}' \
+  http://127.0.0.1:8443/api/v1/system/settings)
+echo "$SET_PUT" | grep -q '"timezone":"Asia/Jakarta"'
+curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/system/settings | grep -q '"registryChannel":"beta"'
+# Restore stable channel
+curl -sf -b "$COOKIE_JAR" -X PUT -H "Content-Type: application/json" \
+  -d '{"registryChannel":"stable"}' \
+  http://127.0.0.1:8443/api/v1/system/settings | grep -q '"ok":true'
+echo "Persisted Node Settings (settings.json chmod 600) -> OK!"
+
+# SFTP Self-Protection Guard blocks root & /etc -> HTTP 403
+SFTP_G1=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"username":"root","protocol":"sftp-chroot","rootDirectory":"/srv/vpanel-sandbox/sites","access":"read-write","quotaGb":5}' \
+  http://127.0.0.1:8443/api/v1/sftp-accounts)
+SFTP_G2=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"username":"sftp_badpath","protocol":"sftp-chroot","rootDirectory":"/etc/ssh","access":"read-only","quotaGb":5}' \
+  http://127.0.0.1:8443/api/v1/sftp-accounts)
+echo "SFTP Self-Protection Guard (root & /etc/ssh) -> HTTP ${SFTP_G1} / ${SFTP_G2}"
+test "$SFTP_G1" = "403" && test "$SFTP_G2" = "403"
+
+# Provision real Linux nologin SFTP chroot account -> verify OpenSSH drop-in -> toggle lock -> delete
+SFTP_CREATED=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"username":"sftp_e2e_dev","protocol":"sftp-chroot","rootDirectory":"/srv/vpanel-sandbox/sites","access":"read-only","quotaGb":10}' \
+  http://127.0.0.1:8443/api/v1/sftp-accounts)
+echo "$SFTP_CREATED" | grep -q '"sshdConfigWritten":true'
+SFTP_ID=$(echo "$SFTP_CREATED" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+test -n "$SFTP_ID"
+docker exec vpanel-control grep -q "Match User sftp_e2e_dev" /etc/ssh/sshd_config.d/90-vpanel-sftp.conf
+docker exec vpanel-control grep -q "ForceCommand internal-sftp -R" /etc/ssh/sshd_config.d/90-vpanel-sftp.conf
+curl -sf -b "$COOKIE_JAR" -X POST "http://127.0.0.1:8443/api/v1/sftp-accounts/${SFTP_ID}/toggle" | grep -q '"status":"locked"'
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/sftp-accounts/${SFTP_ID}" | grep -q '"ok":true'
+echo "Real SFTP Chroot Provisioning, OpenSSH Drop-In, Lock & Delete -> OK!"
+
+echo ">>> ALL 14-STEP 3-NODE DOCKER SANDBOX + 4 OFFICIAL SIDECARS + CORE ADMIN 100% LIVE TESTS PASSED!"

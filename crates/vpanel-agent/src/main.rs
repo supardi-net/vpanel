@@ -6,8 +6,8 @@ use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use vpanel_core::{
-    build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, PluginEngine, SafeFs,
-    SecurityAuditor,
+    build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, NodeSettingsStore,
+    PluginEngine, SafeFs, SecurityAuditor, SftpAccountManager,
 };
 
 pub fn build_agent_router(
@@ -17,11 +17,15 @@ pub fn build_agent_router(
     auth_token: Option<String>,
 ) -> Router {
     let security = SecurityAuditor::new(&plugins_dir, false);
+    let settings = NodeSettingsStore::new(&plugins_dir);
+    let sftp_accounts = SftpAccountManager::new(&plugins_dir);
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
         plugins: PluginEngine::init(plugins_dir),
         security,
+        settings,
+        sftp_accounts,
         auth: None,
         server_name: "vpanel-agent".to_string(),
         role: "headless-agent".to_string(),

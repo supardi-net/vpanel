@@ -19,6 +19,7 @@ import {
 	createLivePgBackup,
 	createLivePgDatabase,
 	createLivePgRole,
+	createLiveSftpAccount,
 	createLiveUser,
 	deleteLiveAlertChannel,
 	deleteLiveBackupPolicy,
@@ -29,6 +30,7 @@ import {
 	deleteLiveFirewallRule,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
+	deleteLiveSftpAccount,
 	deleteLiveSshKey,
 	dropLivePgDatabase,
 	dropLivePgRole,
@@ -51,6 +53,8 @@ import {
 	fetchLiveSecurityAudit,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
+	fetchLiveSettings,
+	fetchLiveSftpAccounts,
 	fetchLiveSshKeys,
 	fetchLiveSystemMailer,
 	fetchLiveSystemMetrics,
@@ -84,6 +88,7 @@ import {
 	toggleLiveFirewallGlobal,
 	toggleLivePgExtension,
 	toggleLivePlugin,
+	toggleLiveSftpAccount,
 	toggleLiveUserStatus,
 	toggleLiveUserTotp,
 	uninstallLivePlugin,
@@ -93,6 +98,7 @@ import {
 	updateLivePgTuning,
 	updateLivePlugin,
 	updateLiveSecurityPolicy,
+	updateLiveSettings,
 	verifyLiveNginxTls,
 	type LivePluginStatus
 } from '#lib/api/client';
@@ -762,7 +768,9 @@ class PanelStore {
 				liveUsers,
 				liveApiTokens,
 				liveSshKeys,
-				liveOsUpdates
+				liveOsUpdates,
+				liveSettings,
+				liveSftpAccounts
 			] = await Promise.all([
 				fetchLiveSystemSummary(base),
 				fetchLiveServices(base, 40),
@@ -779,7 +787,9 @@ class PanelStore {
 				fetchLiveUsers(base),
 				fetchLiveApiTokens(base),
 				fetchLiveSshKeys(base),
-				fetchLiveOsUpdates(base)
+				fetchLiveOsUpdates(base),
+				fetchLiveSettings(base),
+				fetchLiveSftpAccounts(base)
 			]);
 
 			const mappedSessions: PanelSession[] | null = liveSessions
@@ -839,10 +849,14 @@ class PanelStore {
 					...(liveApiTokens ? { apiTokens: liveApiTokens } : {}),
 					...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
 					...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
+					...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {}),
 					settings: {
 						...template.settings,
-						hostname: summary.hostname,
-						firewallEnabled: liveFirewall ? liveFirewall.active : template.settings.firewallEnabled
+						...(liveSettings ?? {}),
+						hostname: liveSettings?.hostname || summary.hostname,
+						firewallEnabled: liveFirewall
+							? liveFirewall.active
+							: (liveSettings?.firewallEnabled ?? template.settings.firewallEnabled)
 					},
 					...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
 					...(liveFirewall ? { firewallRules: liveFirewall.rules } : {}),
@@ -853,11 +867,13 @@ class PanelStore {
 				// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
 				const remoteList = await Promise.all(
 					(fleetNodes ?? []).map(async (fn) => {
-						const [rSum, rMet, rPlug, rSec] = await Promise.all([
+						const [rSum, rMet, rPlug, rSec, rSet, rSftp] = await Promise.all([
 							fetchLiveSystemSummary(base, fn.id),
 							fetchLiveSystemMetrics(base, fn.id),
 							fetchLivePlugins(base, fn.id),
-							fetchLiveSecurityAudit(base, fn.id)
+							fetchLiveSecurityAudit(base, fn.id),
+							fetchLiveSettings(base, fn.id),
+							fetchLiveSftpAccounts(base, fn.id)
 						]);
 						const baseRemote = createBlankServerNode({
 							id: fn.id,
@@ -876,6 +892,8 @@ class PanelStore {
 							...(rSum ? { system: rSum } : {}),
 							...(rMet ? { metrics: rMet } : {}),
 							...(rSec ? { security: rSec } : {}),
+							...(rSet ? { settings: rSet } : {}),
+							...(rSftp ? { ftpAccounts: rSftp } : {}),
 							...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 							...(liveMailer ? { mailer: liveMailer } : {}),
 							...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
@@ -924,7 +942,9 @@ class PanelStore {
 			liveMailer,
 			liveWebhooks,
 			liveSshKeys,
-			liveOsUpdates
+			liveOsUpdates,
+			liveSettings,
+			liveSftpAccounts
 		] = await Promise.all([
 			fetchLiveSystemSummary(base, nodeId),
 			fetchLiveSystemMetrics(base, nodeId),
@@ -938,7 +958,9 @@ class PanelStore {
 			fetchLiveSystemMailer(base),
 			fetchLiveDeployWebhooks(base),
 			fetchLiveSshKeys(base, nodeId),
-			fetchLiveOsUpdates(base, nodeId)
+			fetchLiveOsUpdates(base, nodeId),
+			fetchLiveSettings(base, nodeId),
+			fetchLiveSftpAccounts(base, nodeId)
 		]);
 
 		this.updateServer(serverId, (srv) => ({
@@ -946,6 +968,8 @@ class PanelStore {
 			...(summary ? { system: summary, status: 'online' as const } : {}),
 			...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
 			...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
+			...(liveSettings ? { settings: liveSettings } : {}),
+			...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {}),
 			...(metrics ? { metrics } : {}),
 			...(services && services.length > 0 ? { services } : {}),
 			...(firewall ? { firewallRules: firewall.rules } : {}),
@@ -5278,15 +5302,55 @@ class PanelStore {
 
 	// ==================== SFTP CHROOT & FTPS ACCOUNTS ====================
 
-	addFtpAccount(input: {
+	async addFtpAccount(input: {
 		username: string;
 		protocol: FtpAccount['protocol'];
 		rootDirectory: string;
 		access: FtpAccount['access'];
 		quotaGb: number;
-	}) {
+		password?: string;
+	}): Promise<{ account: FtpAccount; generatedPassword?: string | null } | null> {
 		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-		if (!clean || !input.rootDirectory.trim()) return;
+		if (!clean || !input.rootDirectory.trim()) return null;
+
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const res = await createLiveSftpAccount(
+				this.liveApiBase,
+				{
+					username: clean,
+					protocol: input.protocol,
+					rootDirectory: input.rootDirectory.trim(),
+					access: input.access,
+					quotaGb: Math.max(1, Number(input.quotaGb) || 5),
+					password: input.password?.trim() || undefined
+				},
+				this.liveNodeId()
+			);
+			if (!res.ok || !res.account) {
+				toastStore.push('Failed to create SFTP account', {
+					description: res.message,
+					tone: 'danger'
+				});
+				return null;
+			}
+			const created = res.account;
+			this.updateActive((srv) => ({
+				...srv,
+				ftpAccounts: [created, ...srv.ftpAccounts]
+			}));
+			this.logActivity(
+				this.activeServerId,
+				'security',
+				`Provisioned ${created.protocol === 'sftp-chroot' ? 'SFTP Chroot' : 'FTPS TLS'} account "${created.username}" → ${created.rootDirectory}`,
+				'ok'
+			);
+			toastStore.push(`Transfer account ${created.username} provisioned`, {
+				description: res.message,
+				tone: 'ok'
+			});
+			return { account: created, generatedPassword: res.generatedPassword };
+		}
+
 		const next: FtpAccount = {
 			id: `ftp-${Date.now()}`,
 			username: clean,
@@ -5313,9 +5377,27 @@ class PanelStore {
 			description: `Chrooted to ${next.rootDirectory} (${input.protocol === 'sftp-chroot' ? 'SFTP/22' : 'FTPS Explicit TLS/21'}).`,
 			tone: 'ok'
 		});
+		return { account: next, generatedPassword: null };
 	}
 
-	toggleFtpAccountStatus(id: string) {
+	async toggleFtpAccountStatus(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const res = await toggleLiveSftpAccount(this.liveApiBase, id, this.liveNodeId());
+			if (!res.ok || !res.account) {
+				toastStore.push('Failed to update SFTP account', {
+					description: res.message,
+					tone: 'danger'
+				});
+				return;
+			}
+			const updated = res.account;
+			this.updateActive((srv) => ({
+				...srv,
+				ftpAccounts: srv.ftpAccounts.map((a) => (a.id === id ? updated : a))
+			}));
+			toastStore.push(res.message, { tone: 'info' });
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			ftpAccounts: srv.ftpAccounts.map((a) =>
@@ -5326,7 +5408,23 @@ class PanelStore {
 		toastStore.push('SFTP/FTPS account status updated', { tone: 'info' });
 	}
 
-	removeFtpAccount(id: string) {
+	async removeFtpAccount(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const res = await deleteLiveSftpAccount(this.liveApiBase, id, this.liveNodeId());
+			if (!res.ok) {
+				toastStore.push('Failed to remove SFTP account', {
+					description: res.message,
+					tone: 'danger'
+				});
+				return;
+			}
+			this.updateActive((srv) => ({
+				...srv,
+				ftpAccounts: srv.ftpAccounts.filter((a) => a.id !== id)
+			}));
+			toastStore.push('SFTP/FTPS account removed', { description: res.message, tone: 'warn' });
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			ftpAccounts: srv.ftpAccounts.filter((a) => a.id !== id)
@@ -5639,6 +5737,32 @@ class PanelStore {
 				description: 'Keep Admin vPanel (e.g. 8443) and Customer Hosting Portal (e.g. 2083) on separate ports for network isolation.',
 				tone: 'warn'
 			});
+			return;
+		}
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const targetServerId = this.activeServerId;
+			void updateLiveSettings(this.liveApiBase, patch, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					if (!res.ok || !res.settings) {
+						toastStore.push('Failed to save settings', {
+							description: res.message,
+							tone: 'danger'
+						});
+						return;
+					}
+					const saved = res.settings;
+					this.updateServer(targetServerId, (srv) => ({
+						...srv,
+						settings: saved,
+						system: { ...srv.system, hostname: saved.hostname }
+					}));
+					this.logActivity(targetServerId, 'system', 'Persisted host and panel settings', 'ok');
+					toastStore.push('Settings persisted on server', {
+						description: res.message,
+						tone: 'ok'
+					});
+				}
+			);
 			return;
 		}
 		this.updateActive((srv) => ({

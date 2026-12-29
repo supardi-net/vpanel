@@ -11,12 +11,14 @@ import type {
 	DockerSecurityConfig,
 	FileEntry,
 	FirewallRule,
+	FtpAccount,
 	HostSecurityConfig,
 	LiveMetrics,
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
 	OsPackageUpdate,
+	PanelSettings,
 	PanelUser,
 	PgBackupSnapshot,
 	PgDatabase,
@@ -2383,5 +2385,170 @@ export async function applyLiveOsUpdates(
 		};
 	} catch {
 		return { ok: false, message: 'Network error applying OS updates' };
+	}
+}
+
+// ---------- Persisted Node Settings & Real SFTP Chroot Accounts ----------
+
+export async function fetchLiveSettings(
+	base: string,
+	nodeId?: string
+): Promise<PanelSettings | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/settings`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PanelSettings;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveSettings(
+	base: string,
+	patch: Partial<PanelSettings>,
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	settings?: PanelSettings;
+	appliedHostActions?: string[];
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/settings`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			settings?: PanelSettings;
+			appliedHostActions?: string[];
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			settings: data.settings,
+			appliedHostActions: data.appliedHostActions,
+			message: data.message ?? (res.ok ? 'Settings saved' : `Save failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving node settings' };
+	}
+}
+
+export async function fetchLiveSftpAccounts(
+	base: string,
+	nodeId?: string
+): Promise<FtpAccount[] | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/sftp-accounts`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as FtpAccount[];
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveSftpAccount(
+	base: string,
+	payload: {
+		username: string;
+		protocol: FtpAccount['protocol'];
+		rootDirectory: string;
+		access: FtpAccount['access'];
+		quotaGb: number;
+		password?: string;
+	},
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	account?: FtpAccount;
+	generatedPassword?: string | null;
+	sshdConfigWritten?: boolean;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/sftp-accounts`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			account?: FtpAccount;
+			generatedPassword?: string | null;
+			sshdConfigWritten?: boolean;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			account: data.account,
+			generatedPassword: data.generatedPassword,
+			sshdConfigWritten: data.sshdConfigWritten,
+			message: data.message ?? (res.ok ? 'SFTP account created' : `Create failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating SFTP/FTPS account' };
+	}
+}
+
+export async function toggleLiveSftpAccount(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{ ok: boolean; account?: FtpAccount; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/sftp-accounts/${encodeURIComponent(id)}/toggle`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			account?: FtpAccount;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			account: data.account,
+			message: data.message ?? (res.ok ? 'Account status updated' : `Toggle failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error toggling SFTP account status' };
+	}
+}
+
+export async function deleteLiveSftpAccount(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/sftp-accounts/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'SFTP account removed' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting SFTP account' };
 	}
 }

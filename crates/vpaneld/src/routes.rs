@@ -4,7 +4,7 @@ use axum::{routing::get, Json, Router};
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 use vpanel_core::{
     build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
-    PluginEngine, SafeFs, SecurityAuditor,
+    NodeSettingsStore, PluginEngine, SafeFs, SecurityAuditor, SftpAccountManager,
 };
 
 use crate::db::ControlPlaneDb;
@@ -22,12 +22,16 @@ pub fn build_admin_router(
 ) -> Router {
     let ui_active = ui_is_compiled() && !headless;
     let security = SecurityAuditor::new(&plugins_dir, auth.totp_enabled());
+    let settings = NodeSettingsStore::new(&plugins_dir);
+    let sftp_accounts = SftpAccountManager::new(&plugins_dir);
     let plugins = PluginEngine::init(plugins_dir);
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
         plugins: plugins.clone(),
         security,
+        settings,
+        sftp_accounts,
         auth: Some(auth.clone()),
         server_name: "vpaneld".to_string(),
         role: if ui_active {

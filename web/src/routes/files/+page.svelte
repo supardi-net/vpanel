@@ -100,22 +100,49 @@
 	let addFtpOpen = $state(false);
 	let ftpUser = $state('');
 	let ftpProtocol = $state<FtpAccount['protocol']>('sftp-chroot');
-	let ftpRoot = $state('/var/www/site');
+	let ftpRoot = $state('/srv/vpanel-sandbox/sites');
 	let ftpAccess = $state<FtpAccount['access']>('read-write');
 	let ftpQuotaGb = $state(5);
+	let ftpPassword = $state('');
+	let createdSftpSecret = $state<{
+		username: string;
+		password: string;
+		rootDirectory: string;
+		protocol: FtpAccount['protocol'];
+	} | null>(null);
 
-	function handleCreateFtp(e: SubmitEvent) {
+	async function handleCreateFtp(e: SubmitEvent) {
 		e.preventDefault();
 		if (!ftpUser.trim() || !ftpRoot.trim()) return;
-		panelStore.addFtpAccount({
+		const res = await panelStore.addFtpAccount({
 			username: ftpUser,
 			protocol: ftpProtocol,
 			rootDirectory: ftpRoot,
 			access: ftpAccess,
-			quotaGb: ftpQuotaGb
+			quotaGb: ftpQuotaGb,
+			password: ftpPassword
 		});
+		if (!res) return;
+		if (res.generatedPassword) {
+			createdSftpSecret = {
+				username: res.account.username,
+				password: res.generatedPassword,
+				rootDirectory: res.account.rootDirectory,
+				protocol: res.account.protocol
+			};
+		}
 		ftpUser = '';
+		ftpPassword = '';
 		addFtpOpen = false;
+	}
+
+	async function copyText(text: string, label: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+		} catch {
+			// ignore in headless
+		}
+		toastStore.push(`${label} copied`, { tone: 'ok' });
 	}
 
 	async function copyFtpInfo(acc: FtpAccount) {
@@ -652,6 +679,9 @@
 					<ShieldCheck size={16} style="color: var(--ok);" />
 					<h2 class="text-base font-semibold tracking-tight">SFTP Chroot &amp; FTPS Accounts</h2>
 					<Badge tone="ok" dot>Plain FTP Blocked</Badge>
+					{#if panelStore.backendMode === 'live'}
+						<Badge tone="info">Live OpenSSH Drop-In</Badge>
+					{/if}
 				</div>
 				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
 					Grant developers or clients directory-jailed file transfer access (<code class="font-mono">internal-sftp</code> on port 22, or optional FTPS Explicit TLS on port 21) with zero SSH shell access.
@@ -667,6 +697,42 @@
 			</button>
 		</div>
 
+		{#if createdSftpSecret}
+			<div
+				class="vp-card flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
+				style="border-color: var(--ok); background: var(--ok-soft);"
+			>
+				<div class="space-y-1 text-xs">
+					<p class="font-semibold" style="color: var(--ok);">
+						One-Time Generated Password for <code class="font-mono">{createdSftpSecret.username}</code>
+					</p>
+					<p style="color: var(--text-secondary);">
+						Copy this password now — vPanel never stores plaintext SFTP passwords on disk.
+					</p>
+					<p class="font-mono text-xs font-semibold break-all" style="color: var(--text-primary);">
+						{createdSftpSecret.password}
+					</p>
+				</div>
+				<div class="flex shrink-0 items-center gap-2">
+					<button
+						type="button"
+						class="vp-btn vp-btn-primary text-xs"
+						onclick={() => createdSftpSecret && void copyText(createdSftpSecret.password, 'SFTP password')}
+					>
+						<Copy size={13} />
+						Copy Password
+					</button>
+					<button
+						type="button"
+						class="vp-btn vp-btn-ghost text-xs"
+						onclick={() => (createdSftpSecret = null)}
+					>
+						Dismiss
+					</button>
+				</div>
+			</div>
+		{/if}
+
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div tabindex="0" role="region" aria-label="SFTP and FTPS accounts" class="vp-table-wrapper">
 			<table class="vp-table">
@@ -680,6 +746,13 @@
 					</tr>
 				</thead>
 				<tbody>
+					{#if panelStore.ftpAccounts.length === 0}
+						<tr>
+							<td colspan="5" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+								No SFTP/FTPS chroot accounts provisioned on this node yet.
+							</td>
+						</tr>
+					{/if}
 					{#each panelStore.ftpAccounts as acc (acc.id)}
 						<tr>
 							<th scope="row">
@@ -801,6 +874,16 @@
 				<input type="number" min="1" max="500" class="vp-input w-full font-mono" bind:value={ftpQuotaGb} />
 			</label>
 		</div>
+		<label class="block space-y-1 text-xs font-medium">
+			<span>Password (Optional — blank auto-generates 20-char secret)</span>
+			<input
+				type="password"
+				autocomplete="new-password"
+				placeholder="Auto-generate strong password"
+				class="vp-input w-full font-mono"
+				bind:value={ftpPassword}
+			/>
+		</label>
 	</form>
 	{#snippet footer()}
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addFtpOpen = false)}>

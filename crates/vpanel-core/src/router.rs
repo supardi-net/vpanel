@@ -29,6 +29,10 @@ use crate::{
     os_updates::{apply_os_updates, list_os_updates, ApplyOsUpdatesRequest, OsPackageUpdateRecord},
     plugins::{PluginActionResponse, PluginEngine, PluginError, PluginStatusView},
     security::{HostSecurityConfig, SecurityAuditor, UpdateHostSecurityRequest},
+    settings::{NodeSettingsStore, PersistedNodeSettings, UpdateNodeSettingsRequest},
+    sftp_accounts::{
+        CreateSftpAccountRequest, SftpAccountManager, SftpAccountRecord, SftpError,
+    },
     ssh_keys::{add_ssh_key, delete_ssh_key, list_ssh_keys, AddSshKeyRequest, SshKeyRecord},
     systemd::{list_services, service_action, service_logs},
     terminal::handle_terminal_socket,
@@ -49,6 +53,8 @@ pub struct CoreApiState {
     pub safe_fs: SafeFs,
     pub plugins: PluginEngine,
     pub security: SecurityAuditor,
+    pub settings: NodeSettingsStore,
+    pub sftp_accounts: SftpAccountManager,
     pub auth: Option<AuthManager>,
     pub server_name: String,
     pub role: String,
@@ -104,6 +110,10 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/summary", get(summary_handler))
         .route("/api/v1/system/metrics", get(metrics_handler))
+        .route(
+            "/api/v1/system/settings",
+            get(system_settings_get_handler).put(system_settings_put_handler),
+        )
         .route("/api/v1/system/update/check", get(system_update_check_handler))
         .route("/api/v1/system/update/apply", post(system_update_apply_handler))
         .route("/api/v1/system/update/rollback", post(system_update_rollback_handler))
@@ -149,6 +159,19 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         )
         .route("/api/v1/files/mkdir", post(files_mkdir_handler))
         .route("/api/v1/files/chmod", post(files_chmod_handler))
+        // SFTP Chroot & FTPS Accounts
+        .route(
+            "/api/v1/sftp-accounts",
+            get(sftp_accounts_list_handler).post(sftp_accounts_create_handler),
+        )
+        .route(
+            "/api/v1/sftp-accounts/{id}",
+            delete(sftp_accounts_delete_handler),
+        )
+        .route(
+            "/api/v1/sftp-accounts/{id}/toggle",
+            post(sftp_accounts_toggle_handler),
+        )
         // Firewall (UFW / nftables + Anti-Lockout Guard)
         .route("/api/v1/firewall", get(firewall_status_handler))
         .route("/api/v1/firewall/toggle", post(firewall_toggle_handler))
@@ -1189,5 +1212,100 @@ async fn os_updates_apply_handler(
             Json(ApiMessage { ok: false, message }),
         )
             .into_response()),
+    }
+}
+
+// ---------- Persisted Node Settings & Real SFTP Chroot Accounts ----------
+
+async fn system_settings_get_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<PersistedNodeSettings>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.settings.load()))
+}
+
+async fn system_settings_put_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateNodeSettingsRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.settings.update(body) {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+fn sftp_err_response(err: SftpError) -> Response {
+    match err {
+        SftpError::BadRequest(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+        SftpError::Forbidden(message) => (
+            StatusCode::FORBIDDEN,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+        SftpError::NotFound(message) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+        SftpError::Internal(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+    }
+}
+
+async fn sftp_accounts_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SftpAccountRecord>>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.sftp_accounts.list()))
+}
+
+async fn sftp_accounts_create_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateSftpAccountRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.sftp_accounts.create(body) {
+        Ok(res) => Ok((StatusCode::CREATED, Json(res)).into_response()),
+        Err(err) => Ok(sftp_err_response(err)),
+    }
+}
+
+async fn sftp_accounts_toggle_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.sftp_accounts.toggle_status(&id) {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(err) => Ok(sftp_err_response(err)),
+    }
+}
+
+async fn sftp_accounts_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.sftp_accounts.delete(&id) {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(err) => Ok(sftp_err_response(err)),
     }
 }

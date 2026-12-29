@@ -8,6 +8,8 @@ pub mod os_updates;
 pub mod plugins;
 pub mod router;
 pub mod security;
+pub mod settings;
+pub mod sftp_accounts;
 pub mod ssh_keys;
 pub mod systemd;
 pub mod terminal;
@@ -28,6 +30,14 @@ pub use plugins::{
 pub use router::{build_core_api_router, CoreApiState};
 pub use security::{
     HostSecurityConfig, SecurityAuditor, SecurityBaselineResult, UpdateHostSecurityRequest,
+};
+pub use settings::{
+    NodeSettingsStore, PersistedNodeSettings, UpdateNodeSettingsRequest,
+    UpdateNodeSettingsResponse,
+};
+pub use sftp_accounts::{
+    CreateSftpAccountRequest, CreateSftpAccountResponse, SftpAccountActionResponse,
+    SftpAccountManager, SftpAccountRecord, SftpError,
 };
 pub use ssh_keys::{AddSshKeyRequest, SshKeyRecord};
 pub use types::{
