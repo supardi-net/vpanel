@@ -6,9 +6,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 - **Universal Destructive Action Confirmation & Hold-to-Confirm Safety UX (`web/`)**:
-  - Menambahkan sistem konfirmasi global berbasis native `<dialog>` ([confirm.svelte.ts](file:///home/supardi/Projects/vpanel/web/src/lib/stores/confirm.svelte.ts), [ConfirmDialog.svelte](file:///home/supardi/Projects/vpanel/web/src/lib/components/ui/ConfirmDialog.svelte), dan [HoldToConfirmButton.svelte](file:///home/supardi/Projects/vpanel/web/src/lib/components/ui/HoldToConfirmButton.svelte)) dengan fokus awal aman pada tombol **Cancel**, dukungan penuh keyboard (tahan `Space`/`Enter`), `prefers-reduced-motion`, dan pesan peringatan jika tombol dilepas terlalu cepat.
+  - Menambahkan sistem konfirmasi global berbasis native `<dialog>` (`web/src/lib/stores/confirm.svelte.ts`, `ConfirmDialog.svelte`, dan `HoldToConfirmButton.svelte`) dengan fokus awal aman pada tombol **Cancel**, dukungan penuh keyboard (tahan `Space`/`Enter`), `prefers-reduced-motion`, dan pesan peringatan jika tombol dilepas terlalu cepat.
   - **Hold-to-Confirm (1.8 dtk)** untuk aksi krusial & ireversibel: uninstall plugin, drop database/role PostgreSQL & MariaDB, hapus vhost Nginx, hapus container/stack/prune Docker, hapus folder di File Manager, hapus mail domain/mailbox, hapus DNS zone, terminasi akun/paket hosting, prune snapshot & restore overwrite live S3/R2, `FLUSHALL` Redis, hentikan layanan `systemd`, hapus firewall rule port kritis, hapus kunci SSH terakhir, hapus node armada server, dan reset state demo.
   - **Standard Confirmation Dialog** untuk seluruh aksi hapus/revoke/rollback/unban lainnya di seluruh Core System, Settings, semua Plugin Workspaces, dan Customer Portal (`/portal`).
 - **Persistent Sessions (Zero Logout on Restart/Upgrade) & SQLite Hardening (AES-256-GCM + `chmod 600`)**:
