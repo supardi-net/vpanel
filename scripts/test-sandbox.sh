@@ -377,4 +377,31 @@ curl -sf -b "$PORTAL_COOKIE" -X POST http://127.0.0.1:2083/api/portal/v1/auth/lo
 rm -f "$PORTAL_COOKIE"
 echo "Live Isolated Customer Portal (:2083 Argon2id Auth, Cookie Isolation, Domains & Logout) -> OK!"
 
-echo ">>> ALL 15-STEP 3-NODE DOCKER SANDBOX + 100% CORE & PORTAL LIVE TESTS PASSED!"
+echo ">>> 16. Verifying Phase 4 Official Sidecar Plugin #5 (vpanel-plugin-mail via Unix Socket + Real OpenSSL DKIM & Argon2id Dovecot)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/mail-suite/install | grep -q '"verifiedEd25519":true'
+MAIL_H=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/health)
+echo "Mail Sidecar Health: $MAIL_H"
+echo "$MAIL_H" | grep -q '"opensslInstalled":true'
+
+# Self-Protection Guard blocks reserved domain (localhost) & system mailbox (root) -> HTTP 403
+MG1=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"localhost"}' http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains)
+MG2=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"localPart":"root","domain":"mail-e2e.test"}' http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/mailboxes)
+echo "Mail Self-Protection Guard (localhost & root) -> HTTP ${MG1} / ${MG2}"
+test "$MG1" = "403" && test "$MG2" = "403"
+
+# Real RSA-2048 DKIM domain + Argon2id Dovecot virtual mailbox + DNS check + cleanup
+MD_RES=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"mail-e2e.test","defaultQuotaGb":5,"maxMailboxes":10,"catchAll":false}' \
+  http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains)
+echo "$MD_RES" | grep -q 'v=DKIM1; k=rsa; p='
+MD_ID=$(echo "$MD_RES" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"localPart":"hello","domain":"mail-e2e.test","quotaGb":5}' \
+  http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/mailboxes | grep -q '"address":"hello@mail-e2e.test"'
+curl -sf -b "$COOKIE_JAR" -X POST "http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains/${MD_ID}/verify-dns" | grep -q '"allVerified":true'
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains/${MD_ID}" | grep -q '"ok":true'
+echo "Official Sidecar #5 (vpanel-plugin-mail RSA-2048 DKIM, Dovecot Argon2id & Postfix Maps) -> OK!"
+
+echo ">>> ALL 16-STEP 3-NODE DOCKER SANDBOX + 5 OFFICIAL SIDECARS + 100% CORE & PORTAL LIVE TESTS PASSED!"

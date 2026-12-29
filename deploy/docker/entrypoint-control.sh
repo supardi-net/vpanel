@@ -13,7 +13,8 @@ for pair in \
   "nginx-proxy:vpanel-plugin-nginx" \
   "docker-engine:vpanel-plugin-docker" \
   "postgres-db:vpanel-plugin-postgres" \
-  "s3-backup:vpanel-plugin-backup"; do
+  "s3-backup:vpanel-plugin-backup" \
+  "mail-suite:vpanel-plugin-mail"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"

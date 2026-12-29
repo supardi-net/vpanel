@@ -109,7 +109,8 @@
 		panelStore.addMailMailbox({
 			localPart: mbLocalPart,
 			domain: mailDomain.domain,
-			quotaGb: mbQuotaGb
+			quotaGb: mbQuotaGb,
+			password: mbPassword
 		});
 		addMailboxOpen = false;
 	}

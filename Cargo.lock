@@ -2415,6 +2415,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpanel-plugin-mail"
+version = "0.4.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "chrono",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "vpanel-plugin-nginx"
 version = "0.4.0"
 dependencies = [

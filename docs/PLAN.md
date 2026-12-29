@@ -14,7 +14,7 @@ This document outlines the phased development of **vPanel** from a standalone Sv
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, Dual-Port `vpaneld` + `rust-embed`, Headless 0 KB UI `vpanel-agent`) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Completed |
 | **Phase 2B** | Real Linux Core APIs (Argon2id/TOTP + `HttpOnly` Cookie, PTY Terminal, Systemd, SafeFs, Firewall, Cron, Multi-Node Fleet Proxy, SQLite Persistence) | `v0.2.0` | Completed |
 | **Phase 3** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback, Immutable UI Asset Server | `v0.3.0` | Completed |
-| **Phase 4** | Official Live Sidecar Plugins (`vpanel-plugin-nginx`, `vpanel-plugin-docker`, `vpanel-plugin-postgres`, `vpanel-plugin-backup`) + Enterprise Ops (Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC Deploy Webhooks) | `v0.4.0`–`v0.5.0` | In Progress (4/6 Official Sidecars Live) |
+| **Phase 4** | Official Live Sidecar Plugins (`vpanel-plugin-nginx`, `vpanel-plugin-docker`, `vpanel-plugin-postgres`, `vpanel-plugin-backup`, `vpanel-plugin-mail`) + Enterprise Ops (Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC Deploy Webhooks) | `v0.4.0`–`v0.5.0` | In Progress (5/6 Official Sidecars Live) |
 | **Phase 5** | Remaining Official Sidecars, Security Hardening, mTLS Auto-Enroll, Auto-Update & Production Release | `v1.0.0` | Planned |
 
 ---
@@ -68,10 +68,10 @@ Goal: Build two ultra-lightweight Rust binaries:
 - [x] **SQLite Alert Channels & System Outbound SMTP Mailer (`/api/v1/alerts/*`, `/api/v1/mailer*`)**: Persisted channels (Telegram, WhatsApp WAHA/Meta/Fonnte, Discord, Slack, Email, SIEM) with real HTTP test dispatch + real TCP/SMTP `EHLO` handshake probe.
 - [x] **Signed Inbound CI/CD Deploy Webhooks (`/api/v1/webhooks/deploy/*`)**: Constant-time **HMAC-SHA256 `X-Hub-Signature-256`** verification, SQLite delivery logs, cryptographic secret rotation, and live sidecar execution (Nginx reload / Docker restart).
 
-### Official Plugin Sidecars (4/6 Live)
+### Official Plugin Sidecars (5/6 Live)
 1. [x] **`vpanel-plugin-nginx`** (`crates/vpanel-plugin-nginx`) — Real Nginx vhosts (`static`, `reverse-proxy`, `load-balancer`), TLS 1.3 + HTTP/2 + HSTS + 301 Force HTTPS, WAF bad-bot blocking, `nginx -t` + auto-revert, and zero-downtime `nginx -s reload`.
 2. [x] **`vpanel-plugin-docker`** (`crates/vpanel-plugin-docker`) — Direct `/var/run/docker.sock` HTTP/1.1 Unix socket client (containers, stacks, images, volumes, hardened deploy, Self-Protection Guard `403`, multiplexed logs decoder, prune, and CIS Image Security Audit).
 3. [x] **`vpanel-plugin-postgres`** (`crates/vpanel-plugin-postgres`) — Real PostgreSQL management via Unix Domain Socket (databases, extensions `uuid-ossp`/`pg_trgm`, SCRAM-SHA-256 roles, Self-Protection Guard `403`, real `pg_dump` backups, `pg_hba.conf`, & `99-vpanel-tuning.conf` + `pg_reload_conf()`).
 4. [x] **`vpanel-plugin-backup`** (`crates/vpanel-plugin-backup`) — Real client-side encrypted incremental backups via `restic` (Local Vault, Cloudflare R2, Amazon S3, Backblaze B2, SFTP), `0600` vault key & credentials, Self-Protection Guard `403`, safe sandbox restore, `restic check`, and `restic forget --prune`.
-5. [ ] **`vpanel-plugin-mail`** — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC, Webmail SSO).
+5. [x] **`vpanel-plugin-mail`** (`crates/vpanel-plugin-mail`) — Real Mail Server Suite over Unix Domain Socket (OpenSSL RSA-2048/4096 DKIM keypair generator `0600`, Postfix virtual domain/mailbox/alias & TLS 1.3 security maps, Dovecot Argon2id virtual users `0600` + Maildir scaffolding, Rspamd anti-spam policies, DNS checks, and Postfix queue controls).
 6. [ ] **`vpanel-plugin-dns`** — Authoritative DNS (PowerDNS / Bind9), Zone CRUD, and DNSSEC ECDSA P-256.

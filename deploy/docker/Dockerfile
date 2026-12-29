@@ -21,12 +21,13 @@ COPY crates ./crates
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
-    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup && \
+    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail && \
     cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
     cp /src/target/release/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-postgres && \
-    cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup
+    cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup && \
+    cp /src/target/release/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-mail
 
 # ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Official Sidecars ----------
 FROM rust:1-bookworm AS control-builder
@@ -37,12 +38,13 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
-    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup && \
+    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail && \
     cp /src/target/release/vpaneld /usr/local/bin/vpaneld && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
     cp /src/target/release/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-postgres && \
-    cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup
+    cp /src/target/release/vpanel-plugin-backup /usr/local/bin/vpanel-plugin-backup && \
+    cp /src/target/release/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-mail
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx) ----------
 FROM debian:bookworm-slim AS control-plane
@@ -54,6 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     iproute2 \
     nano \
     nginx-light \
+    openssl \
     postgresql \
     postgresql-contrib \
     procps \
@@ -68,6 +71,7 @@ COPY --from=control-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vp
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-docker /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-postgres /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-postgres
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-backup /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-mail /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 COPY deploy/docker/entrypoint-control.sh /usr/local/bin/entrypoint-control.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh \
@@ -75,6 +79,7 @@ RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-postgres \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail \
     && /usr/local/bin/seed-sandbox.sh control-plane
 
 EXPOSE 80 443 8443 2083
@@ -92,6 +97,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     iproute2 \
     nginx-light \
+    openssl \
     procps \
     restic \
     ufw \
@@ -104,12 +110,14 @@ COPY --from=agent-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpan
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-docker /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-postgres /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-postgres
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-backup /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-mail /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-postgres \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-backup \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mail \
     && /usr/local/bin/seed-sandbox.sh headless-agent
 
 EXPOSE 80 9443

@@ -16,6 +16,10 @@ import type {
 	HostingTenant,
 	HostSecurityConfig,
 	LiveMetrics,
+	MailAntiSpamConfig,
+	MailDomain,
+	MailServerData,
+	MailSmtpConfig,
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
@@ -2933,5 +2937,338 @@ export async function deleteLiveHostingPackage(base: string, id: string): Promis
 		};
 	} catch {
 		return { ok: false, message: 'Network error deleting hosting package' };
+	}
+}
+
+// ---------- Phase 4: Official Sidecar Plugin #5 (`vpanel-plugin-mail` / Mail Server Suite) ----------
+
+export async function fetchLiveMailState(
+	base: string,
+	nodeId?: string
+): Promise<MailServerData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as MailServerData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveMailDomain(
+	base: string,
+	payload: {
+		domain: string;
+		defaultQuotaGb: number;
+		maxMailboxes: number;
+		catchAll: boolean;
+		dkimBits?: 2048 | 4096;
+	},
+	nodeId?: string
+): Promise<{ ok: boolean; domain?: MailDomain; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/domains`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			domain?: MailDomain;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			domain: data.domain,
+			message: data.message ?? (res.ok ? 'Mail domain added' : `Add failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-mail sidecar' };
+	}
+}
+
+export async function deleteLiveMailDomain(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/domains/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Mail domain removed' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing mail domain' };
+	}
+}
+
+export async function verifyLiveMailDomainDns(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{ ok: boolean; domain?: MailDomain; allVerified?: boolean; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/domains/${encodeURIComponent(id)}/verify-dns`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			domain?: MailDomain;
+			allVerified?: boolean;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			domain: data.domain,
+			allVerified: data.allVerified,
+			message: data.message ?? (res.ok ? 'DNS checked' : `Verify failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error verifying mail DNS' };
+	}
+}
+
+export async function rotateLiveMailDomainDkim(
+	base: string,
+	id: string,
+	bits: 2048 | 4096,
+	nodeId?: string
+): Promise<{ ok: boolean; domain?: MailDomain; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/domains/${encodeURIComponent(id)}/rotate-dkim`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ bits })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			domain?: MailDomain;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			domain: data.domain,
+			message: data.message ?? (res.ok ? 'DKIM rotated' : `Rotate failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error rotating DKIM key' };
+	}
+}
+
+export async function updateLiveMailDomainPolicy(
+	base: string,
+	id: string,
+	patch: Partial<Pick<MailDomain, 'defaultQuotaGb' | 'maxMailboxes' | 'rateLimitPerHour' | 'catchAll'>>,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/domains/${encodeURIComponent(id)}/policy`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function createLiveMailMailbox(
+	base: string,
+	payload: { localPart: string; domain: string; quotaGb: number; password?: string },
+	nodeId?: string
+): Promise<{ ok: boolean; generatedPassword?: string | null; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			generatedPassword?: string | null;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			generatedPassword: data.generatedPassword,
+			message: data.message ?? (res.ok ? 'Mailbox created' : `Create failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating mailbox' };
+	}
+}
+
+export async function toggleLiveMailMailbox(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(id)}/toggle`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function deleteLiveMailMailbox(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function createLiveMailAlias(
+	base: string,
+	payload: { localPart: string; domain: string; destination: string },
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/aliases`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function deleteLiveMailAlias(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/aliases/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function flushLiveMailQueue(base: string, nodeId?: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/queue/flush`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function deleteLiveMailQueueItem(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/queue/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function updateLiveMailAntiSpam(
+	base: string,
+	patch: Partial<MailAntiSpamConfig>,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/antispam`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function updateLiveMailSmtp(
+	base: string,
+	patch: Partial<MailSmtpConfig>,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/smtp`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		return res.ok;
+	} catch {
+		return false;
 	}
 }

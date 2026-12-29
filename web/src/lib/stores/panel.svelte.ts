@@ -17,6 +17,9 @@ import {
 	createLiveDockerContainer,
 	createLiveHostingPackage,
 	createLiveHostingTenant,
+	createLiveMailAlias,
+	createLiveMailDomain,
+	createLiveMailMailbox,
 	createLiveNginxSite,
 	createLivePgBackup,
 	createLivePgDatabase,
@@ -32,6 +35,10 @@ import {
 	deleteLiveFirewallRule,
 	deleteLiveHostingPackage,
 	deleteLiveHostingTenant,
+	deleteLiveMailAlias,
+	deleteLiveMailDomain,
+	deleteLiveMailMailbox,
+	deleteLiveMailQueueItem,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
 	deleteLiveSftpAccount,
@@ -51,6 +58,7 @@ import {
 	fetchLiveDockerState,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
+	fetchLiveMailState,
 	fetchLiveNginxState,
 	fetchLiveOsUpdates,
 	fetchLivePlugins,
@@ -65,6 +73,7 @@ import {
 	fetchLiveSystemMetrics,
 	fetchLiveSystemSummary,
 	fetchLiveUsers,
+	flushLiveMailQueue,
 	installLivePlugin,
 	issueLiveHostingSsoToken,
 	logoutLive,
@@ -79,6 +88,7 @@ import {
 	revokeLiveAuthSession,
 	rollbackLivePlugin,
 	rotateLiveDeployWebhookSecret,
+	rotateLiveMailDomainDkim,
 	runLiveBackupPolicy,
 	runLiveCronJob,
 	runLiveServiceAction,
@@ -93,6 +103,7 @@ import {
 	toggleLiveDeployWebhook,
 	toggleLiveFirewallGlobal,
 	toggleLiveHostingTenantSuspend,
+	toggleLiveMailMailbox,
 	toggleLivePgExtension,
 	toggleLivePlugin,
 	toggleLiveSftpAccount,
@@ -100,12 +111,16 @@ import {
 	toggleLiveUserTotp,
 	uninstallLivePlugin,
 	updateLiveDockerSecurity,
+	updateLiveMailAntiSpam,
+	updateLiveMailDomainPolicy,
+	updateLiveMailSmtp,
 	updateLiveNginxGlobalSecurity,
 	updateLiveNginxSite,
 	updateLivePgTuning,
 	updateLivePlugin,
 	updateLiveSecurityPolicy,
 	updateLiveSettings,
+	verifyLiveMailDomainDns,
 	verifyLiveNginxTls,
 	type LivePluginStatus
 } from '#lib/api/client';
@@ -829,11 +844,15 @@ class PanelStore {
 				const localBackupActive = mergedLocalPlugins.some(
 					(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
 				);
-				const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
+				const localMailActive = mergedLocalPlugins.some(
+					(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
+				);
+				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail] = await Promise.all([
 					localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
 					localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
 					localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
-					localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null)
+					localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null),
+					localMailActive ? fetchLiveMailState(base) : Promise.resolve(null)
 				]);
 
 				const localNode: ServerNodeState = {
@@ -849,6 +868,7 @@ class PanelStore {
 					...(liveDocker ? { docker: liveDocker } : {}),
 					...(livePostgres ? { postgres: livePostgres } : {}),
 					...(liveBackup ? { backup: liveBackup } : {}),
+					...(liveMail ? { mail: liveMail } : {}),
 					...(liveSecurity ? { security: liveSecurity } : {}),
 					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 					...(liveMailer ? { mailer: liveMailer } : {}),
@@ -1012,19 +1032,24 @@ class PanelStore {
 		const backupActive = (plugins ?? []).some(
 			(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
 		);
-		const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
+		const mailActive = (plugins ?? []).some(
+			(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail] = await Promise.all([
 			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
 			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
 			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null),
-			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null)
+			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null),
+			mailActive ? fetchLiveMailState(base, nodeId) : Promise.resolve(null)
 		]);
-		if (liveNginx || liveDocker || livePostgres || liveBackup) {
+		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail) {
 			this.updateServer(serverId, (srv) => ({
 				...srv,
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
 				...(livePostgres ? { postgres: livePostgres } : {}),
-				...(liveBackup ? { backup: liveBackup } : {})
+				...(liveBackup ? { backup: liveBackup } : {}),
+				...(liveMail ? { mail: liveMail } : {})
 			}));
 		}
 	}
@@ -1379,6 +1404,12 @@ class PanelStore {
 			const liveBk = await fetchLiveBackupState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveBk) {
 				this.updateServer(serverId, (srv) => ({ ...srv, backup: liveBk }));
+			}
+		}
+		if (id === 'mail-suite' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveMail = await fetchLiveMailState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveMail) {
+				this.updateServer(serverId, (srv) => ({ ...srv, mail: liveMail }));
 			}
 		}
 		this.logActivity(
@@ -1776,6 +1807,17 @@ class PanelStore {
 
 	// ==================== MAIL SERVER (INDEPENDENT FROM NGINX) ====================
 
+	private syncLiveMail(serverId: string) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const base = this.liveApiBase;
+		const nodeId = this.liveNodeId(serverId);
+		void fetchLiveMailState(base, nodeId).then((fresh) => {
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, mail: fresh }));
+			}
+		});
+	}
+
 	addMailDomain(input: {
 		domain: string;
 		defaultQuotaGb: number;
@@ -1803,12 +1845,41 @@ class PanelStore {
 			status: 'pending-dns',
 			createdAt: nowFull().slice(0, 10)
 		};
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, domains: [next, ...srv.mail.domains] }
 		}));
 		this.logActivity(this.activeServerId, 'plugin', `Added mail domain ${clean} (DKIM key generated)`, 'ok');
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(targetServerId);
+			void createLiveMailDomain(
+				base,
+				{
+					domain: clean,
+					defaultQuotaGb: next.defaultQuotaGb,
+					maxMailboxes: next.maxMailboxes,
+					catchAll: next.catchAll
+				},
+				nodeId
+			).then((res) => {
+				if (!res.ok) {
+					toastStore.push('Mail domain creation rejected', {
+						description: res.message,
+						tone: 'danger'
+					});
+				} else {
+					toastStore.push(`Mail domain ${clean} added`, {
+						description: res.message,
+						tone: 'ok'
+					});
+				}
+				this.syncLiveMail(targetServerId);
+			});
+			return next;
+		}
 		toastStore.push(`Mail domain ${clean} added`, {
 			description: 'Configure MX, SPF, and DKIM records to start receiving email.',
 			tone: 'ok'
@@ -1819,6 +1890,19 @@ class PanelStore {
 	verifyMailDomainDns(domainId: string) {
 		const target = this.mail.domains.find((d) => d.id === domainId);
 		if (!target) return;
+		const targetServerId = this.activeServerId;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId(targetServerId);
+			void verifyLiveMailDomainDns(base, domainId, nodeId).then((res) => {
+				toastStore.push(
+					res.allVerified ? `DNS verified for ${target.domain}` : `DNS check completed (${target.domain})`,
+					{ description: res.message, tone: res.allVerified ? 'ok' : 'warn' }
+				);
+				this.syncLiveMail(targetServerId);
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			mail: {
@@ -1844,6 +1928,7 @@ class PanelStore {
 	removeMailDomain(domainId: string) {
 		const target = this.mail.domains.find((d) => d.id === domainId);
 		if (!target) return;
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: {
@@ -1854,10 +1939,22 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveMailDomain(this.liveApiBase, domainId, this.liveNodeId(targetServerId)).then(
+				(res) => {
+					toastStore.push(`Removed mail domain ${target.domain}`, {
+						description: res.message,
+						tone: res.ok ? 'warn' : 'danger'
+					});
+					this.syncLiveMail(targetServerId);
+				}
+			);
+			return;
+		}
 		toastStore.push(`Removed mail domain ${target.domain}`, { tone: 'warn' });
 	}
 
-	addMailMailbox(input: { localPart: string; domain: string; quotaGb: number }) {
+	addMailMailbox(input: { localPart: string; domain: string; quotaGb: number; password?: string }) {
 		const local = input.localPart.trim().toLowerCase().replace(/@.*$/, '');
 		const domain = input.domain.trim().toLowerCase();
 		if (!local || !domain) return;
@@ -1866,6 +1963,7 @@ class PanelStore {
 			toastStore.push('Mailbox already exists', { description: address, tone: 'warn' });
 			return;
 		}
+		const targetServerId = this.activeServerId;
 		const next: MailMailbox = {
 			id: `mb-${Date.now()}`,
 			localPart: local,
@@ -1882,10 +1980,32 @@ class PanelStore {
 		}));
 		this.logActivity(this.activeServerId, 'plugin', `Created mailbox ${address} (${next.quotaGb} GB)`, 'ok');
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void createLiveMailMailbox(
+				this.liveApiBase,
+				{
+					localPart: local,
+					domain,
+					quotaGb: next.quotaGb,
+					password: input.password?.trim() || undefined
+				},
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? `Mailbox ${address} created` : 'Mailbox creation failed', {
+					description: res.generatedPassword
+						? `${res.message} · Generated password: ${res.generatedPassword}`
+						: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+				this.syncLiveMail(targetServerId);
+			});
+			return;
+		}
 		toastStore.push(`Mailbox ${address} created`, { tone: 'ok' });
 	}
 
 	toggleMailMailboxStatus(id: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: {
@@ -1896,14 +2016,25 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLiveMailMailbox(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 	}
 
 	removeMailMailbox(id: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, mailboxes: srv.mail.mailboxes.filter((m) => m.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveMailMailbox(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push('Mailbox deleted', { tone: 'info' });
 	}
 
@@ -1912,6 +2043,7 @@ class PanelStore {
 		const domain = input.domain.trim().toLowerCase();
 		const dest = input.destination.trim().toLowerCase();
 		if (!local || !domain || !dest) return;
+		const targetServerId = this.activeServerId;
 		const source = `${local}@${domain}`;
 		const next: MailAlias = {
 			id: `al-${Date.now()}`,
@@ -1925,15 +2057,28 @@ class PanelStore {
 			mail: { ...srv.mail, aliases: [next, ...srv.mail.aliases] }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void createLiveMailAlias(
+				this.liveApiBase,
+				{ localPart: local, domain, destination: dest },
+				this.liveNodeId(targetServerId)
+			).then(() => this.syncLiveMail(targetServerId));
+		}
 		toastStore.push(`Alias ${source} → ${dest} added`, { tone: 'ok' });
 	}
 
 	removeMailAlias(id: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, aliases: srv.mail.aliases.filter((a) => a.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveMailAlias(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push('Alias removed', { tone: 'info' });
 	}
 
@@ -1941,6 +2086,7 @@ class PanelStore {
 		domainId: string,
 		patch: Partial<Pick<MailDomain, 'defaultQuotaGb' | 'maxMailboxes' | 'rateLimitPerHour' | 'catchAll'>>
 	) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: {
@@ -1949,12 +2095,36 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveMailDomainPolicy(
+				this.liveApiBase,
+				domainId,
+				patch,
+				this.liveNodeId(targetServerId)
+			).then(() => this.syncLiveMail(targetServerId));
+		}
 		toastStore.push('Domain policy saved', { tone: 'ok' });
 	}
 
 	rotateMailDomainDkim(domainId: string, bits: 2048 | 4096 = 2048) {
 		const target = this.mail.domains.find((d) => d.id === domainId);
 		if (!target) return;
+		const targetServerId = this.activeServerId;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void rotateLiveMailDomainDkim(
+				this.liveApiBase,
+				domainId,
+				bits,
+				this.liveNodeId(targetServerId)
+			).then((res) => {
+				toastStore.push(res.ok ? `DKIM key rotated (${bits}-bit)` : 'DKIM rotation failed', {
+					description: res.message,
+					tone: res.ok ? 'warn' : 'danger'
+				});
+				this.syncLiveMail(targetServerId);
+			});
+			return;
+		}
 		const rand = btoa(`${target.domain}-${Date.now()}`).replace(/=/g, '').slice(0, 32);
 		const selector = `vp${new Date().getFullYear()}${String(Math.floor(Math.random() * 90) + 10)}`;
 		this.updateActive((srv) => ({
@@ -1982,6 +2152,7 @@ class PanelStore {
 	}
 
 	flushMailQueue() {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: {
@@ -2000,33 +2171,56 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void flushLiveMailQueue(this.liveApiBase, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push('Mail queue flushed', { tone: 'ok' });
 	}
 
 	deleteMailQueueItem(id: string) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, queue: srv.mail.queue.filter((q) => q.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void deleteLiveMailQueueItem(this.liveApiBase, id, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push(`Removed queue item ${id}`, { tone: 'info' });
 	}
 
 	updateMailAntiSpam(patch: Partial<MailAntiSpamConfig>) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, antiSpam: { ...srv.mail.antiSpam, ...patch } }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveMailAntiSpam(this.liveApiBase, patch, this.liveNodeId(targetServerId)).then(
+				() => this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push('Anti-spam policy updated', { tone: 'ok' });
 	}
 
 	updateMailSmtp(patch: Partial<MailSmtpConfig>) {
+		const targetServerId = this.activeServerId;
 		this.updateActive((srv) => ({
 			...srv,
 			mail: { ...srv.mail, smtp: { ...srv.mail.smtp, ...patch } }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveMailSmtp(this.liveApiBase, patch, this.liveNodeId(targetServerId)).then(() =>
+				this.syncLiveMail(targetServerId)
+			);
+		}
 		toastStore.push('SMTP & security settings saved', { tone: 'ok' });
 	}
 

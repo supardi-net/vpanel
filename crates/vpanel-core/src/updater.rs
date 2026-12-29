@@ -29,6 +29,7 @@ const SIDECAR_BINARIES: &[&str] = &[
     "vpanel-plugin-docker",
     "vpanel-plugin-postgres",
     "vpanel-plugin-backup",
+    "vpanel-plugin-mail",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

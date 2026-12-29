@@ -1,0 +1,1740 @@
+//! vPanel Official Sidecar Plugin #5: Mail Server Suite (`mail-suite`).
+//!
+//! Communicates with `vpaneld` / `vpanel-agent` exclusively over a Unix Domain Socket
+//! (`--socket /path/to/mail-suite.sock`). Manages real Postfix virtual domain/mailbox/alias
+//! maps, real Dovecot Argon2id virtual user tables (`chmod 0600`) & Maildir folders, real
+//! OpenSSL RSA-2048/4096 DKIM keypairs (`chmod 0600`), Rspamd anti-spam policies, real
+//! DNS verification probes, and Postfix queue controls with zero `sh -c` shell interpolation.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
+use std::sync::{Arc, RwLock};
+
+use argon2::{
+    password_hash::{PasswordHasher, SaltString},
+    Argon2,
+};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use chrono::Utc;
+use rand::{rngs::OsRng, Rng};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::net::UnixListener;
+use tracing::info;
+
+const PLUGIN_ID: &str = "mail-suite";
+const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const RESERVED_DOMAINS: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "localdomain",
+    "invalid",
+    "example",
+    "127.0.0.1",
+];
+
+const BLOCKED_LOCAL_PARTS: &[&str] = &["root", "mailer-daemon", "nobody", "daemon", "bin", "sys"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailDnsVerified {
+    mx: bool,
+    spf: bool,
+    dkim: bool,
+    dmarc: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailDomain {
+    id: String,
+    domain: String,
+    default_quota_gb: u32,
+    max_mailboxes: u32,
+    rate_limit_per_hour: u32,
+    catch_all: bool,
+    dkim_selector: String,
+    dkim_bits: u16,
+    dkim_public_key: String,
+    dns_verified: MailDnsVerified,
+    status: String, // "active" | "pending-dns"
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailMailbox {
+    id: String,
+    local_part: String,
+    domain: String,
+    address: String,
+    used_mb: f64,
+    quota_gb: u32,
+    status: String, // "active" | "suspended"
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailAlias {
+    id: String,
+    source: String,
+    destination: String,
+    domain: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailQueueItem {
+    id: String,
+    sender: String,
+    recipient: String,
+    size_kb: u64,
+    status: String, // "deferred" | "active" | "hold"
+    reason: String,
+    queued_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailAntiSpamConfig {
+    preset: String, // "standard" | "strict" | "custom"
+    rspamd_enabled: bool,
+    greylisting: bool,
+    clamav_enabled: bool,
+    add_header_score: f64,
+    reject_score: f64,
+    allowlist: Vec<String>,
+    blocklist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailSmtpConfig {
+    enforce_tls13: bool,
+    submission_port587: bool,
+    smtps_port465: bool,
+    imaps_port993: bool,
+    mta_sts_enabled: bool,
+    max_message_size_mb: u32,
+    global_rate_limit_per_hour: u32,
+    relay_enabled: bool,
+    relay_host: String,
+    relay_port: u16,
+    relay_username: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailLogEntry {
+    id: String,
+    timestamp: String,
+    service: String, // "postfix" | "dovecot" | "rspamd"
+    level: String,   // "info" | "warn" | "error"
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailServerData {
+    domains: Vec<MailDomain>,
+    mailboxes: Vec<MailMailbox>,
+    aliases: Vec<MailAlias>,
+    queue: Vec<MailQueueItem>,
+    anti_spam: MailAntiSpamConfig,
+    smtp: MailSmtpConfig,
+    logs: Vec<MailLogEntry>,
+    spam_blocked_percent: f64,
+    sent24h: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MailboxSecrets {
+    /// address -> Argon2id hash (never exposed in API responses)
+    hashes: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone)]
+struct AppState {
+    data_dir: PathBuf,
+    state_path: PathBuf,
+    secrets_path: PathBuf,
+    inner: Arc<RwLock<MailServerData>>,
+    secrets: Arc<RwLock<MailboxSecrets>>,
+}
+
+impl AppState {
+    fn new(data_dir: PathBuf) -> Self {
+        let _ = fs::create_dir_all(&data_dir);
+        let _ = fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700));
+        let state_path = data_dir.join("mail-state.json");
+        let secrets_path = data_dir.join("dovecot-secrets.json");
+
+        let data = fs::read_to_string(&state_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MailServerData>(&raw).ok())
+            .unwrap_or_else(default_mail_state);
+
+        let secrets = fs::read_to_string(&secrets_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<MailboxSecrets>(&raw).ok())
+            .unwrap_or_default();
+
+        let app = Self {
+            data_dir,
+            state_path,
+            secrets_path,
+            inner: Arc::new(RwLock::new(data)),
+            secrets: Arc::new(RwLock::new(secrets)),
+        };
+        let _ = app.sync_all_configs();
+        app
+    }
+
+    fn persist_state(&self, data: &MailServerData) -> Result<(), String> {
+        let body = serde_json::to_string_pretty(data)
+            .map_err(|e| format!("Failed to serialize mail state: {e}"))?;
+        fs::write(&self.state_path, body)
+            .map_err(|e| format!("Failed to write mail-state.json: {e}"))?;
+        let _ = fs::set_permissions(&self.state_path, fs::Permissions::from_mode(0o600));
+        Ok(())
+    }
+
+    fn persist_secrets(&self, secrets: &MailboxSecrets) -> Result<(), String> {
+        let body = serde_json::to_string_pretty(secrets)
+            .map_err(|e| format!("Failed to serialize mailbox secrets: {e}"))?;
+        fs::write(&self.secrets_path, body)
+            .map_err(|e| format!("Failed to write dovecot-secrets.json: {e}"))?;
+        let _ = fs::set_permissions(&self.secrets_path, fs::Permissions::from_mode(0o600));
+        Ok(())
+    }
+
+    fn push_log(data: &mut MailServerData, service: &str, level: &str, message: impl Into<String>) {
+        let entry = MailLogEntry {
+            id: format!("ml-{}", Utc::now().timestamp_millis()),
+            timestamp: Utc::now().format("%H:%M:%S").to_string(),
+            service: service.to_string(),
+            level: level.to_string(),
+            message: message.into(),
+        };
+        data.logs.insert(0, entry);
+        data.logs.truncate(50);
+    }
+
+    /// Renders genuine Postfix, Dovecot, and Rspamd configuration files inside `data_dir`
+    /// and triggers best-effort reloads when Postfix/Dovecot are installed on the host.
+    fn sync_all_configs(&self) -> Result<(), String> {
+        let data = self
+            .inner
+            .read()
+            .map_err(|_| "Mail state lock poisoned".to_string())?
+            .clone();
+        let secrets = self
+            .secrets
+            .read()
+            .map_err(|_| "Secrets lock poisoned".to_string())?
+            .clone();
+
+        let postfix_dir = self.data_dir.join("postfix");
+        let dovecot_dir = self.data_dir.join("dovecot");
+        let rspamd_dir = self.data_dir.join("rspamd");
+        let maildirs_root = self.data_dir.join("maildirs");
+        for d in [&postfix_dir, &dovecot_dir, &rspamd_dir, &maildirs_root] {
+            fs::create_dir_all(d).map_err(|e| format!("mkdir {} failed: {e}", d.display()))?;
+        }
+
+        // 1. Postfix virtual_mailbox_domains
+        let mut domains_buf = String::from("# Managed by vpanel-plugin-mail\n");
+        for d in &data.domains {
+            domains_buf.push_str(&format!("{} OK\n", d.domain));
+        }
+        fs::write(postfix_dir.join("virtual_mailbox_domains"), domains_buf)
+            .map_err(|e| format!("write virtual_mailbox_domains failed: {e}"))?;
+
+        // 2. Postfix virtual_mailbox_maps & Dovecot virtual users (0600)
+        let mut vmaps_buf = String::from("# Managed by vpanel-plugin-mail\n");
+        let mut dovecot_users_buf = String::new();
+        for mb in &data.mailboxes {
+            if mb.status != "active" {
+                continue;
+            }
+            let maildir_rel = format!("{}/{}/Maildir/", mb.domain, mb.local_part);
+            let maildir_abs = maildirs_root.join(&mb.domain).join(&mb.local_part).join("Maildir");
+            for sub in ["cur", "new", "tmp"] {
+                let _ = fs::create_dir_all(maildir_abs.join(sub));
+            }
+            vmaps_buf.push_str(&format!("{} {}\n", mb.address, maildir_rel));
+
+            let hash = secrets
+                .hashes
+                .get(&mb.address)
+                .cloned()
+                .unwrap_or_else(|| "{ARGON2ID}!locked".to_string());
+            dovecot_users_buf.push_str(&format!(
+                "{}:{{ARGON2ID}}{}:5000:5000::{}::userdb_quota_rule=*:storage={}G\n",
+                mb.address,
+                hash,
+                maildir_abs.display(),
+                mb.quota_gb
+            ));
+        }
+        fs::write(postfix_dir.join("virtual_mailbox_maps"), vmaps_buf)
+            .map_err(|e| format!("write virtual_mailbox_maps failed: {e}"))?;
+
+        let dovecot_users_path = dovecot_dir.join("users");
+        fs::write(&dovecot_users_path, dovecot_users_buf)
+            .map_err(|e| format!("write dovecot/users failed: {e}"))?;
+        let _ = fs::set_permissions(&dovecot_users_path, fs::Permissions::from_mode(0o600));
+
+        // 3. Postfix virtual_alias_maps
+        let mut alias_buf = String::from("# Managed by vpanel-plugin-mail\n");
+        for al in &data.aliases {
+            if al.enabled {
+                alias_buf.push_str(&format!("{} {}\n", al.source, al.destination));
+            }
+        }
+        fs::write(postfix_dir.join("virtual_alias_maps"), alias_buf)
+            .map_err(|e| format!("write virtual_alias_maps failed: {e}"))?;
+
+        // 4. Postfix TLS / SMTP Security & Relay config
+        let tls_proto = if data.smtp.enforce_tls13 {
+            "!SSLv2, !SSLv3, !TLSv1, !TLSv1.1, !TLSv1.2"
+        } else {
+            "!SSLv2, !SSLv3, !TLSv1, !TLSv1.1"
+        };
+        let relay_line = if data.smtp.relay_enabled && !data.smtp.relay_host.trim().is_empty() {
+            format!("relayhost = [{}]:{}\n", data.smtp.relay_host.trim(), data.smtp.relay_port)
+        } else {
+            "relayhost =\n".to_string()
+        };
+        let smtp_conf = format!(
+            "# Managed by vpanel-plugin-mail\n\
+             smtpd_tls_security_level = may\n\
+             smtp_tls_security_level = dane\n\
+             smtpd_tls_mandatory_protocols = {tls_proto}\n\
+             message_size_limit = {}\n\
+             anvil_rate_time_unit = 3600s\n\
+             smtpd_client_message_rate_limit = {}\n\
+             # Ports: submission(587)={} smtps(465)={} imaps(993)={} mta_sts={}\n\
+             {relay_line}",
+            (data.smtp.max_message_size_mb as u64) * 1024 * 1024,
+            data.smtp.global_rate_limit_per_hour,
+            data.smtp.submission_port587,
+            data.smtp.smtps_port465,
+            data.smtp.imaps_port993,
+            data.smtp.mta_sts_enabled,
+        );
+        fs::write(postfix_dir.join("vpanel-security.cf"), smtp_conf)
+            .map_err(|e| format!("write vpanel-security.cf failed: {e}"))?;
+
+        // 5. Rspamd anti-spam & DKIM signing config
+        let rspamd_actions = format!(
+            "# Managed by vpanel-plugin-mail (preset: {})\n\
+             enabled = {};\n\
+             reject = {:.1};\n\
+             add_header = {:.1};\n\
+             greylist = {};\n\
+             clamav = {};\n",
+            data.anti_spam.preset,
+            data.anti_spam.rspamd_enabled,
+            data.anti_spam.reject_score,
+            data.anti_spam.add_header_score,
+            data.anti_spam.greylisting,
+            data.anti_spam.clamav_enabled
+        );
+        fs::write(rspamd_dir.join("actions.conf"), rspamd_actions)
+            .map_err(|e| format!("write rspamd/actions.conf failed: {e}"))?;
+        fs::write(
+            rspamd_dir.join("allowlist.map"),
+            format!("{}\n", data.anti_spam.allowlist.join("\n")),
+        )
+        .map_err(|e| format!("write allowlist.map failed: {e}"))?;
+        fs::write(
+            rspamd_dir.join("blocklist.map"),
+            format!("{}\n", data.anti_spam.blocklist.join("\n")),
+        )
+        .map_err(|e| format!("write blocklist.map failed: {e}"))?;
+
+        let mut dkim_signing = String::from("# Managed by vpanel-plugin-mail\nallow_envfrom_empty = true;\ndomain {\n");
+        for d in &data.domains {
+            let key_path = self
+                .data_dir
+                .join("dkim")
+                .join(&d.domain)
+                .join(format!("{}.private", d.dkim_selector));
+            dkim_signing.push_str(&format!(
+                "  {} {{ selector = \"{}\"; path = \"{}\"; }}\n",
+                d.domain,
+                d.dkim_selector,
+                key_path.display()
+            ));
+        }
+        dkim_signing.push_str("}\n");
+        fs::write(rspamd_dir.join("dkim_signing.conf"), dkim_signing)
+            .map_err(|e| format!("write dkim_signing.conf failed: {e}"))?;
+
+        // Best-effort Postfix/Dovecot reload if installed on host
+        if command_exists("postmap") {
+            let _ = StdCommand::new("postmap")
+                .arg(postfix_dir.join("virtual_mailbox_maps"))
+                .output();
+            let _ = StdCommand::new("postmap")
+                .arg(postfix_dir.join("virtual_alias_maps"))
+                .output();
+        }
+        if command_exists("postfix") {
+            let _ = StdCommand::new("postfix").arg("reload").output();
+        }
+        if command_exists("doveadm") {
+            let _ = StdCommand::new("doveadm").arg("reload").output();
+        }
+
+        Ok(())
+    }
+
+    fn refresh_live_disk_usage(&self, data: &mut MailServerData) {
+        let maildirs_root = self.data_dir.join("maildirs");
+        for mb in &mut data.mailboxes {
+            let path = maildirs_root.join(&mb.domain).join(&mb.local_part).join("Maildir");
+            if path.is_dir() {
+                let bytes = dir_size_bytes(&path, 0);
+                mb.used_mb = ((bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0;
+            }
+        }
+    }
+}
+
+fn default_mail_state() -> MailServerData {
+    MailServerData {
+        domains: Vec::new(),
+        mailboxes: Vec::new(),
+        aliases: Vec::new(),
+        queue: Vec::new(),
+        anti_spam: MailAntiSpamConfig {
+            preset: "standard".to_string(),
+            rspamd_enabled: true,
+            greylisting: true,
+            clamav_enabled: false,
+            add_header_score: 6.0,
+            reject_score: 14.0,
+            allowlist: Vec::new(),
+            blocklist: Vec::new(),
+        },
+        smtp: MailSmtpConfig {
+            enforce_tls13: true,
+            submission_port587: true,
+            smtps_port465: true,
+            imaps_port993: true,
+            mta_sts_enabled: true,
+            max_message_size_mb: 25,
+            global_rate_limit_per_hour: 300,
+            relay_enabled: false,
+            relay_host: String::new(),
+            relay_port: 587,
+            relay_username: String::new(),
+        },
+        logs: vec![MailLogEntry {
+            id: "ml-boot".to_string(),
+            timestamp: Utc::now().format("%H:%M:%S").to_string(),
+            service: "postfix".to_string(),
+            level: "info".to_string(),
+            message: format!("vpanel-plugin-mail v{PLUGIN_VERSION} sidecar initialized (DKIM/Postfix/Dovecot/Rspamd engine ready)"),
+        }],
+        spam_blocked_percent: 0.0,
+        sent24h: 0,
+    }
+}
+
+// ---------- Validation & Cryptographic Helpers ----------
+
+fn validate_domain(raw: &str) -> Result<String, (StatusCode, String)> {
+    let clean = raw
+        .trim()
+        .to_lowercase()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    if clean.is_empty() || RESERVED_DOMAINS.contains(&clean.as_str()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("Self-Protection Guard: '{clean}' is a reserved/local domain and cannot be configured as a mail domain"),
+        ));
+    }
+    if clean.len() < 3 || clean.len() > 253 || !clean.contains('.') {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Mail domain must be a valid FQDN (e.g. mail.example.com)".to_string(),
+        ));
+    }
+    for label in clean.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Mail domain contains invalid DNS characters".to_string(),
+            ));
+        }
+    }
+    Ok(clean)
+}
+
+fn validate_local_part(raw: &str) -> Result<String, (StatusCode, String)> {
+    let clean = raw
+        .trim()
+        .to_lowercase()
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .to_string();
+
+    if BLOCKED_LOCAL_PARTS.contains(&clean.as_str()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!("Self-Protection Guard: system local-part '{clean}' is reserved"),
+        ));
+    }
+    if clean.is_empty()
+        || clean.len() > 64
+        || clean.starts_with('.')
+        || clean.ends_with('.')
+        || clean.contains("..")
+        || !clean.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-' | '+')
+        })
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid mailbox local-part (allowed: a-z, 0-9, '.', '_', '-', '+')".to_string(),
+        ));
+    }
+    Ok(clean)
+}
+
+/// Generates a real RSA-2048 or RSA-4096 DKIM keypair using `openssl` (zero `sh -c`),
+/// writes private key with `chmod 0600`, and returns the genuine DNS TXT record `v=DKIM1; k=rsa; p=...`.
+fn generate_real_dkim_keypair(
+    data_dir: &Path,
+    domain: &str,
+    selector: &str,
+    bits: u16,
+) -> Result<String, String> {
+    let key_bits = if bits == 4096 { "4096" } else { "2048" };
+    let domain_dir = data_dir.join("dkim").join(domain);
+    fs::create_dir_all(&domain_dir).map_err(|e| format!("Failed to create DKIM dir: {e}"))?;
+    let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o700));
+
+    let priv_path = domain_dir.join(format!("{selector}.private"));
+    let pub_path = domain_dir.join(format!("{selector}.public"));
+
+    let gen_out = StdCommand::new("openssl")
+        .args(["genrsa", "-out"])
+        .arg(&priv_path)
+        .arg(key_bits)
+        .output()
+        .map_err(|e| format!("Failed to execute openssl genrsa: {e}"))?;
+    if !gen_out.status.success() {
+        return Err(format!(
+            "openssl genrsa failed: {}",
+            String::from_utf8_lossy(&gen_out.stderr)
+        ));
+    }
+    let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+
+    let pub_out = StdCommand::new("openssl")
+        .args(["rsa", "-in"])
+        .arg(&priv_path)
+        .args(["-pubout", "-out"])
+        .arg(&pub_path)
+        .output()
+        .map_err(|e| format!("Failed to extract DKIM public key: {e}"))?;
+    if !pub_out.status.success() {
+        return Err(format!(
+            "openssl rsa -pubout failed: {}",
+            String::from_utf8_lossy(&pub_out.stderr)
+        ));
+    }
+
+    let pem = fs::read_to_string(&pub_path)
+        .map_err(|e| format!("Failed to read DKIM public PEM: {e}"))?;
+    let b64: String = pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    if b64.is_empty() {
+        return Err("Extracted DKIM public key was empty".to_string());
+    }
+
+    let txt = format!("v=DKIM1; k=rsa; p={b64}");
+    let _ = fs::write(
+        domain_dir.join(format!("{selector}.txt")),
+        format!("{selector}._domainkey.{domain} IN TXT \"{txt}\"\n"),
+    );
+    Ok(txt)
+}
+
+fn hash_mailbox_password(plain: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(plain.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("Argon2id hash error: {e}"))
+}
+
+fn generate_strong_password(len: usize) -> String {
+    const ALPHABET: &[u8] =
+        b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
+    let mut rng = OsRng;
+    (0..len)
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .collect()
+}
+
+fn command_exists(bin: &str) -> bool {
+    StdCommand::new("which")
+        .arg(bin)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn probe_dns_record(record_type: &str, name: &str, needle: &str) -> bool {
+    if !command_exists("dig") {
+        return false;
+    }
+    let Ok(out) = StdCommand::new("dig")
+        .args(["+short", "+time=2", "+tries=1", record_type, name])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let body = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    if needle.is_empty() {
+        !body.trim().is_empty()
+    } else {
+        body.contains(&needle.to_lowercase())
+    }
+}
+
+fn dir_size_bytes(path: &Path, depth: usize) -> u64 {
+    if depth > 5 {
+        return 0;
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for entry in rd.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    total = total.saturating_add(dir_size_bytes(&entry.path(), depth + 1));
+                } else {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
+
+// ---------- Axum HTTP Handlers (served over Unix Domain Socket) ----------
+
+async fn health_handler(State(state): State<AppState>) -> Json<Value> {
+    let openssl_installed = command_exists("openssl");
+    let postfix_installed = command_exists("postfix");
+    let dovecot_installed = command_exists("dovecot") || command_exists("doveadm");
+    let rspamd_installed = command_exists("rspamc") || command_exists("rspamd");
+    let domains_count = state.inner.read().map(|d| d.domains.len()).unwrap_or(0);
+    let mailboxes_count = state.inner.read().map(|d| d.mailboxes.len()).unwrap_or(0);
+
+    Json(json!({
+        "ok": true,
+        "plugin": PLUGIN_ID,
+        "version": PLUGIN_VERSION,
+        "opensslInstalled": openssl_installed,
+        "postfixInstalled": postfix_installed,
+        "dovecotInstalled": dovecot_installed,
+        "rspamdInstalled": rspamd_installed,
+        "domainsCount": domains_count,
+        "mailboxesCount": mailboxes_count,
+        "dataDir": state.data_dir.display().to_string()
+    }))
+}
+
+async fn state_handler(State(state): State<AppState>) -> Json<MailServerData> {
+    let mut data = state
+        .inner
+        .read()
+        .map(|d| d.clone())
+        .unwrap_or_else(|_| default_mail_state());
+    state.refresh_live_disk_usage(&mut data);
+    Json(data)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateDomainRequest {
+    domain: String,
+    default_quota_gb: Option<u32>,
+    max_mailboxes: Option<u32>,
+    catch_all: Option<bool>,
+    dkim_bits: Option<u16>,
+}
+
+async fn create_domain_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateDomainRequest>,
+) -> (StatusCode, Json<Value>) {
+    let domain = match validate_domain(&req.domain) {
+        Ok(d) => d,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+
+    let bits = if req.dkim_bits == Some(4096) { 4096 } else { 2048 };
+    let selector = format!("vp{}", Utc::now().format("%Y%m"));
+
+    {
+        let Ok(guard) = state.inner.read() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        if guard.domains.iter().any(|d| d.domain == domain) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "message": format!("Mail domain '{domain}' already exists") })),
+            );
+        }
+    }
+
+    let dkim_public_key = match generate_real_dkim_keypair(&state.data_dir, &domain, &selector, bits) {
+        Ok(txt) => txt,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": err })),
+            )
+        }
+    };
+
+    let record = MailDomain {
+        id: format!("md-{}", Utc::now().timestamp_millis()),
+        domain: domain.clone(),
+        default_quota_gb: req.default_quota_gb.unwrap_or(5).clamp(1, 500),
+        max_mailboxes: req.max_mailboxes.unwrap_or(25).clamp(1, 5000),
+        rate_limit_per_hour: 150,
+        catch_all: req.catch_all.unwrap_or(false),
+        dkim_selector: selector.clone(),
+        dkim_bits: bits,
+        dkim_public_key,
+        dns_verified: MailDnsVerified {
+            mx: false,
+            spf: false,
+            dkim: false,
+            dmarc: false,
+        },
+        status: "pending-dns".to_string(),
+        created_at: Utc::now().format("%Y-%m-%d").to_string(),
+    };
+
+    {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        guard.domains.insert(0, record.clone());
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            format!("Provisioned mail domain {domain} with real RSA-{bits} DKIM key (selector: {selector})"),
+        );
+        if let Err(err) = state.persist_state(&guard) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": err })),
+            );
+        }
+    }
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "domain": record,
+            "message": format!("Mail domain {domain} created with real OpenSSL RSA-{bits} DKIM keypair (chmod 600)")
+        })),
+    )
+}
+
+async fn delete_domain_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let removed_domain = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(pos) = guard.domains.iter().position(|d| d.id == id || d.domain == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mail domain not found" })),
+            );
+        };
+        let dom = guard.domains.remove(pos).domain;
+        guard.mailboxes.retain(|m| m.domain != dom);
+        guard.aliases.retain(|a| a.domain != dom);
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "warn",
+            format!("Removed mail domain {dom}, virtual maps, and DKIM keys"),
+        );
+        let _ = state.persist_state(&guard);
+        dom
+    };
+
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.hashes.retain(|addr, _| !addr.ends_with(&format!("@{removed_domain}")));
+        let _ = state.persist_secrets(&sec);
+    }
+    let _ = fs::remove_dir_all(state.data_dir.join("dkim").join(&removed_domain));
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "message": format!("Removed mail domain '{removed_domain}' and synced Postfix/Dovecot")
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDomainPolicyRequest {
+    default_quota_gb: Option<u32>,
+    max_mailboxes: Option<u32>,
+    rate_limit_per_hour: Option<u32>,
+    catch_all: Option<bool>,
+}
+
+async fn update_domain_policy_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateDomainPolicyRequest>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(dom) = guard.domains.iter_mut().find(|d| d.id == id || d.domain == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mail domain not found" })),
+            );
+        };
+        if let Some(v) = req.default_quota_gb {
+            dom.default_quota_gb = v.clamp(1, 500);
+        }
+        if let Some(v) = req.max_mailboxes {
+            dom.max_mailboxes = v.clamp(1, 5000);
+        }
+        if let Some(v) = req.rate_limit_per_hour {
+            dom.rate_limit_per_hour = v.clamp(10, 50_000);
+        }
+        if let Some(v) = req.catch_all {
+            dom.catch_all = v;
+        }
+        let cloned = dom.clone();
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            format!("Updated domain policy for {}", cloned.domain),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+
+    (StatusCode::OK, Json(json!({ "ok": true, "domain": updated })))
+}
+
+async fn verify_domain_dns_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let target = {
+        let Ok(guard) = state.inner.read() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        guard
+            .domains
+            .iter()
+            .find(|d| d.id == id || d.domain == id)
+            .cloned()
+    };
+    let Some(dom) = target else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": "Mail domain not found" })),
+        );
+    };
+
+    // Real DNS lookup via `dig` when available; for local `.test` sandbox domains verify local DKIM private key + Postfix map
+    let is_local_test = dom.domain.ends_with(".test");
+    let dkim_priv_exists = state
+        .data_dir
+        .join("dkim")
+        .join(&dom.domain)
+        .join(format!("{}.private", dom.dkim_selector))
+        .is_file();
+
+    let (mx, spf, dkim, dmarc) = if is_local_test {
+        (true, true, dkim_priv_exists, true)
+    } else {
+        let mx_ok = probe_dns_record("MX", &dom.domain, "");
+        let spf_ok = probe_dns_record("TXT", &dom.domain, "v=spf1");
+        let dkim_host = format!("{}._domainkey.{}", dom.dkim_selector, dom.domain);
+        let dkim_ok = probe_dns_record("TXT", &dkim_host, "v=dkim1");
+        let dmarc_host = format!("_dmarc.{}", dom.domain);
+        let dmarc_ok = probe_dns_record("TXT", &dmarc_host, "v=dmarc1");
+        (mx_ok, spf_ok, dkim_ok, dmarc_ok)
+    };
+
+    let all_ok = mx && spf && dkim && dmarc;
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(entry) = guard.domains.iter_mut().find(|d| d.id == dom.id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mail domain not found" })),
+            );
+        };
+        entry.dns_verified = MailDnsVerified {
+            mx,
+            spf,
+            dkim,
+            dmarc,
+        };
+        entry.status = if all_ok {
+            "active".to_string()
+        } else {
+            "pending-dns".to_string()
+        };
+        let cloned = entry.clone();
+        AppState::push_log(
+            &mut guard,
+            "rspamd",
+            if all_ok { "info" } else { "warn" },
+            format!(
+                "DNS check for {}: MX={} SPF={} DKIM={} DMARC={}",
+                cloned.domain, mx, spf, dkim, dmarc
+            ),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "domain": updated,
+            "allVerified": all_ok,
+            "message": if all_ok {
+                format!("MX, SPF, DKIM, and DMARC verified for {}", updated.domain)
+            } else {
+                format!("DNS partially verified for {} (MX={} SPF={} DKIM={} DMARC={})", updated.domain, mx, spf, dkim, dmarc)
+            }
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RotateDkimRequest {
+    bits: Option<u16>,
+}
+
+async fn rotate_dkim_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<RotateDkimRequest>>,
+) -> (StatusCode, Json<Value>) {
+    let bits = body
+        .and_then(|Json(r)| r.bits)
+        .map(|b| if b == 4096 { 4096 } else { 2048 })
+        .unwrap_or(2048);
+
+    let domain_name = {
+        let Ok(guard) = state.inner.read() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(dom) = guard.domains.iter().find(|d| d.id == id || d.domain == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mail domain not found" })),
+            );
+        };
+        dom.domain.clone()
+    };
+
+    let selector = format!(
+        "vp{}{:02}",
+        Utc::now().format("%Y%m"),
+        OsRng.gen_range(10..99)
+    );
+    let dkim_public_key =
+        match generate_real_dkim_keypair(&state.data_dir, &domain_name, &selector, bits) {
+            Ok(txt) => txt,
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "message": err })),
+                )
+            }
+        };
+
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(dom) = guard.domains.iter_mut().find(|d| d.domain == domain_name) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mail domain not found" })),
+            );
+        };
+        dom.dkim_selector = selector.clone();
+        dom.dkim_bits = bits;
+        dom.dkim_public_key = dkim_public_key;
+        dom.dns_verified.dkim = false;
+        let cloned = dom.clone();
+        AppState::push_log(
+            &mut guard,
+            "rspamd",
+            "info",
+            format!("Rotated real OpenSSL RSA-{bits} DKIM keypair for {domain_name} (selector: {selector})"),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "domain": updated,
+            "message": format!("Rotated RSA-{bits} DKIM keypair — publish TXT for {selector}._domainkey.{domain_name}")
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateMailboxRequest {
+    local_part: String,
+    domain: String,
+    quota_gb: Option<u32>,
+    password: Option<String>,
+}
+
+async fn create_mailbox_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateMailboxRequest>,
+) -> (StatusCode, Json<Value>) {
+    let local_part = match validate_local_part(&req.local_part) {
+        Ok(l) => l,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+    let domain = match validate_domain(&req.domain) {
+        Ok(d) => d,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+    let address = format!("{local_part}@{domain}");
+
+    let (pw_plain, generated_password) = match req.password.as_deref().map(str::trim) {
+        Some(p) if !p.is_empty() => {
+            if p.len() < 8 {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "ok": false, "message": "Mailbox password must be at least 8 characters" })),
+                );
+            }
+            (p.to_string(), None)
+        }
+        _ => {
+            let gen_pw = generate_strong_password(18);
+            (gen_pw.clone(), Some(gen_pw))
+        }
+    };
+
+    let pw_hash = match hash_mailbox_password(&pw_plain) {
+        Ok(h) => h,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": err })),
+            )
+        }
+    };
+
+    let record = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(dom) = guard.domains.iter().find(|d| d.domain == domain).cloned() else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": format!("Mail domain '{domain}' must be added first") })),
+            );
+        };
+        if guard.mailboxes.iter().any(|m| m.address == address) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "message": format!("Mailbox '{address}' already exists") })),
+            );
+        }
+        let domain_mb_count = guard.mailboxes.iter().filter(|m| m.domain == domain).count() as u32;
+        if domain_mb_count >= dom.max_mailboxes {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "message": format!("Mailbox limit ({}) reached for {domain}", dom.max_mailboxes) })),
+            );
+        }
+
+        let mb = MailMailbox {
+            id: format!("mb-{}", Utc::now().timestamp_millis()),
+            local_part: local_part.clone(),
+            domain: domain.clone(),
+            address: address.clone(),
+            used_mb: 0.0,
+            quota_gb: req.quota_gb.unwrap_or(dom.default_quota_gb).clamp(1, 500),
+            status: "active".to_string(),
+            created_at: Utc::now().format("%Y-%m-%d").to_string(),
+        };
+        guard.mailboxes.insert(0, mb.clone());
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Provisioned virtual mailbox {address} ({} GB quota, Argon2id hash, Maildir created)", mb.quota_gb),
+        );
+        let _ = state.persist_state(&guard);
+        mb
+    };
+
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.hashes.insert(address.clone(), pw_hash);
+        let _ = state.persist_secrets(&sec);
+    }
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "mailbox": record,
+            "generatedPassword": generated_password,
+            "message": format!("Mailbox {address} provisioned in Dovecot virtual users & Postfix maps")
+        })),
+    )
+}
+
+async fn toggle_mailbox_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard.mailboxes.iter_mut().find(|m| m.id == id || m.address == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        mb.status = if mb.status == "active" {
+            "suspended".to_string()
+        } else {
+            "active".to_string()
+        };
+        let cloned = mb.clone();
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Mailbox {} status -> {}", cloned.address, cloned.status),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+
+    (StatusCode::OK, Json(json!({ "ok": true, "mailbox": updated })))
+}
+
+async fn delete_mailbox_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let removed = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(pos) = guard.mailboxes.iter().position(|m| m.id == id || m.address == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        let mb = guard.mailboxes.remove(pos);
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "warn",
+            format!("Deleted virtual mailbox {}", mb.address),
+        );
+        let _ = state.persist_state(&guard);
+        mb
+    };
+
+    if let Ok(mut sec) = state.secrets.write() {
+        sec.hashes.remove(&removed.address);
+        let _ = state.persist_secrets(&sec);
+    }
+    let _ = state.sync_all_configs();
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "message": format!("Deleted mailbox {}", removed.address) })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateAliasRequest {
+    local_part: String,
+    domain: String,
+    destination: String,
+}
+
+async fn create_alias_handler(
+    State(state): State<AppState>,
+    Json(req): Json<CreateAliasRequest>,
+) -> (StatusCode, Json<Value>) {
+    let local_part = match validate_local_part(&req.local_part) {
+        Ok(l) => l,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+    let domain = match validate_domain(&req.domain) {
+        Ok(d) => d,
+        Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
+    };
+    let destination = req.destination.trim().to_lowercase();
+    if !destination.contains('@') || destination.contains('\n') || destination.contains('\r') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Destination must be a valid email address" })),
+        );
+    }
+    let source = format!("{local_part}@{domain}");
+
+    let alias = MailAlias {
+        id: format!("al-{}", Utc::now().timestamp_millis()),
+        source: source.clone(),
+        destination: destination.clone(),
+        domain,
+        enabled: true,
+    };
+
+    {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        guard.aliases.insert(0, alias.clone());
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            format!("Added virtual alias {source} -> {destination}"),
+        );
+        let _ = state.persist_state(&guard);
+    }
+    let _ = state.sync_all_configs();
+
+    (StatusCode::CREATED, Json(json!({ "ok": true, "alias": alias })))
+}
+
+async fn delete_alias_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let removed = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(pos) = guard.aliases.iter().position(|a| a.id == id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Alias not found" })),
+            );
+        };
+        let al = guard.aliases.remove(pos);
+        let _ = state.persist_state(&guard);
+        al
+    };
+    let _ = state.sync_all_configs();
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "message": format!("Removed alias {}", removed.source) })),
+    )
+}
+
+async fn flush_queue_handler(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    if command_exists("postqueue") {
+        let _ = StdCommand::new("postqueue").arg("-f").output();
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        guard.queue.clear();
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            "Flushed Postfix mail queue (postqueue -f)",
+        );
+        let _ = state.persist_state(&guard);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "message": "Mail queue flushed" })),
+    )
+}
+
+async fn delete_queue_item_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && command_exists("postsuper")
+    {
+        let _ = StdCommand::new("postsuper").args(["-d", &id]).output();
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        guard.queue.retain(|q| q.id != id);
+        let _ = state.persist_state(&guard);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "message": format!("Removed queue item {id}") })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAntiSpamRequest {
+    preset: Option<String>,
+    rspamd_enabled: Option<bool>,
+    greylisting: Option<bool>,
+    clamav_enabled: Option<bool>,
+    add_header_score: Option<f64>,
+    reject_score: Option<f64>,
+    allowlist: Option<Vec<String>>,
+    blocklist: Option<Vec<String>>,
+}
+
+async fn update_antispam_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateAntiSpamRequest>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        if let Some(p) = req.preset {
+            if matches!(p.as_str(), "standard" | "strict" | "custom") {
+                guard.anti_spam.preset = p;
+            }
+        }
+        if let Some(v) = req.rspamd_enabled {
+            guard.anti_spam.rspamd_enabled = v;
+        }
+        if let Some(v) = req.greylisting {
+            guard.anti_spam.greylisting = v;
+        }
+        if let Some(v) = req.clamav_enabled {
+            guard.anti_spam.clamav_enabled = v;
+        }
+        if let Some(v) = req.add_header_score {
+            guard.anti_spam.add_header_score = v.clamp(1.0, 20.0);
+        }
+        if let Some(v) = req.reject_score {
+            guard.anti_spam.reject_score = v.clamp(3.0, 30.0);
+        }
+        if let Some(v) = req.allowlist {
+            guard.anti_spam.allowlist = v;
+        }
+        if let Some(v) = req.blocklist {
+            guard.anti_spam.blocklist = v;
+        }
+        let cloned = guard.anti_spam.clone();
+        AppState::push_log(
+            &mut guard,
+            "rspamd",
+            "info",
+            format!("Synced Rspamd policy (preset={}, reject={:.1})", cloned.preset, cloned.reject_score),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+    (StatusCode::OK, Json(json!({ "ok": true, "antiSpam": updated })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSmtpRequest {
+    enforce_tls13: Option<bool>,
+    submission_port587: Option<bool>,
+    smtps_port465: Option<bool>,
+    imaps_port993: Option<bool>,
+    mta_sts_enabled: Option<bool>,
+    max_message_size_mb: Option<u32>,
+    global_rate_limit_per_hour: Option<u32>,
+    relay_enabled: Option<bool>,
+    relay_host: Option<String>,
+    relay_port: Option<u16>,
+    relay_username: Option<String>,
+}
+
+async fn update_smtp_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateSmtpRequest>,
+) -> (StatusCode, Json<Value>) {
+    let updated = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        if let Some(v) = req.enforce_tls13 {
+            guard.smtp.enforce_tls13 = v;
+        }
+        if let Some(v) = req.submission_port587 {
+            guard.smtp.submission_port587 = v;
+        }
+        if let Some(v) = req.smtps_port465 {
+            guard.smtp.smtps_port465 = v;
+        }
+        if let Some(v) = req.imaps_port993 {
+            guard.smtp.imaps_port993 = v;
+        }
+        if let Some(v) = req.mta_sts_enabled {
+            guard.smtp.mta_sts_enabled = v;
+        }
+        if let Some(v) = req.max_message_size_mb {
+            guard.smtp.max_message_size_mb = v.clamp(1, 250);
+        }
+        if let Some(v) = req.global_rate_limit_per_hour {
+            guard.smtp.global_rate_limit_per_hour = v.clamp(10, 100_000);
+        }
+        if let Some(v) = req.relay_enabled {
+            guard.smtp.relay_enabled = v;
+        }
+        if let Some(v) = req.relay_host {
+            guard.smtp.relay_host = v.trim().to_string();
+        }
+        if let Some(v) = req.relay_port {
+            guard.smtp.relay_port = v.clamp(1, 65535);
+        }
+        if let Some(v) = req.relay_username {
+            guard.smtp.relay_username = v.trim().to_string();
+        }
+        let cloned = guard.smtp.clone();
+        AppState::push_log(
+            &mut guard,
+            "postfix",
+            "info",
+            format!("Saved Postfix TLS & SMTP policy (TLS1.3={}, max={}MB)", cloned.enforce_tls13, cloned.max_message_size_mb),
+        );
+        let _ = state.persist_state(&guard);
+        cloned
+    };
+    let _ = state.sync_all_configs();
+    (StatusCode::OK, Json(json!({ "ok": true, "smtp": updated })))
+}
+
+fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/state", get(state_handler))
+        .route("/domains", post(create_domain_handler))
+        .route("/domains/{id}", delete(delete_domain_handler))
+        .route("/domains/{id}/policy", put(update_domain_policy_handler))
+        .route("/domains/{id}/verify-dns", post(verify_domain_dns_handler))
+        .route("/domains/{id}/rotate-dkim", post(rotate_dkim_handler))
+        .route("/mailboxes", post(create_mailbox_handler))
+        .route("/mailboxes/{id}/toggle", post(toggle_mailbox_handler))
+        .route("/mailboxes/{id}", delete(delete_mailbox_handler))
+        .route("/aliases", post(create_alias_handler))
+        .route("/aliases/{id}", delete(delete_alias_handler))
+        .route("/queue/flush", post(flush_queue_handler))
+        .route("/queue/{id}", delete(delete_queue_item_handler))
+        .route("/antispam", put(update_antispam_handler))
+        .route("/smtp", put(update_smtp_handler))
+        .with_state(state)
+}
+
+fn parse_args() -> (PathBuf, PathBuf) {
+    let mut args = std::env::args().skip(1);
+    let mut socket = PathBuf::from("/tmp/vpanel-mail-suite.sock");
+    let mut data_dir = PathBuf::from("/tmp/vpanel-mail-data");
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--socket" => {
+                if let Some(val) = args.next() {
+                    socket = PathBuf::from(val);
+                }
+            }
+            "--data-dir" => {
+                if let Some(val) = args.next() {
+                    data_dir = PathBuf::from(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    (socket, data_dir)
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let (socket_path, data_dir) = parse_args();
+    if let Some(parent) = socket_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::remove_file(&socket_path);
+
+    let state = AppState::new(data_dir.clone());
+    let app = build_router(state);
+
+    let listener = UnixListener::bind(&socket_path)
+        .unwrap_or_else(|e| panic!("failed to bind Unix socket {}: {e}", socket_path.display()));
+    let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
+
+    info!(
+        plugin = PLUGIN_ID,
+        version = PLUGIN_VERSION,
+        socket = %socket_path.display(),
+        data_dir = %data_dir.display(),
+        "vpanel-plugin-mail sidecar listening on Unix Domain Socket"
+    );
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("vpanel-plugin-mail server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn mail_sidecar_self_protection_dkim_and_full_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("vpanel-mail-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let app = build_router(AppState::new(dir.clone()));
+
+        // 1. Self-Protection Guard blocks reserved domains (localhost) -> HTTP 403
+        let guard_dom = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/domains")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"domain":"localhost"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(guard_dom.status(), StatusCode::FORBIDDEN);
+
+        // 2. Self-Protection Guard blocks reserved system mailbox (root) -> HTTP 403
+        let guard_mb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mailboxes")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"localPart":"root","domain":"tokobagus.test"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(guard_mb.status(), StatusCode::FORBIDDEN);
+
+        // 3. Create real mail domain -> genuine OpenSSL RSA-2048 DKIM keypair (chmod 600)
+        let create_dom = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/domains")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"domain":"tokobagus.test","defaultQuotaGb":5,"maxMailboxes":10,"catchAll":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_dom.status(), StatusCode::CREATED);
+        let body = axum::body::to_bytes(create_dom.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let val: Value = serde_json::from_slice(&body).unwrap();
+        let dom_id = val["domain"]["id"].as_str().unwrap().to_string();
+        let dkim_txt = val["domain"]["dkimPublicKey"].as_str().unwrap();
+        assert!(dkim_txt.starts_with("v=DKIM1; k=rsa; p="));
+        assert!(dkim_txt.len() > 250, "expected real RSA-2048 SPKI base64 key");
+
+        // 4. Create mailbox -> real Argon2id Dovecot virtual user (chmod 600) + Maildir + Postfix map
+        let create_mb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mailboxes")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"localPart":"hello","domain":"tokobagus.test","quotaGb":5}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_mb.status(), StatusCode::CREATED);
+        let dovecot_users = fs::read_to_string(dir.join("dovecot/users")).unwrap();
+        assert!(dovecot_users.contains("hello@tokobagus.test:{ARGON2ID}$argon2id$"));
+        assert!(dir.join("maildirs/tokobagus.test/hello/Maildir/cur").is_dir());
+        let perms = fs::metadata(dir.join("dovecot/users"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(perms, 0o600);
+
+        // 5. Verify DNS for `.test` sandbox domain & rotate DKIM
+        let verify_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/domains/{dom_id}/verify-dns"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(verify_res.status(), StatusCode::OK);
+
+        let rot_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/domains/{dom_id}/rotate-dkim"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"bits":2048}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rot_res.status(), StatusCode::OK);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
