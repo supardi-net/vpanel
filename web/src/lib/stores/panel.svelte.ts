@@ -17,7 +17,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v2';
+const STORAGE_KEY = 'vpanel:mock-state:v3';
 
 function nowHHMM(): string {
 	const d = new Date();

@@ -1556,8 +1556,99 @@ export function createInitialPersistedState(): PersistedPanelState {
 		]
 	};
 
+	const fullStackNode: ServerNodeState = {
+		id: 'srv-full-04',
+		name: 'All-In-One Showcase (All Plugins)',
+		provider: 'Full Stack Demo',
+		status: 'online',
+		connectionMode: 'mtls-agent',
+		agentVersion: '0.1.0-agent',
+		system: {
+			...structuredClone(INITIAL_SYSTEM_SUMMARY),
+			hostname: 'allinone-jkt-04.vpanel.dev',
+			os: 'Ubuntu 24.04.2 LTS',
+			kernel: '6.8.0-51-generic',
+			ipv4: '103.184.210.99',
+			region: 'Jakarta (id-jkt-2)',
+			uptimeSeconds: 984_600,
+			cpuModel: 'AMD EPYC 9454P 8 vCPU',
+			cpuCores: 8,
+			totalMemoryGb: 16,
+			totalDiskGb: 320,
+			usedDiskGb: 64.2
+		},
+		metrics: {
+			cpuPercent: 38,
+			ramPercent: 48,
+			ramUsedGb: 7.68,
+			diskPercent: 20.1,
+			diskUsedGb: 64.2,
+			netInMbps: 31.4,
+			netOutMbps: 49.8,
+			loadAvg: [1.24, 1.08, 0.95],
+			history: structuredClone(INITIAL_METRIC_HISTORY).map((h) => ({
+				...h,
+				cpu: Math.min(90, h.cpu + 14),
+				ram: Math.min(85, h.ram + 12)
+			}))
+		},
+		plugins: buildPluginSet(INITIAL_PLUGINS.map((p) => p.id)),
+		services: [
+			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
+			...INITIAL_PLUGINS.map((p, idx) => ({
+				name: p.permissions.systemdUnits[0] ?? `${p.id}.service`,
+				description: `${p.name} Service (Plugin: ${p.id})`,
+				status: 'active' as const,
+				enabledAtBoot: true,
+				memoryMb: p.memoryFootprintMb,
+				cpuPercent: Number((0.4 + idx * 0.3).toFixed(1)),
+				pid: 2400 + idx * 113,
+				uptime: '11d 9h 30m',
+				managedByPlugin: p.id,
+				logs: [
+					`Dec 29 11:44:00 allinone-jkt-04 systemd[1]: ${p.permissions.systemdUnits[0]} healthy`,
+					`Dec 29 11:45:00 allinone-jkt-04 ${p.id}: IPC socket active at /run/vpanel/plugins/${p.id}.sock`
+				]
+			}))
+		],
+		files: structuredClone(INITIAL_FILES),
+		cronJobs: structuredClone(INITIAL_CRON_JOBS),
+		users: structuredClone(INITIAL_USERS),
+		sshKeys: structuredClone(INITIAL_SSH_KEYS),
+		firewallRules: [
+			...structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+			...INITIAL_PLUGINS.filter((p) => p.permissions.networkPorts.length > 0).map((p) => ({
+				id: `fw-full-${p.id}`,
+				port: p.permissions.networkPorts.join(', '),
+				protocol: 'tcp' as const,
+				direction: 'in' as const,
+				action: 'allow' as const,
+				source: 'Anywhere',
+				comment: `Auto-rule for ${p.shortName} plugin`,
+				enabled: true,
+				managedByPlugin: p.id
+			}))
+		],
+		settings: {
+			...structuredClone(INITIAL_SETTINGS),
+			hostname: 'allinone-jkt-04.vpanel.dev',
+			timezone: 'Asia/Jakarta'
+		},
+		activities: [
+			{
+				id: 'act-full-1',
+				timestamp: '11:45',
+				actor: 'vpaneld',
+				category: 'plugin',
+				message: 'All 8 official plugins running healthy on allinone-jkt-04',
+				tone: 'ok'
+			},
+			...structuredClone(INITIAL_ACTIVITIES)
+		]
+	};
+
 	return {
 		activeServerId: primaryNode.id,
-		servers: [primaryNode, mailEdgeNode, dbNode]
+		servers: [primaryNode, fullStackNode, mailEdgeNode, dbNode]
 	};
 }

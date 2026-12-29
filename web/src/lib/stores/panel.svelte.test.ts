@@ -13,11 +13,16 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		vi.useRealTimers();
 	});
 
-	it('loads 3 VPS nodes with isolated per-node plugin states', () => {
-		expect(panelStore.servers.length).toBe(3);
+	it('loads 4 VPS nodes with isolated per-node plugin states including an All-In-One node', () => {
+		expect(panelStore.servers.length).toBe(4);
 		expect(panelStore.activeServerId).toBe('srv-jkt-01');
 		expect(panelStore.system.coreBinaryMb).toBeLessThan(15);
 		expect(panelStore.activePlugins.map((p) => p.id)).toEqual(['nginx-proxy']);
+
+		// Switch to All-In-One Showcase node (all 8 plugins installed & active)
+		panelStore.selectServer('srv-full-04');
+		expect(panelStore.system.hostname).toBe('allinone-jkt-04.vpanel.dev');
+		expect(panelStore.activePlugins.length).toBe(8);
 
 		// Switch to Singapore Mail & DNS node
 		panelStore.selectServer('srv-sgp-02');
@@ -40,12 +45,12 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 			connectionMode: 'mtls-agent'
 		});
 
-		expect(panelStore.servers.length).toBe(4);
+		expect(panelStore.servers.length).toBe(5);
 		expect(panelStore.activeServerId).toBe(node.id);
 		expect(panelStore.installedPlugins.length).toBe(0);
 
 		panelStore.removeServer(node.id);
-		expect(panelStore.servers.length).toBe(3);
+		expect(panelStore.servers.length).toBe(4);
 		expect(panelStore.activeServerId).toBe('srv-jkt-01');
 	});
 

@@ -47,8 +47,16 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.reload();
 
 		await expect(page.getByRole('heading', { name: 'Jakarta Web Primary' })).toBeVisible();
+		await expect(
+			page.getByRole('heading', { name: 'All-In-One Showcase (All Plugins)' })
+		).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Singapore Mail & DNS' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Frankfurt DB Cluster' })).toBeVisible();
+
+		// Switch to All-In-One Showcase node and verify all 8 plugins appear in Sidebar
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.locator('header')).toContainText('allinone-jkt-04.vpanel.dev');
+		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
 
 		// Switch via sidebar server switcher to Singapore node (has Mail Server & DNS active)
 		await page.getByLabel('Active server').selectOption('srv-sgp-02');
