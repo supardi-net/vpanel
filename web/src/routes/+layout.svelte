@@ -1,5 +1,6 @@
 <script lang="ts">
 	import '../app.css';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import CommandPalette from '#lib/components/layout/CommandPalette.svelte';
 	import Sidebar from '#lib/components/layout/Sidebar.svelte';
@@ -32,6 +33,19 @@
 			if (saved === 'false') desktopSidebarOpen = false;
 		} catch {
 			// ignore storage errors
+		}
+	});
+
+	const needsAuthRedirect = $derived(
+		!isStandalonePage &&
+			panelStore.backendMode === 'live' &&
+			panelStore.authRequired &&
+			!panelStore.authenticated
+	);
+
+	$effect(() => {
+		if (needsAuthRedirect && !panelStore.authChecking) {
+			void goto('/login');
 		}
 	});
 
@@ -70,6 +84,18 @@
 
 {#if isStandalonePage}
 	{@render children()}
+{:else if panelStore.authChecking || needsAuthRedirect}
+	<div class="flex min-h-dvh items-center justify-center px-4">
+		<div class="text-center space-y-2">
+			<div
+				class="mx-auto flex size-10 items-center justify-center rounded-xl border font-mono text-sm font-bold animate-pulse"
+				style="background: var(--text-primary); color: var(--bg-canvas); border-color: var(--border-strong);"
+			>
+				vP
+			</div>
+			<p class="text-xs" style="color: var(--text-secondary);">Verifying vPanel session…</p>
+		</div>
+	</div>
 {:else}
 	<div class="flex min-h-dvh w-full">
 		<Sidebar

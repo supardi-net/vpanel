@@ -17,7 +17,11 @@ FROM rust:1-bookworm AS agent-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN cargo build --release --bin vpanel-agent
+RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
+    cargo build --release --bin vpanel-agent && \
+    cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent
 
 # ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) ----------
 FROM rust:1-bookworm AS control-builder
@@ -25,7 +29,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY --from=web-builder /src/web/build ./web/build
-RUN cargo build --release --bin vpaneld
+RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
+    cargo build --release --bin vpaneld && \
+    cp /src/target/release/vpaneld /usr/local/bin/vpaneld
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI) ----------
 FROM debian:bookworm-slim AS control-plane
@@ -40,7 +48,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ufw \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=control-builder /src/target/release/vpaneld /usr/local/bin/vpaneld
+COPY --from=control-builder /usr/local/bin/vpaneld /usr/local/bin/vpaneld
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh && /usr/local/bin/seed-sandbox.sh control-plane
 
@@ -62,7 +70,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ufw \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=agent-builder /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent
+COPY --from=agent-builder /usr/local/bin/vpanel-agent /usr/local/bin/vpanel-agent
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh && /usr/local/bin/seed-sandbox.sh headless-agent
 

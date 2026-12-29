@@ -5,14 +5,24 @@
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { Fingerprint, KeyRound, Lock, ShieldCheck } from '@lucide/svelte';
 
-	let username = $state('supardi');
-	let password = $state('••••••••••••');
+	let username = $state('');
+	let password = $state('');
 	let totpCode = $state('');
 	let step = $state<'credentials' | 'totp'>('credentials');
 	let errorMsg = $state('');
 	let submitting = $state(false);
 
+	$effect(() => {
+		if (panelStore.backendMode === 'live' && panelStore.authenticated) {
+			void goto('/');
+		}
+	});
+
 	async function handlePasskeyLogin() {
+		if (panelStore.backendMode === 'live' && panelStore.authRequired) {
+			errorMsg = 'Passkey WebAuthn is not enrolled yet on this server. Sign in with your Argon2id admin password below.';
+			return;
+		}
 		panelStore.recordLoginEvent('passkey', username.trim() || 'supardi');
 		await goto('/');
 	}
@@ -33,6 +43,7 @@
 				errorMsg = res.message;
 				return;
 			}
+			await panelStore.refreshLiveDataAfterLogin(res.session.username);
 			panelStore.recordLoginEvent('password-totp', res.session.username);
 			await goto('/');
 			return;
@@ -56,6 +67,7 @@
 				errorMsg = res.message;
 				return;
 			}
+			await panelStore.refreshLiveDataAfterLogin(res.session.username);
 			panelStore.recordLoginEvent('password-totp', res.session.username);
 			await goto('/');
 			return;
@@ -82,14 +94,19 @@
 		</div>
 
 		<div class="vp-card p-6 space-y-5">
-			<!-- Passkey 1-Click Primary Auth -->
+			<!-- Passkey Auth (Active in Mock Demo; Disabled until WebAuthn backend enrollment in Live Mode) -->
 			<button
 				type="button"
-				class="vp-btn vp-btn-primary w-full justify-center py-2.5"
+				class={panelStore.backendMode === 'live'
+					? 'vp-btn vp-btn-secondary w-full justify-center py-2.5 opacity-60 cursor-not-allowed'
+					: 'vp-btn vp-btn-primary w-full justify-center py-2.5'}
+				disabled={panelStore.backendMode === 'live'}
 				onclick={() => void handlePasskeyLogin()}
 			>
 				<Fingerprint size={16} />
-				Sign in with Passkey / Hardware Key
+				{panelStore.backendMode === 'live'
+					? 'Passkey / Hardware Key (WebAuthn — Coming Soon)'
+					: 'Sign in with Passkey / Hardware Key'}
 			</button>
 
 			<div class="relative flex items-center justify-center">
@@ -98,7 +115,9 @@
 					class="px-3 text-[11px] font-medium whitespace-nowrap"
 					style="background: var(--bg-surface); color: var(--text-muted);"
 				>
-					or password + 2FA TOTP
+					{panelStore.backendMode === 'live'
+						? 'sign in with Argon2id credentials'
+						: 'or password + 2FA TOTP'}
 				</span>
 				<div class="w-full border-t" style="border-color: var(--border-subtle);"></div>
 			</div>
@@ -111,6 +130,7 @@
 							id="login-user"
 							type="text"
 							autocomplete="username"
+							placeholder="Enter admin username"
 							class="vp-input w-full font-mono"
 							required
 							bind:value={username}
@@ -122,6 +142,7 @@
 							id="login-pass"
 							type="password"
 							autocomplete="current-password"
+							placeholder="Enter admin password"
 							class="vp-input w-full"
 							required
 							bind:value={password}
@@ -130,7 +151,13 @@
 					{#if errorMsg}
 						<p class="text-xs" style="color: var(--danger);">{errorMsg}</p>
 					{/if}
-					<button type="submit" class="vp-btn vp-btn-secondary w-full justify-center" disabled={submitting}>
+					<button
+						type="submit"
+						class={panelStore.backendMode === 'live'
+							? 'vp-btn vp-btn-primary w-full justify-center'
+							: 'vp-btn vp-btn-secondary w-full justify-center'}
+						disabled={submitting}
+					>
 						<Lock size={14} />
 						{submitting
 							? 'Verifying Argon2id…'

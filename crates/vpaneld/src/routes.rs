@@ -31,11 +31,14 @@ pub fn build_admin_router(
         bearer_token: None,
     };
 
-    let fleet_router = build_fleet_router(FleetState::new(auth));
+    let fleet_router = build_fleet_router(FleetState::new(auth.clone()));
 
     let mut router = build_core_api_router(state).merge(fleet_router);
     if ui_active {
-        router = router.fallback(admin_spa_fallback);
+        let fallback_auth = auth.clone();
+        router = router.fallback(move |headers, uri| {
+            admin_spa_fallback(fallback_auth.clone(), headers, uri)
+        });
     }
 
     router
@@ -97,6 +100,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(health_res.status(), StatusCode::OK);
+
+        // Unauthenticated browser visit to `/` redirects straight to `/login` when require_auth=true
+        if ui_is_compiled() {
+            let root_res = app
+                .clone()
+                .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(root_res.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(
+                root_res.headers().get(header::LOCATION).unwrap(),
+                "/login"
+            );
+
+            // `/login` itself stays reachable (200)
+            let login_page = app
+                .clone()
+                .oneshot(Request::builder().uri("/login").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(login_page.status(), StatusCode::OK);
+        }
 
         // Protected route rejected before login when require_auth=true
         let unauth_summary = app

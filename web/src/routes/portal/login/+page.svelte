@@ -6,12 +6,12 @@
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Copy, Globe, KeyRound, Lock, ShieldAlert, ShieldCheck } from '@lucide/svelte';
 
-	let identifier = $state('tokobagus');
-	let password = $state('••••••••••••');
+	let identifier = $state('');
+	let password = $state('');
 	let errorMsg = $state('');
 
 	let forgotOpen = $state(false);
-	let forgotUser = $state('tokobagus');
+	let forgotUser = $state('');
 	let resetResult = $state<{ delivery: 'email' | 'manual-link'; resetUrl: string; via: string } | null>(
 		null
 	);
@@ -121,6 +121,7 @@
 						id="portal-pass"
 						type="password"
 						autocomplete="current-password"
+						placeholder="Enter account password"
 						class="vp-input w-full"
 						required
 						bind:value={password}
@@ -143,29 +144,32 @@
 				</button>
 			</form>
 
-			<!-- Quick Demo Customer Switcher -->
-			<div class="border-t pt-4 space-y-2" style="border-color: var(--border-subtle);">
-				<p class="text-[11px] font-medium" style="color: var(--text-muted);">
-					Demo Customer Accounts (click to fill):
-				</p>
-				<div class="flex flex-wrap gap-1.5">
-					{#each panelStore.hosting.tenants as t (t.id)}
-						<button
-							type="button"
-							class="vp-btn vp-btn-secondary py-1 text-[11px] font-mono"
-							onclick={() => {
-								identifier = t.username;
-								errorMsg = '';
-							}}
-						>
-							{t.username}
-							<span style="color: var(--text-muted);">
-								({t.status === 'suspended' ? 'Suspended' : t.isReseller ? 'Reseller' : t.packageId.replace('pkg-', '')})
-							</span>
-						</button>
-					{/each}
+			<!-- Quick Demo Customer Switcher (only shown in standalone Mock Mode) -->
+			{#if panelStore.backendMode === 'mock'}
+				<div class="border-t pt-4 space-y-2" style="border-color: var(--border-subtle);">
+					<p class="text-[11px] font-medium" style="color: var(--text-muted);">
+						Demo Customer Accounts (click to fill):
+					</p>
+					<div class="flex flex-wrap gap-1.5">
+						{#each panelStore.hosting.tenants as t (t.id)}
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary py-1 text-[11px] font-mono"
+								onclick={() => {
+									identifier = t.username;
+									password = 'demo-password';
+									errorMsg = '';
+								}}
+							>
+								{t.username}
+								<span style="color: var(--text-muted);">
+									({t.status === 'suspended' ? 'Suspended' : t.isReseller ? 'Reseller' : t.packageId.replace('pkg-', '')})
+								</span>
+							</button>
+						{/each}
+					</div>
 				</div>
-			</div>
+			{/if}
 		</div>
 
 		<div class="flex flex-col items-center gap-2 text-[11px]" style="color: var(--text-muted);">

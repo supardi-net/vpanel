@@ -139,6 +139,10 @@ class PanelStore {
 	liveBackendVersion = $state<string | null>(null);
 	liveApiBase = $state<string | null>(null);
 	liveTotpEnabled = $state<boolean>(false);
+	authChecking = $state<boolean>(false);
+	authRequired = $state<boolean>(false);
+	authenticated = $state<boolean>(false);
+	currentAdminUser = $state<string>('supardi');
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
@@ -535,36 +539,75 @@ class PanelStore {
 		this.activeServerId = initial.activeServerId;
 
 		this.startMetricsTicker();
+		if (resolveLiveApiBase() !== null) {
+			this.authChecking = true;
+		}
 		void this.connectLiveDaemonIfAvailable();
 	}
 
 	private async connectLiveDaemonIfAvailable() {
 		const base = resolveLiveApiBase();
-		if (base === null) return;
+		if (base === null) {
+			this.authChecking = false;
+			return;
+		}
 
-		const health = await probeLiveBackend(base);
-		if (!health) return;
+		try {
+			const health = await probeLiveBackend(base);
+			if (!health) {
+				this.authChecking = false;
+				return;
+			}
 
-		this.backendMode = 'live';
-		this.liveBackendVersion = health.version;
-		this.liveApiBase = base;
+			this.backendMode = 'live';
+			this.liveBackendVersion = health.version;
+			this.liveApiBase = base;
 
-		const [summary, authMe, liveServices, liveFirewall, liveCron] = await Promise.all([
+			const authMe = await fetchLiveAuthMe(base);
+			if (authMe) {
+				this.authRequired = authMe.authRequired;
+				this.authenticated = authMe.authenticated;
+				this.liveTotpEnabled = authMe.totpEnabled;
+				if (authMe.user?.username) {
+					this.currentAdminUser = authMe.user.username;
+				}
+			}
+
+			this.authChecking = false;
+
+			// If backend enforces authentication and user has no valid HttpOnly session cookie yet,
+			// stop before requesting protected endpoints or opening WebSockets.
+			if (this.authRequired && !this.authenticated) {
+				return;
+			}
+
+			await this.hydrateLiveDaemon(base, health.version);
+		} catch {
+			this.authChecking = false;
+		}
+	}
+
+	async refreshLiveDataAfterLogin(username: string) {
+		this.authenticated = true;
+		this.currentAdminUser = username;
+		this.authChecking = false;
+		if (this.liveApiBase !== null) {
+			await this.hydrateLiveDaemon(this.liveApiBase, this.liveBackendVersion ?? '0.2.0');
+		}
+	}
+
+	private async hydrateLiveDaemon(base: string, version: string) {
+		const [summary, liveServices, liveFirewall, liveCron] = await Promise.all([
 			fetchLiveSystemSummary(base),
-			fetchLiveAuthMe(base),
 			fetchLiveServices(base, 40),
 			fetchLiveFirewall(base),
 			fetchLiveCronJobs(base)
 		]);
 
-		if (authMe) {
-			this.liveTotpEnabled = authMe.totpEnabled;
-		}
-
 		if (summary) {
 			this.updateServer('srv-jkt-01', (srv) => ({
 				...srv,
-				agentVersion: health.version,
+				agentVersion: version,
 				system: summary,
 				settings: { ...srv.settings, hostname: summary.hostname },
 				...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
@@ -3556,6 +3599,9 @@ class PanelStore {
 	}
 
 	logoutAdmin(username = 'supardi') {
+		this.authenticated = false;
+		this.liveWs?.close();
+		this.liveWs = null;
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
 			void logoutLive(this.liveApiBase);
 		}

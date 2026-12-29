@@ -1,9 +1,10 @@
 use axum::{
-    http::{StatusCode, Uri},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
 };
 #[cfg(feature = "embed-ui")]
-use axum::http::{header, HeaderValue};
+use axum::http::HeaderValue;
+use vpanel_core::AuthManager;
 
 #[cfg(feature = "embed-ui")]
 #[derive(rust_embed::Embed)]
@@ -41,15 +42,32 @@ fn serve_asset(_path: &str) -> Option<Response> {
 }
 
 /// Serves the full Admin / Control Plane SvelteKit SPA with `index.html` fallback.
-pub async fn admin_spa_fallback(uri: Uri) -> Response {
-    let raw = uri.path().trim_start_matches('/');
+/// When `AuthManager::require_auth()` is enabled, unauthenticated HTML navigations
+/// to protected Admin routes redirect directly to `/login` (HTTP 307).
+pub async fn admin_spa_fallback(
+    auth: AuthManager,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let path = uri.path();
+    let raw = path.trim_start_matches('/');
     if raw.starts_with("api/") || raw.starts_with("ws/") {
         return (StatusCode::NOT_FOUND, "API route not found").into_response();
     }
 
+    // Always allow static compiled assets (_app/*, favicon, etc.)
     if !raw.is_empty() {
         if let Some(res) = serve_asset(raw) {
             return res;
+        }
+    }
+
+    // Enforce server-side redirect to /login for unauthenticated Admin HTML requests
+    let is_public_page = path == "/login" || path == "/portal" || path.starts_with("/portal/");
+    if auth.require_auth() && !is_public_page {
+        let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+        if auth.verify_cookie_header(cookie).is_none() {
+            return Redirect::temporary("/login").into_response();
         }
     }
 

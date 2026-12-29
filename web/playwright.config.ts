@@ -19,7 +19,7 @@ export default defineConfig({
 	workers: process.env.CI ? 1 : undefined,
 	reporter: [['list']],
 	use: {
-		baseURL: 'http://127.0.0.1:5173',
+		baseURL: 'http://127.0.0.1:4179',
 		trace: 'on-first-retry',
 		launchOptions: localChrome ? { executablePath: localChrome } : undefined
 	},
@@ -30,9 +30,9 @@ export default defineConfig({
 		}
 	],
 	webServer: {
-		command: 'pnpm dev --host 127.0.0.1 --port 5173',
-		url: 'http://127.0.0.1:5173',
-		reuseExistingServer: !process.env.CI,
+		command: 'pnpm dev --host 127.0.0.1 --port 4179 --strictPort',
+		url: 'http://127.0.0.1:4179',
+		reuseExistingServer: false,
 		timeout: 30_000
 	}
 });
