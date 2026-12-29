@@ -1,7 +1,60 @@
 <script lang="ts">
+	import { issueLiveNginxAcmeWildcard } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { AlertTriangle, Lock, RefreshCw, ShieldCheck } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { AlertTriangle, Lock, Plus, RefreshCw, ShieldCheck } from '@lucide/svelte';
+
+	let wildcardOpen = $state(false);
+	let wcDomain = $state('');
+	let wcProvider = $state<'cloudflare' | 'powerdns-local' | 'manual'>('powerdns-local');
+	let wcEmail = $state('admin@vpanel.test');
+	let wcApiToken = $state('');
+	let wcStaging = $state(false);
+	let issuingWc = $state(false);
+	let wcResult = $state<{ wildcard: string; mode: string; certPath: string; dnsChallengeTxt: string } | null>(null);
+
+	async function handleIssueWildcard(e: SubmitEvent) {
+		e.preventDefault();
+		if (!wcDomain.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			issuingWc = true;
+			const res = await issueLiveNginxAcmeWildcard(
+				panelStore.liveApiBase,
+				{
+					domain: wcDomain.trim(),
+					provider: wcProvider,
+					email: wcEmail.trim() || undefined,
+					apiToken: wcApiToken.trim() || undefined,
+					staging: wcStaging
+				},
+				panelStore.liveNodeId()
+			);
+			issuingWc = false;
+			if (!res.ok) {
+				toastStore.push('ACME DNS-01 failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			wcResult = {
+				wildcard: res.wildcard ?? `*.${wcDomain.trim()}`,
+				mode: res.mode ?? 'acme-dns01',
+				certPath: res.certPath ?? '',
+				dnsChallengeTxt: res.dnsChallengeTxt ?? `_acme-challenge.${wcDomain.trim()}`
+			};
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			return;
+		}
+		wcResult = {
+			wildcard: `*.${wcDomain.trim()}`,
+			mode: 'openssl-ecdsa-wildcard',
+			certPath: `/etc/vpanel/certs/${wcDomain.trim()}.crt`,
+			dnsChallengeTxt: `_acme-challenge.${wcDomain.trim()}`
+		};
+		toastStore.push(`Issued wildcard certificate *.${wcDomain.trim()}`, { tone: 'ok' });
+	}
 
 	const tlsIssues = $derived(
 		panelStore.nginx.sites.filter(
@@ -23,6 +76,17 @@
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => {
+					wcResult = null;
+					wildcardOpen = true;
+				}}
+			>
+				<Plus size={14} />
+				ACME DNS-01 Wildcard
+			</button>
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary"
@@ -131,3 +195,77 @@
 		</table>
 	</div>
 </div>
+
+<Modal
+	open={wildcardOpen}
+	title="Issue ACME DNS-01 Wildcard Certificate"
+	subtitle="Issues *.domain + apex ECDSA TLS certificate via Cloudflare Certbot DNS-01 or local PKI."
+	onclose={() => (wildcardOpen = false)}
+>
+	{#if wcResult}
+		<div class="space-y-3 text-xs">
+			<div
+				class="rounded-xl border p-3.5 space-y-1.5"
+				style="background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent);"
+			>
+				<p class="font-semibold" style="color: var(--ok);">
+					Wildcard Certificate Active: {wcResult.wildcard}
+				</p>
+				<p class="font-mono text-[11px]" style="color: var(--text-secondary);">
+					Engine: {wcResult.mode}
+				</p>
+				<p class="font-mono text-[11px]" style="color: var(--text-secondary);">
+					Cert: {wcResult.certPath}
+				</p>
+				<p class="font-mono text-[11px]" style="color: var(--text-secondary);">
+					DNS-01 TXT: {wcResult.dnsChallengeTxt}
+				</p>
+			</div>
+		</div>
+	{:else}
+		<form id="acme-wildcard-form" onsubmit={handleIssueWildcard} class="space-y-3.5 text-xs">
+			<label class="block space-y-1 font-medium">
+				<span>Base Domain (issues domain + *.domain)</span>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input type="text" required autofocus bind:value={wcDomain} placeholder="tokobagus.test" class="vp-input w-full font-mono" />
+			</label>
+			<label class="block space-y-1 font-medium">
+				<span>DNS-01 Challenge Provider</span>
+				<select bind:value={wcProvider} class="vp-input w-full">
+					<option value="powerdns-local">Local Authoritative DNS / Sandbox ECDSA</option>
+					<option value="cloudflare">Cloudflare API Token (Certbot DNS-01)</option>
+					<option value="manual">Manual _acme-challenge TXT</option>
+				</select>
+			</label>
+			<label class="block space-y-1 font-medium">
+				<span>ACME Contact Email</span>
+				<input type="email" bind:value={wcEmail} class="vp-input w-full font-mono" />
+			</label>
+			{#if wcProvider === 'cloudflare'}
+				<label class="block space-y-1 font-medium">
+					<span>Cloudflare DNS:Edit API Token (stored chmod 0600)</span>
+					<input type="password" bind:value={wcApiToken} placeholder="cf_token_..." class="vp-input w-full font-mono" />
+				</label>
+				<label class="flex items-center gap-2">
+					<input type="checkbox" bind:checked={wcStaging} class="size-4 accent-indigo-500" />
+					<span>Use Let's Encrypt Staging CA (dry-run)</span>
+				</label>
+			{/if}
+		</form>
+	{/if}
+	{#snippet footer()}
+		{#if wcResult}
+			<button type="button" class="vp-btn vp-btn-primary" onclick={() => (wildcardOpen = false)}>
+				Done
+			</button>
+		{:else}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (wildcardOpen = false)}>
+				{t('common.cancel')}
+			</button>
+			<button type="submit" form="acme-wildcard-form" class="vp-btn vp-btn-primary" disabled={issuingWc}>
+				<Lock size={13} />
+				{issuingWc ? 'Issuing…' : 'Issue Wildcard Cert'}
+			</button>
+		{/if}
+	{/snippet}
+</Modal>

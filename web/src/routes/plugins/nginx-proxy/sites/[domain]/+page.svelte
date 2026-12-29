@@ -3,6 +3,10 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
+		addLiveNginxBasicAuth,
+		addLiveNginxRedirect,
+		deleteLiveNginxBasicAuth,
+		deleteLiveNginxRedirect,
 		fetchLiveNginxSiteConfig,
 		fetchLiveNginxSiteLogs,
 		reloadLiveNginx,
@@ -18,7 +22,9 @@
 		CheckCircle2,
 		Code2,
 		FileText,
+		KeyRound,
 		Lock,
+		Plus,
 		RefreshCw,
 		Save,
 		Shield,
@@ -29,7 +35,109 @@
 	const domainParam = $derived(decodeURIComponent(page.params.domain ?? ''));
 	const site = $derived(panelStore.nginx.sites.find((s) => s.domain === domainParam) ?? null);
 
-	let activeTab = $state<'routing' | 'ssl' | 'security' | 'advanced' | 'raw' | 'logs'>('routing');
+	let activeTab = $state<'routing' | 'ssl' | 'security' | 'access' | 'advanced' | 'raw' | 'logs'>('routing');
+	// HTTP Basic Auth & Redirect form state
+	let baPath = $state('/admin');
+	let baRealm = $state('Restricted Area');
+	let baUser = $state('');
+	let baPass = $state('');
+	let rdFrom = $state('/old-path');
+	let rdTo = $state('/new-path');
+	let rdCode = $state(301);
+	let rdPreserveQuery = $state(true);
+
+	async function handleAddBasicAuth(e: SubmitEvent) {
+		e.preventDefault();
+		if (!site || !baPath.trim() || !baUser.trim() || !baPass.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await addLiveNginxBasicAuth(
+				panelStore.liveApiBase,
+				site.id,
+				{ path: baPath.trim(), realm: baRealm.trim(), username: baUser.trim(), password: baPass },
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Basic Auth failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+		} else {
+			site.basicAuth = [
+				...(site.basicAuth ?? []),
+				{
+					id: `ba-${Date.now()}`,
+					path: baPath.trim(),
+					realm: baRealm.trim(),
+					username: baUser.trim(),
+					htpasswdPath: `/etc/nginx/htpasswd/${site.domain}.htpasswd`
+				}
+			];
+			toastStore.push(`Protected ${baPath.trim()} with HTTP Basic Auth`, { tone: 'ok' });
+		}
+		baUser = '';
+		baPass = '';
+	}
+
+	async function handleDeleteBasicAuth(ruleId: string) {
+		if (!site) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const ok = await deleteLiveNginxBasicAuth(panelStore.liveApiBase, site.id, ruleId, panelStore.liveNodeId());
+			if (ok) await panelStore.refreshLiveServer(panelStore.activeServerId);
+		} else {
+			site.basicAuth = (site.basicAuth ?? []).filter((r) => r.id !== ruleId);
+		}
+		toastStore.push('Removed HTTP Basic Auth rule', { tone: 'info' });
+	}
+
+	async function handleAddRedirect(e: SubmitEvent) {
+		e.preventDefault();
+		if (!site || !rdFrom.trim() || !rdTo.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await addLiveNginxRedirect(
+				panelStore.liveApiBase,
+				site.id,
+				{
+					fromPath: rdFrom.trim(),
+					toUrl: rdTo.trim(),
+					statusCode: Number(rdCode) || 301,
+					preserveQuery: rdPreserveQuery
+				},
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Redirect failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+		} else {
+			site.redirects = [
+				...(site.redirects ?? []),
+				{
+					id: `rd-${Date.now()}`,
+					fromPath: rdFrom.trim(),
+					toUrl: rdTo.trim(),
+					statusCode: Number(rdCode) || 301,
+					preserveQuery: rdPreserveQuery
+				}
+			];
+			toastStore.push(`Added ${rdCode} redirect ${rdFrom} → ${rdTo}`, { tone: 'ok' });
+		}
+		rdFrom = '';
+		rdTo = '';
+	}
+
+	async function handleDeleteRedirect(ruleId: string) {
+		if (!site) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const ok = await deleteLiveNginxRedirect(panelStore.liveApiBase, site.id, ruleId, panelStore.liveNodeId());
+			if (ok) await panelStore.refreshLiveServer(panelStore.activeServerId);
+		} else {
+			site.redirects = (site.redirects ?? []).filter((r) => r.id !== ruleId);
+		}
+		toastStore.push('Removed redirect rule', { tone: 'info' });
+	}
 	let testingNginx = $state(false);
 	let rawConfigPath = $state('');
 	let rawConfigBody = $state('');
@@ -240,6 +348,7 @@
 				{ id: 'routing', label: 'Routing & Upstream', icon: SlidersHorizontal },
 				{ id: 'ssl', label: 'SSL & TLS', icon: Lock },
 				{ id: 'security', label: 'WAF & Headers', icon: Shield },
+				{ id: 'access', label: 'Auth & Redirects', icon: KeyRound },
 				{ id: 'advanced', label: 'Custom Directives', icon: SlidersHorizontal },
 				{ id: 'raw', label: 'Raw Vhost Editor', icon: Code2 },
 				{ id: 'logs', label: 'Site Logs', icon: FileText }
@@ -336,6 +445,106 @@
 							<span style="color: var(--text-secondary);">Drops automated probes targeting /.env, /wp-login.php, and /.git.</span>
 						</span>
 					</label>
+				</div>
+			{:else if activeTab === 'access'}
+				<div class="space-y-6 text-xs">
+					<!-- Per-Path HTTP Basic Auth -->
+					<div class="space-y-3">
+						<div>
+							<h4 class="font-semibold">HTTP Basic Auth per Path (.htpasswd SHA-512)</h4>
+							<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+								Password-protect admin panels or staging paths using OpenSSL SHA-512 crypt hashes.
+							</p>
+						</div>
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-5">
+							<input type="text" bind:value={baPath} placeholder="/admin" class="vp-input font-mono text-xs" />
+							<input type="text" bind:value={baRealm} placeholder="Realm" class="vp-input text-xs" />
+							<input type="text" bind:value={baUser} placeholder="Username" class="vp-input font-mono text-xs" />
+							<input type="password" bind:value={baPass} placeholder="Password (6+)" class="vp-input font-mono text-xs" />
+							<button
+								type="button"
+								class="vp-btn vp-btn-primary text-xs"
+								onclick={(ev) => void handleAddBasicAuth(ev as unknown as SubmitEvent)}
+							>
+								<Plus size={13} />
+								Protect Path
+							</button>
+						</div>
+						{#if (site.basicAuth ?? []).length > 0}
+							<ul class="divide-y rounded-lg border" style="border-color: var(--border-subtle);">
+								{#each site.basicAuth ?? [] as rule (rule.id)}
+									<li class="flex items-center justify-between gap-2 px-3 py-2">
+										<div class="font-mono">
+											<span class="font-semibold">{rule.path}</span>
+											<span class="ml-2" style="color: var(--text-secondary);">
+												user: {rule.username} · realm: "{rule.realm}"
+											</span>
+										</div>
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1"
+											style="color: var(--danger);"
+											aria-label="Remove Basic Auth for {rule.path}"
+											onclick={() => void handleDeleteBasicAuth(rule.id)}
+										>
+											<Trash2 size={13} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
+
+					<!-- Redirect / Rewrite Manager -->
+					<div class="space-y-3 border-t pt-5" style="border-color: var(--border-subtle);">
+						<div>
+							<h4 class="font-semibold">Redirect &amp; Rewrite Rules</h4>
+							<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+								Generates exact Nginx <code class="font-mono">return 301/302/307/308</code> location rules and reloads zero-downtime.
+							</p>
+						</div>
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-5">
+							<input type="text" bind:value={rdFrom} placeholder="/old-page" class="vp-input font-mono text-xs" />
+							<input type="text" bind:value={rdTo} placeholder="/new-page or https://..." class="vp-input font-mono text-xs sm:col-span-2" />
+							<select bind:value={rdCode} class="vp-input font-mono text-xs">
+								<option value={301}>301 Permanent</option>
+								<option value={302}>302 Found</option>
+								<option value={307}>307 Temp</option>
+								<option value={308}>308 Perm</option>
+							</select>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs"
+								onclick={(ev) => void handleAddRedirect(ev as unknown as SubmitEvent)}
+							>
+								<Plus size={13} />
+								Add Redirect
+							</button>
+						</div>
+						{#if (site.redirects ?? []).length > 0}
+							<ul class="divide-y rounded-lg border" style="border-color: var(--border-subtle);">
+								{#each site.redirects ?? [] as rd (rd.id)}
+									<li class="flex items-center justify-between gap-2 px-3 py-2">
+										<div class="font-mono">
+											<Badge tone="info">{rd.statusCode}</Badge>
+											<span class="ml-2 font-semibold">{rd.fromPath}</span>
+											<span style="color: var(--text-muted);"> → </span>
+											<span style="color: var(--text-secondary);">{rd.toUrl}</span>
+										</div>
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1"
+											style="color: var(--danger);"
+											aria-label="Remove redirect {rd.fromPath}"
+											onclick={() => void handleDeleteRedirect(rd.id)}
+										>
+											<Trash2 size={13} />
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					</div>
 				</div>
 			{:else if activeTab === 'raw'}
 				<div class="space-y-3">

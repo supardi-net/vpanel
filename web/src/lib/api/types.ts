@@ -490,6 +490,20 @@ export interface NginxSite {
 	status: 'active' | 'paused';
 	traffic24h: string;
 	customDirectives: string;
+	basicAuth?: {
+		id: string;
+		path: string;
+		realm: string;
+		username: string;
+		htpasswdPath: string;
+	}[];
+	redirects?: {
+		id: string;
+		fromPath: string;
+		toUrl: string;
+		statusCode: number;
+		preserveQuery: boolean;
+	}[];
 }
 
 export interface NginxGlobalSecurity {

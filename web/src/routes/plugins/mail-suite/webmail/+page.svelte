@@ -7,6 +7,7 @@
 		fetchLiveWebmailMessages,
 		markLiveWebmailRead,
 		sendLiveWebmailMessage,
+		webmailAttachmentDownloadUrl,
 		type WebmailFolder,
 		type WebmailFolderCounts,
 		type WebmailMessageDetail,
@@ -19,9 +20,11 @@
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		Code2,
+		Download,
 		Inbox,
 		Mail,
 		MailOpen,
+		Paperclip,
 		PenSquare,
 		Plus,
 		RefreshCw,
@@ -29,7 +32,8 @@
 		Search,
 		Send,
 		ShieldCheck,
-		Trash2
+		Trash2,
+		X
 	} from '@lucide/svelte';
 
 	const SAFE_HTML_ELEMENTS = [
@@ -143,9 +147,41 @@
 	let composeSubject = $state('');
 	let composeBody = $state('');
 	let composeInReplyTo = $state<string | undefined>(undefined);
+	let composeAttachments = $state<{ filename: string; contentType: string; sizeBytes: number; dataBase64: string }[]>([]);
 	let composeError = $state('');
 	let toTouched = $state(false);
 	let subjectTouched = $state(false);
+
+	function handleAttachmentFiles(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const files = Array.from(input.files ?? []);
+		for (const file of files) {
+			if (composeAttachments.length >= 5) {
+				toastStore.push('Maximum 5 attachments per email', { tone: 'warn' });
+				break;
+			}
+			if (file.size > 5 * 1024 * 1024) {
+				toastStore.push(`${file.name} exceeds 5 MB limit`, { tone: 'warn' });
+				continue;
+			}
+			const reader = new FileReader();
+			reader.onload = () => {
+				const dataUrl = String(reader.result ?? '');
+				const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+				composeAttachments = [
+					...composeAttachments,
+					{
+						filename: file.name,
+						contentType: file.type || 'application/octet-stream',
+						sizeBytes: file.size,
+						dataBase64: base64
+					}
+				];
+			};
+			reader.readAsDataURL(file);
+		}
+		input.value = '';
+	}
 
 	// Mock-mode store (so Playwright E2E and mock previews work fully offline)
 	let mockMessages = $state<Record<string, WebmailMessageDetail[]>>({});
@@ -426,6 +462,7 @@
 		composeError = '';
 		toTouched = false;
 		subjectTouched = false;
+		composeAttachments = [];
 		if (replyTo) {
 			composeTo = replyTo.from;
 			composeCc = '';
@@ -478,7 +515,12 @@
 					cc: composeCc.trim() || undefined,
 					subject: composeSubject.trim(),
 					body: composeBody,
-					inReplyTo: composeInReplyTo
+					inReplyTo: composeInReplyTo,
+					attachments: composeAttachments.map((a) => ({
+						filename: a.filename,
+						contentType: a.contentType,
+						dataBase64: a.dataBase64
+					}))
 				},
 				untrack(() => panelStore.liveNodeId())
 			);
@@ -525,6 +567,12 @@
 				{ name: 'DKIM-Signature', value: sig }
 			],
 			rawHeaders: `From: ${selectedMailbox}\nTo: ${composeTo.trim()}\nSubject: ${composeSubject.trim()}\nDKIM-Signature: ${sig}`,
+			attachments: composeAttachments.map((a, index) => ({
+				index,
+				filename: a.filename,
+				contentType: a.contentType,
+				sizeBytes: a.sizeBytes
+			})),
 			sizeBytes: composeBody.length + 200
 		};
 		ensureMockSeed(selectedMailbox).unshift(sentMsg);
@@ -736,14 +784,26 @@
 										<p class="truncate text-xs {msg.unread ? 'font-semibold' : ''}">
 											{msg.subject}
 										</p>
-										{#if msg.hasDkim}
-											<span
-												class="shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-semibold"
-												style="background: var(--ok-soft); color: var(--ok);"
-											>
-												DKIM
-											</span>
-										{/if}
+										<div class="flex shrink-0 items-center gap-1">
+											{#if (msg.attachmentCount ?? 0) > 0}
+												<span
+													class="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[9px]"
+													style="background: var(--bg-surface-subtle); color: var(--text-secondary);"
+													title="{msg.attachmentCount} attachment(s)"
+												>
+													<Paperclip size={9} />
+													{msg.attachmentCount}
+												</span>
+											{/if}
+											{#if msg.hasDkim}
+												<span
+													class="rounded px-1 py-0.5 font-mono text-[9px] font-semibold"
+													style="background: var(--ok-soft); color: var(--ok);"
+												>
+													DKIM
+												</span>
+											{/if}
+										</div>
 									</div>
 									<p class="mt-0.5 line-clamp-1 text-[11px]" style="color: var(--text-secondary);">
 										{msg.snippet || '(Empty message)'}
@@ -873,12 +933,53 @@
 					</div>
 
 					<!-- Message Body -->
-					<div class="flex-1 overflow-y-auto p-5 text-xs leading-relaxed">
+					<div class="flex-1 overflow-y-auto p-5 text-xs leading-relaxed space-y-4">
 						{#if renderHtmlMode && activeDetail.htmlBody}
 							<div bind:this={htmlContainer} class="prose-sm max-w-none space-y-2"></div>
 						{:else}
 							<div class="whitespace-pre-wrap break-words font-sans text-[13px]">
 								{activeDetail.textBody}
+							</div>
+						{/if}
+
+						{#if activeDetail.attachments && activeDetail.attachments.length > 0}
+							<div class="border-t pt-4 space-y-2" style="border-color: var(--border-subtle);">
+								<p class="flex items-center gap-1.5 text-xs font-semibold">
+									<Paperclip size={13} />
+									Attachments ({activeDetail.attachments.length})
+								</p>
+								<div class="flex flex-wrap gap-2">
+									{#each activeDetail.attachments as att (att.index)}
+										{#if panelStore.backendMode === 'live' && panelStore.liveApiBase !== null}
+											<a
+												href={webmailAttachmentDownloadUrl(
+													panelStore.liveApiBase,
+													activeDetail.id,
+													att.index,
+													selectedMailbox,
+													activeFolder,
+													panelStore.liveNodeId()
+												)}
+												download={att.filename}
+												class="vp-btn vp-btn-secondary px-2.5 py-1.5 text-xs"
+											>
+												<Download size={12} />
+												<span class="font-mono">{att.filename}</span>
+												<span style="color: var(--text-muted);">
+													({(att.sizeBytes / 1024).toFixed(1)} KB)
+												</span>
+											</a>
+										{:else}
+											<span
+												class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs"
+												style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+											>
+												<Paperclip size={12} />
+												{att.filename} ({(att.sizeBytes / 1024).toFixed(1)} KB)
+											</span>
+										{/if}
+									{/each}
+								</div>
 							</div>
 						{/if}
 					</div>
@@ -988,6 +1089,50 @@
 				placeholder="Write your message here..."
 				class="vp-input w-full font-sans text-xs"
 			></textarea>
+		</div>
+
+		<div class="space-y-2 text-xs">
+			<div class="flex items-center justify-between">
+				<label for="webmail-attachments" class="inline-flex items-center gap-1.5 font-medium">
+					<Paperclip size={12} />
+					Attachments <span class="font-normal" style="color: var(--text-muted);">(max 5 files · 5 MB each)</span>
+				</label>
+				<label
+					for="webmail-attachments"
+					class="vp-btn vp-btn-secondary cursor-pointer px-2.5 py-1 text-xs"
+				>
+					<Plus size={12} />
+					Attach File
+				</label>
+				<input
+					id="webmail-attachments"
+					type="file"
+					multiple
+					class="sr-only"
+					onchange={handleAttachmentFiles}
+				/>
+			</div>
+			{#if composeAttachments.length > 0}
+				<div class="flex flex-wrap gap-1.5">
+					{#each composeAttachments as att, idx (idx)}
+						<span
+							class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px]"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+						>
+							<Paperclip size={10} />
+							<span>{att.filename}</span>
+							<span style="color: var(--text-muted);">({(att.sizeBytes / 1024).toFixed(1)} KB)</span>
+							<button
+								type="button"
+								aria-label="Remove {att.filename}"
+								onclick={() => (composeAttachments = composeAttachments.filter((_, i) => i !== idx))}
+							>
+								<X size={11} />
+							</button>
+						</span>
+					{/each}
+				</div>
+			{/if}
 		</div>
 
 		{#if composeError}

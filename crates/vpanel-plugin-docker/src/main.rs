@@ -757,6 +757,12 @@ fn build_router(state: AppState) -> Router {
         .route("/images/pull", post(pull_image_handler))
         .route("/images/{id}", delete(delete_image_handler))
         .route("/volumes/{name}", delete(delete_volume_handler))
+        .route("/stacks", post(deploy_stack_handler))
+        .route(
+            "/stacks/{id}",
+            put(update_stack_handler).delete(delete_stack_handler),
+        )
+        .route("/stacks/{id}/action", post(control_stack_handler))
         .route("/prune", post(prune_handler))
         .route("/security", put(update_security_handler))
         .with_state(state)
@@ -1324,6 +1330,369 @@ async fn update_security_handler(
     }
     state.persist();
     Json(sec)
+}
+
+fn validate_stack_name(raw: &str) -> Result<String, &'static str> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.len() < 2
+        || clean.len() > 48
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+        || clean.starts_with('-')
+    {
+        return Err("Stack name must be 2-48 lowercase alphanumeric characters (a-z, 0-9, -, _)");
+    }
+    if clean == "vpanel" || clean.starts_with("vpanel-control") {
+        return Err("Self-Protection Guard: reserved vPanel stack name");
+    }
+    Ok(clean)
+}
+
+fn count_compose_services(yaml: &str) -> usize {
+    let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
+    let mut count = 0usize;
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent == 0 {
+            in_services = trimmed == "services:" || trimmed.starts_with("services:");
+            service_indent = None;
+            continue;
+        }
+        if in_services && trimmed.ends_with(':') && !trimmed.starts_with('-') {
+            match service_indent {
+                None => {
+                    service_indent = Some(indent);
+                    count += 1;
+                }
+                Some(si) if indent == si => {
+                    count += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    count.max(1)
+}
+
+fn validate_compose_yaml(yaml: &str, block_privileged: bool) -> Result<(), (StatusCode, &'static str)> {
+    if yaml.trim().is_empty() || yaml.len() > 131_072 || yaml.contains('\0') {
+        return Err((StatusCode::BAD_REQUEST, "compose.yaml must be non-empty UTF-8 under 128 KB"));
+    }
+    if !yaml.lines().any(|l| l.trim().starts_with("services:")) {
+        return Err((StatusCode::BAD_REQUEST, "compose.yaml must define a top-level 'services:' section"));
+    }
+    let lower = yaml.to_ascii_lowercase();
+    if block_privileged
+        && (lower.contains("privileged: true")
+            || lower.contains("privileged:true")
+            || lower.contains("pid: host")
+            || lower.contains("pid: \"host\""))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Security Policy Guard: 'privileged: true' and 'pid: host' are blocked while blockPrivileged is enabled",
+        ));
+    }
+    Ok(())
+}
+
+async fn run_docker_compose_cmd(compose_file: &Path, project: &str, args: &[&str]) -> (bool, String) {
+    let mut full_args: Vec<String> = vec![
+        "compose".to_string(),
+        "-f".to_string(),
+        compose_file.display().to_string(),
+        "-p".to_string(),
+        format!("vp-{project}"),
+    ];
+    for a in args {
+        full_args.push((*a).to_string());
+    }
+    match tokio::process::Command::new("docker")
+        .args(&full_args)
+        .output()
+        .await
+    {
+        Ok(o) if o.status.success() => {
+            let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            (
+                true,
+                if out.is_empty() {
+                    format!("docker compose {} succeeded", args.join(" "))
+                } else {
+                    out
+                },
+            )
+        }
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            (false, if err.is_empty() { "docker compose failed".to_string() } else { err })
+        }
+        Err(_) => (
+            false,
+            "docker CLI not installed inside container (compose.yml persisted cleanly on disk)".to_string(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeployStackRequest {
+    name: String,
+    compose_yaml: String,
+}
+
+async fn deploy_stack_handler(
+    State(state): State<AppState>,
+    Json(req): Json<DeployStackRequest>,
+) -> Response {
+    let name = match validate_stack_name(&req.name) {
+        Ok(n) => n,
+        Err(msg) => {
+            let code = if msg.starts_with("Self-Protection") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return (code, Json(ApiMessage { ok: false, message: msg.into() })).into_response();
+        }
+    };
+    let block_priv = state
+        .meta
+        .read()
+        .map(|g| g.security.block_privileged)
+        .unwrap_or(true);
+    if let Err((code, msg)) = validate_compose_yaml(&req.compose_yaml, block_priv) {
+        return (code, Json(ApiMessage { ok: false, message: msg.into() })).into_response();
+    }
+
+    let stack_dir = state.data_dir.join("stacks").join(&name);
+    let _ = fs::create_dir_all(&stack_dir);
+    let compose_path = stack_dir.join("compose.yml");
+    if let Err(e) = fs::write(&compose_path, &req.compose_yaml) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message: format!("Failed writing compose.yml: {e}") }),
+        )
+            .into_response();
+    }
+
+    let (ran_ok, output) = run_docker_compose_cmd(&compose_path, &name, &["up", "-d"]).await;
+    let status = if ran_ok { "running" } else { "saved" };
+    let stack = DockerStack {
+        id: format!("stk-{name}"),
+        name: name.clone(),
+        services_count: count_compose_services(&req.compose_yaml),
+        status: status.to_string(),
+        updated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
+        compose_yaml: req.compose_yaml,
+    };
+
+    if let Ok(mut guard) = state.meta.write() {
+        guard.custom_stacks.retain(|s| s.name != name && s.id != stack.id);
+        guard.custom_stacks.insert(0, stack.clone());
+    }
+    state.persist();
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "ok": true,
+            "stack": stack,
+            "composeExecuted": ran_ok,
+            "output": output,
+            "message": if ran_ok {
+                format!("Deployed Compose stack '{name}' (docker compose up -d)")
+            } else {
+                format!("Saved Compose stack '{name}' ({output})")
+            }
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateStackRequest {
+    compose_yaml: String,
+    #[serde(default)]
+    redeploy: bool,
+}
+
+async fn update_stack_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateStackRequest>,
+) -> Response {
+    let block_priv = state
+        .meta
+        .read()
+        .map(|g| g.security.block_privileged)
+        .unwrap_or(true);
+    if let Err((code, msg)) = validate_compose_yaml(&req.compose_yaml, block_priv) {
+        return (code, Json(ApiMessage { ok: false, message: msg.into() })).into_response();
+    }
+
+    let existing = state.meta.read().ok().and_then(|g| {
+        g.custom_stacks
+            .iter()
+            .find(|s| s.id == id || s.name == id)
+            .cloned()
+    });
+    let Some(mut stack) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage { ok: false, message: format!("Compose stack '{id}' not found") }),
+        )
+            .into_response();
+    };
+
+    let stack_dir = state.data_dir.join("stacks").join(&stack.name);
+    let _ = fs::create_dir_all(&stack_dir);
+    let compose_path = stack_dir.join("compose.yml");
+    if let Err(e) = fs::write(&compose_path, &req.compose_yaml) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message: format!("Failed saving compose.yml: {e}") }),
+        )
+            .into_response();
+    }
+
+    let (ran_ok, output) = if req.redeploy {
+        run_docker_compose_cmd(&compose_path, &stack.name, &["up", "-d"]).await
+    } else {
+        (false, "Saved compose.yml without redeploy".to_string())
+    };
+
+    stack.compose_yaml = req.compose_yaml;
+    stack.services_count = count_compose_services(&stack.compose_yaml);
+    stack.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    if req.redeploy && ran_ok {
+        stack.status = "running".to_string();
+    }
+
+    if let Ok(mut guard) = state.meta.write() {
+        for s in &mut guard.custom_stacks {
+            if s.id == stack.id {
+                *s = stack.clone();
+            }
+        }
+    }
+    state.persist();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "stack": stack,
+        "composeExecuted": ran_ok,
+        "output": output,
+        "message": format!("Updated Compose stack '{}'", stack.name)
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct StackActionRequest {
+    action: String, // "up" | "down"
+}
+
+async fn control_stack_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<StackActionRequest>,
+) -> Response {
+    let existing = state.meta.read().ok().and_then(|g| {
+        g.custom_stacks
+            .iter()
+            .find(|s| s.id == id || s.name == id)
+            .cloned()
+    });
+    let Some(mut stack) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage { ok: false, message: format!("Compose stack '{id}' not found") }),
+        )
+            .into_response();
+    };
+    let compose_path = state.data_dir.join("stacks").join(&stack.name).join("compose.yml");
+    let _ = fs::create_dir_all(compose_path.parent().unwrap());
+    if !compose_path.is_file() {
+        let _ = fs::write(&compose_path, &stack.compose_yaml);
+    }
+
+    let (ran_ok, output, next_status) = match req.action.as_str() {
+        "up" => {
+            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack.name, &["up", "-d"]).await;
+            (ok, out, if ok { "running" } else { "saved" })
+        }
+        "down" => {
+            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack.name, &["down"]).await;
+            (ok, out, "stopped")
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiMessage { ok: false, message: "action must be 'up' or 'down'".into() }),
+            )
+                .into_response();
+        }
+    };
+
+    stack.status = next_status.to_string();
+    stack.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    if let Ok(mut guard) = state.meta.write() {
+        for s in &mut guard.custom_stacks {
+            if s.id == stack.id {
+                *s = stack.clone();
+            }
+        }
+    }
+    state.persist();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "stack": stack,
+        "composeExecuted": ran_ok,
+        "output": output,
+        "message": format!("Stack '{}' -> {} ({output})", stack.name, stack.status)
+    }))
+    .into_response()
+}
+
+async fn delete_stack_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let removed = state.meta.write().ok().and_then(|mut g| {
+        let pos = g
+            .custom_stacks
+            .iter()
+            .position(|s| s.id == id || s.name == id)?;
+        Some(g.custom_stacks.remove(pos))
+    });
+    let Some(stack) = removed else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage { ok: false, message: format!("Compose stack '{id}' not found") }),
+        )
+            .into_response();
+    };
+    let stack_dir = state.data_dir.join("stacks").join(&stack.name);
+    let compose_path = stack_dir.join("compose.yml");
+    if compose_path.is_file() {
+        let _ = run_docker_compose_cmd(&compose_path, &stack.name, &["down", "--remove-orphans"]).await;
+    }
+    let _ = fs::remove_dir_all(&stack_dir);
+    state.persist();
+    Json(ApiMessage {
+        ok: true,
+        message: format!("Removed Compose stack '{}'", stack.name),
+    })
+    .into_response()
 }
 
 fn parse_arg(flag: &str) -> Option<String> {

@@ -147,6 +147,30 @@ struct MailLogEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct MailAutoResponder {
+    mailbox: String,
+    enabled: bool,
+    subject: String,
+    body: String,
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MailSieveRule {
+    id: String,
+    mailbox: String,
+    name: String,
+    enabled: bool,
+    match_field: String, // "from" | "to" | "subject" | "header"
+    match_value: String,
+    action: String,      // "move" | "flag" | "discard" | "redirect"
+    target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MailServerData {
     domains: Vec<MailDomain>,
     mailboxes: Vec<MailMailbox>,
@@ -157,6 +181,10 @@ struct MailServerData {
     logs: Vec<MailLogEntry>,
     spam_blocked_percent: f64,
     sent24h: u64,
+    #[serde(default)]
+    auto_responders: Vec<MailAutoResponder>,
+    #[serde(default)]
+    sieve_rules: Vec<MailSieveRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -551,6 +579,8 @@ fn default_mail_state() -> MailServerData {
         }],
         spam_blocked_percent: 0.0,
         sent24h: 0,
+        auto_responders: vec![],
+        sieve_rules: vec![],
     }
 }
 
@@ -1810,6 +1840,393 @@ async fn toggle_alias_handler(
     (StatusCode::OK, Json(json!({ "ok": true, "alias": updated })))
 }
 
+fn escape_sieve_str(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\0', "")
+}
+
+fn render_dovecot_sieve(
+    auto_responder: Option<&MailAutoResponder>,
+    rules: &[MailSieveRule],
+) -> String {
+    let mut requires: Vec<&str> = Vec::new();
+    let has_vacation = auto_responder.is_some_and(|a| a.enabled);
+    if has_vacation {
+        requires.push("\"vacation\"");
+    }
+    if rules.iter().any(|r| r.enabled && r.action == "move") {
+        requires.push("\"fileinto\"");
+    }
+    if rules.iter().any(|r| r.enabled && r.action == "flag") {
+        requires.push("\"imap4flags\"");
+    }
+
+    let mut script = String::from("# Managed by vPanel Mail Server Suite (RFC 5228 / RFC 5230 Sieve)\n");
+    if !requires.is_empty() {
+        script.push_str(&format!("require [{}];\n\n", requires.join(", ")));
+    }
+
+    if let Some(ar) = auto_responder.filter(|a| a.enabled) {
+        let subj = escape_sieve_str(ar.subject.trim());
+        let body = escape_sieve_str(ar.body.trim());
+        if let (Some(start), Some(end)) = (ar.start_date.as_deref(), ar.end_date.as_deref()) {
+            if !start.is_empty() || !end.is_empty() {
+                script.push_str(&format!("# Active window: {} to {}\n", start, end));
+            }
+        }
+        script.push_str(&format!(
+            "vacation :days 1 :subject \"{subj}\" \"{body}\";\n\n"
+        ));
+    }
+
+    for rule in rules.iter().filter(|r| r.enabled) {
+        let field = match rule.match_field.as_str() {
+            "from" => "From",
+            "to" => "To",
+            "header" => "X-Spam-Flag",
+            _ => "Subject",
+        };
+        let needle = escape_sieve_str(&rule.match_value);
+        script.push_str(&format!("# Rule: {}\n", rule.name.replace('\n', " ")));
+        script.push_str(&format!(
+            "if header :contains \"{field}\" \"{needle}\" {{\n"
+        ));
+        match rule.action.as_str() {
+            "move" => {
+                let folder = escape_sieve_str(if rule.target.trim().is_empty() {
+                    "Archive"
+                } else {
+                    rule.target.trim()
+                });
+                script.push_str(&format!("    fileinto \"{folder}\";\n    stop;\n"));
+            }
+            "flag" => {
+                script.push_str("    addflag \"\\\\Flagged\";\n");
+            }
+            "redirect" => {
+                let dest = escape_sieve_str(rule.target.trim());
+                script.push_str(&format!("    redirect \"{dest}\";\n    keep;\n"));
+            }
+            "discard" => {
+                script.push_str("    discard;\n    stop;\n");
+            }
+            _ => {
+                script.push_str("    keep;\n");
+            }
+        }
+        script.push_str("}\n\n");
+    }
+
+    script
+}
+
+fn write_mailbox_sieve_file(
+    data_dir: &Path,
+    mb: &MailMailbox,
+    auto_responder: Option<&MailAutoResponder>,
+    rules: &[MailSieveRule],
+) -> String {
+    let script = render_dovecot_sieve(auto_responder, rules);
+    let user_dir = data_dir.join("maildirs").join(&mb.domain).join(&mb.local_part);
+    let _ = fs::create_dir_all(&user_dir);
+    let sieve_path = user_dir.join(".dovecot.sieve");
+    let _ = fs::write(&sieve_path, &script);
+    let _ = fs::set_permissions(&sieve_path, fs::Permissions::from_mode(0o644));
+    if let Some((uid, gid)) = lookup_vmail_uid_gid() {
+        let _ = chown(&sieve_path, Some(uid), Some(gid));
+    }
+    script
+}
+
+async fn get_mailbox_sieve_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> (StatusCode, Json<Value>) {
+    let Ok(guard) = state.inner.read() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": "Lock poisoned" })),
+        );
+    };
+    let Some(mb) = guard.mailboxes.iter().find(|m| m.id == id || m.address == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "message": "Mailbox not found" })),
+        );
+    };
+    let ar = guard
+        .auto_responders
+        .iter()
+        .find(|a| a.mailbox == mb.address)
+        .cloned()
+        .unwrap_or_else(|| MailAutoResponder {
+            mailbox: mb.address.clone(),
+            enabled: false,
+            subject: "Out of Office".to_string(),
+            body: "Thank you for your email. I am currently away and will respond upon my return.".to_string(),
+            start_date: None,
+            end_date: None,
+        });
+    let rules: Vec<MailSieveRule> = guard
+        .sieve_rules
+        .iter()
+        .filter(|r| r.mailbox == mb.address)
+        .cloned()
+        .collect();
+    let script = render_dovecot_sieve(Some(&ar), &rules);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "mailbox": mb.address,
+            "autoResponder": ar,
+            "rules": rules,
+            "sieveScript": script
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveAutoResponderRequest {
+    enabled: bool,
+    subject: String,
+    body: String,
+    start_date: Option<String>,
+    end_date: Option<String>,
+}
+
+async fn save_autoresponder_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<SaveAutoResponderRequest>,
+) -> (StatusCode, Json<Value>) {
+    let subject = req.subject.trim();
+    if req.enabled && (subject.is_empty() || req.body.trim().is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Subject and reply message are required when enabling Out-of-Office" })),
+        );
+    }
+    let (mb, ar, rules) = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard
+            .mailboxes
+            .iter()
+            .find(|m| m.id == id || m.address == id)
+            .cloned()
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        let record = MailAutoResponder {
+            mailbox: mb.address.clone(),
+            enabled: req.enabled,
+            subject: subject.to_string(),
+            body: req.body.trim().to_string(),
+            start_date: req.start_date.filter(|s| !s.trim().is_empty()),
+            end_date: req.end_date.filter(|s| !s.trim().is_empty()),
+        };
+        guard.auto_responders.retain(|a| a.mailbox != mb.address);
+        guard.auto_responders.push(record.clone());
+        let mb_rules: Vec<MailSieveRule> = guard
+            .sieve_rules
+            .iter()
+            .filter(|r| r.mailbox == mb.address)
+            .cloned()
+            .collect();
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!(
+                "Updated Out-of-Office auto-responder for {} (enabled={})",
+                mb.address, record.enabled
+            ),
+        );
+        let _ = state.persist_state(&guard);
+        (mb, record, mb_rules)
+    };
+
+    let script = write_mailbox_sieve_file(&state.data_dir, &mb, Some(&ar), &rules);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "autoResponder": ar,
+            "sieveScript": script,
+            "message": format!("Saved Out-of-Office Sieve script for {}", mb.address)
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateSieveRuleRequest {
+    name: String,
+    match_field: String,
+    match_value: String,
+    action: String,
+    target: Option<String>,
+}
+
+async fn create_sieve_rule_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<CreateSieveRuleRequest>,
+) -> (StatusCode, Json<Value>) {
+    let name = req.name.trim();
+    let match_val = req.match_value.trim();
+    if name.is_empty() || match_val.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Rule name and match pattern are required" })),
+        );
+    }
+    if !matches!(req.match_field.as_str(), "from" | "to" | "subject" | "header") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "matchField must be from, to, subject, or header" })),
+        );
+    }
+    if !matches!(req.action.as_str(), "move" | "flag" | "discard" | "redirect") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "action must be move, flag, discard, or redirect" })),
+        );
+    }
+    let target = req.target.unwrap_or_default().trim().to_string();
+    if req.action == "redirect" && (!target.contains('@') || target.contains('\n')) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Redirect action requires a valid destination email" })),
+        );
+    }
+
+    let (mb, rule, ar, rules) = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard
+            .mailboxes
+            .iter()
+            .find(|m| m.id == id || m.address == id)
+            .cloned()
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        let rule = MailSieveRule {
+            id: format!("sv-{}", Utc::now().timestamp_millis()),
+            mailbox: mb.address.clone(),
+            name: name.to_string(),
+            enabled: true,
+            match_field: req.match_field,
+            match_value: match_val.to_string(),
+            action: req.action,
+            target,
+        };
+        guard.sieve_rules.push(rule.clone());
+        let ar = guard
+            .auto_responders
+            .iter()
+            .find(|a| a.mailbox == mb.address)
+            .cloned();
+        let mb_rules: Vec<MailSieveRule> = guard
+            .sieve_rules
+            .iter()
+            .filter(|r| r.mailbox == mb.address)
+            .cloned()
+            .collect();
+        AppState::push_log(
+            &mut guard,
+            "dovecot",
+            "info",
+            format!("Added Sieve rule '{}' for {}", rule.name, mb.address),
+        );
+        let _ = state.persist_state(&guard);
+        (mb, rule, ar, mb_rules)
+    };
+
+    let script = write_mailbox_sieve_file(&state.data_dir, &mb, ar.as_ref(), &rules);
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "rule": rule,
+            "sieveScript": script,
+            "message": format!("Added Sieve filter rule '{}'", rule.name)
+        })),
+    )
+}
+
+async fn delete_sieve_rule_handler(
+    State(state): State<AppState>,
+    AxumPath((id, rule_id)): AxumPath<(String, String)>,
+) -> (StatusCode, Json<Value>) {
+    let (mb, ar, rules) = {
+        let Ok(mut guard) = state.inner.write() else {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": "Lock poisoned" })),
+            );
+        };
+        let Some(mb) = guard
+            .mailboxes
+            .iter()
+            .find(|m| m.id == id || m.address == id)
+            .cloned()
+        else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Mailbox not found" })),
+            );
+        };
+        let before = guard.sieve_rules.len();
+        guard
+            .sieve_rules
+            .retain(|r| !(r.mailbox == mb.address && r.id == rule_id));
+        if guard.sieve_rules.len() == before {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Sieve rule not found" })),
+            );
+        }
+        let ar = guard
+            .auto_responders
+            .iter()
+            .find(|a| a.mailbox == mb.address)
+            .cloned();
+        let mb_rules: Vec<MailSieveRule> = guard
+            .sieve_rules
+            .iter()
+            .filter(|r| r.mailbox == mb.address)
+            .cloned()
+            .collect();
+        let _ = state.persist_state(&guard);
+        (mb, ar, mb_rules)
+    };
+    let script = write_mailbox_sieve_file(&state.data_dir, &mb, ar.as_ref(), &rules);
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "sieveScript": script, "message": "Removed Sieve filter rule" })),
+    )
+}
+
 async fn delete_mailbox_handler(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -2126,6 +2543,13 @@ fn build_router(state: AppState) -> Router {
         .route("/mailboxes", post(create_mailbox_handler))
         .route("/mailboxes/{id}/toggle", post(toggle_mailbox_handler))
         .route("/mailboxes/{id}/password", put(change_mailbox_password_handler))
+        .route("/mailboxes/{id}/sieve", get(get_mailbox_sieve_handler))
+        .route("/mailboxes/{id}/autoresponder", put(save_autoresponder_handler))
+        .route("/mailboxes/{id}/sieve-rules", post(create_sieve_rule_handler))
+        .route(
+            "/mailboxes/{id}/sieve-rules/{rule_id}",
+            delete(delete_sieve_rule_handler),
+        )
         .route(
             "/mailboxes/{id}",
             patch(update_mailbox_handler).delete(delete_mailbox_handler),
@@ -2145,6 +2569,10 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/webmail/messages/{id}/read",
             post(webmail::mark_message_read_handler),
+        )
+        .route(
+            "/webmail/messages/{id}/attachments/{index}",
+            get(webmail::download_attachment_handler),
         )
         .route("/webmail/send", post(webmail::send_message_handler))
         .with_state(state)

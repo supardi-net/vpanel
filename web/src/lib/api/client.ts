@@ -3326,6 +3326,13 @@ export interface WebmailFolderCounts {
 	trash: number;
 }
 
+export interface WebmailAttachmentInfo {
+	index: number;
+	filename: string;
+	contentType: string;
+	sizeBytes: number;
+}
+
 export interface WebmailMessageSummary {
 	id: string;
 	folder: WebmailFolder;
@@ -3340,6 +3347,7 @@ export interface WebmailMessageSummary {
 	hasDkim: boolean;
 	dkimDomain?: string | null;
 	dkimSelector?: string | null;
+	attachmentCount?: number;
 	sizeBytes: number;
 }
 
@@ -3367,6 +3375,7 @@ export interface WebmailMessageDetail {
 	dkimSelector?: string | null;
 	headers: WebmailHeader[];
 	rawHeaders: string;
+	attachments?: WebmailAttachmentInfo[];
 	sizeBytes: number;
 }
 
@@ -3456,6 +3465,7 @@ export async function sendLiveWebmailMessage(
 		subject: string;
 		body: string;
 		inReplyTo?: string;
+		attachments?: { filename: string; contentType: string; dataBase64: string }[];
 	},
 	nodeId?: string
 ): Promise<{
@@ -4248,5 +4258,405 @@ export async function listLiveBackupSnapshotFiles(
 		};
 	} catch {
 		return { ok: false, files: [], message: 'Network error listing snapshot files' };
+	}
+}
+
+// ---------- Advanced Tier: Mail OOO/Sieve/Attachments, Nginx Auth/Redirects/ACME, Docker Stacks ----------
+
+export function webmailAttachmentDownloadUrl(
+	base: string,
+	messageId: string,
+	attachmentIndex: number,
+	mailbox: string,
+	folder: WebmailFolder,
+	nodeId?: string
+): string {
+	const params = new URLSearchParams({ mailbox, folder });
+	return `${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(messageId)}/attachments/${attachmentIndex}?${params.toString()}`;
+}
+
+export interface LiveMailAutoResponder {
+	mailbox: string;
+	enabled: boolean;
+	subject: string;
+	body: string;
+	startDate?: string | null;
+	endDate?: string | null;
+}
+
+export interface LiveMailSieveRule {
+	id: string;
+	mailbox: string;
+	name: string;
+	enabled: boolean;
+	matchField: 'from' | 'to' | 'subject' | 'header';
+	matchValue: string;
+	action: 'move' | 'flag' | 'discard' | 'redirect';
+	target: string;
+}
+
+export async function fetchLiveMailboxSieve(
+	base: string,
+	mailboxId: string,
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	autoResponder?: LiveMailAutoResponder;
+	rules: LiveMailSieveRule[];
+	sieveScript: string;
+}> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(mailboxId)}/sieve`,
+			{ headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			autoResponder?: LiveMailAutoResponder;
+			rules?: LiveMailSieveRule[];
+			sieveScript?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			autoResponder: data.autoResponder,
+			rules: data.rules ?? [],
+			sieveScript: data.sieveScript ?? ''
+		};
+	} catch {
+		return { ok: false, rules: [], sieveScript: '' };
+	}
+}
+
+export async function saveLiveMailboxAutoResponder(
+	base: string,
+	mailboxId: string,
+	payload: {
+		enabled: boolean;
+		subject: string;
+		body: string;
+		startDate?: string;
+		endDate?: string;
+	},
+	nodeId?: string
+): Promise<{ ok: boolean; sieveScript?: string; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(mailboxId)}/autoresponder`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			sieveScript?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			sieveScript: data.sieveScript,
+			message: data.message ?? (res.ok ? 'Auto-responder saved' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving auto-responder' };
+	}
+}
+
+export async function createLiveMailboxSieveRule(
+	base: string,
+	mailboxId: string,
+	payload: {
+		name: string;
+		matchField: LiveMailSieveRule['matchField'];
+		matchValue: string;
+		action: LiveMailSieveRule['action'];
+		target?: string;
+	},
+	nodeId?: string
+): Promise<{ ok: boolean; rule?: LiveMailSieveRule; sieveScript?: string; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(mailboxId)}/sieve-rules`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			rule?: LiveMailSieveRule;
+			sieveScript?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			rule: data.rule,
+			sieveScript: data.sieveScript,
+			message: data.message ?? (res.ok ? 'Sieve rule added' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding Sieve rule' };
+	}
+}
+
+export async function deleteLiveMailboxSieveRule(
+	base: string,
+	mailboxId: string,
+	ruleId: string,
+	nodeId?: string
+): Promise<{ ok: boolean; sieveScript?: string; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes/${encodeURIComponent(mailboxId)}/sieve-rules/${encodeURIComponent(ruleId)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			sieveScript?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			sieveScript: data.sieveScript,
+			message: data.message ?? (res.ok ? 'Sieve rule removed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing Sieve rule' };
+	}
+}
+
+export async function addLiveNginxBasicAuth(
+	base: string,
+	siteId: string,
+	payload: { path: string; realm?: string; username: string; password: string },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/basic-auth`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'HTTP Basic Auth added & reloaded' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding HTTP Basic Auth' };
+	}
+}
+
+export async function deleteLiveNginxBasicAuth(
+	base: string,
+	siteId: string,
+	ruleId: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/basic-auth/${encodeURIComponent(ruleId)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function addLiveNginxRedirect(
+	base: string,
+	siteId: string,
+	payload: { fromPath: string; toUrl: string; statusCode: number; preserveQuery: boolean },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/redirects`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Redirect rule saved & reloaded' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding redirect rule' };
+	}
+}
+
+export async function deleteLiveNginxRedirect(
+	base: string,
+	siteId: string,
+	ruleId: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}/redirects/${encodeURIComponent(ruleId)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function issueLiveNginxAcmeWildcard(
+	base: string,
+	payload: {
+		domain: string;
+		provider: 'cloudflare' | 'powerdns-local' | 'manual';
+		email?: string;
+		apiToken?: string;
+		staging?: boolean;
+	},
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	wildcard?: string;
+	mode?: string;
+	certPath?: string;
+	dnsChallengeTxt?: string;
+	message: string;
+}> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/tls/acme-wildcard`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			wildcard?: string;
+			mode?: string;
+			certPath?: string;
+			dnsChallengeTxt?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			wildcard: data.wildcard,
+			mode: data.mode,
+			certPath: data.certPath,
+			dnsChallengeTxt: data.dnsChallengeTxt,
+			message: data.message ?? (res.ok ? 'Wildcard cert issued' : `ACME failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error issuing ACME DNS-01 wildcard' };
+	}
+}
+
+export async function deployLiveDockerStack(
+	base: string,
+	payload: { name: string; composeYaml: string },
+	nodeId?: string
+): Promise<LiveApiMessage & { composeExecuted?: boolean }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			composeExecuted?: boolean;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			composeExecuted: data.composeExecuted,
+			message: data.message ?? (res.ok ? 'Stack deployed' : `Deploy failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deploying Compose stack' };
+	}
+}
+
+export async function updateLiveDockerStack(
+	base: string,
+	id: string,
+	payload: { composeYaml: string; redeploy: boolean },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks/${encodeURIComponent(id)}`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Stack updated' : `Update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating Compose stack' };
+	}
+}
+
+export async function controlLiveDockerStack(
+	base: string,
+	id: string,
+	action: 'up' | 'down',
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks/${encodeURIComponent(id)}/action`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ action })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? `Stack ${action}` : `Action failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error controlling Compose stack' };
+	}
+}
+
+export async function deleteLiveDockerStack(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks/${encodeURIComponent(id)}`,
+			{ method: 'DELETE', headers: { Accept: 'application/json' }, credentials: 'include' }
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Stack deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing Compose stack' };
 	}
 }

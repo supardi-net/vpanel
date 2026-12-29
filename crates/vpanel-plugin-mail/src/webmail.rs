@@ -12,8 +12,10 @@ use std::os::unix::fs::chown;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
@@ -22,7 +24,32 @@ use serde_json::{json, Value};
 
 use crate::{lookup_vmail_uid_gid, AppState, MailMailbox};
 
-const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB safety cap
+const MAX_MESSAGE_BYTES: usize = 12 * 1024 * 1024; // 12 MiB cap (supports attachments)
+const MAX_ATTACHMENTS_PER_MSG: usize = 5;
+const MAX_SINGLE_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebmailAttachmentInfo {
+    pub index: usize,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedAttachment {
+    info: WebmailAttachmentInfo,
+    data: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutgoingAttachment {
+    pub filename: String,
+    pub content_type: Option<String>,
+    pub data_base64: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +76,7 @@ pub struct WebmailMessageSummary {
     pub has_dkim: bool,
     pub dkim_domain: Option<String>,
     pub dkim_selector: Option<String>,
+    pub attachment_count: usize,
     pub size_bytes: u64,
 }
 
@@ -80,6 +108,7 @@ pub struct WebmailMessageDetail {
     pub dkim_selector: Option<String>,
     pub headers: Vec<WebmailHeader>,
     pub raw_headers: String,
+    pub attachments: Vec<WebmailAttachmentInfo>,
     pub size_bytes: u64,
 }
 
@@ -115,6 +144,8 @@ pub struct SendWebmailRequest {
     pub subject: String,
     pub body: String,
     pub in_reply_to: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
 }
 
 fn normalize_folder(raw: Option<&str>) -> Result<&'static str, (StatusCode, String)> {
@@ -332,6 +363,7 @@ struct ParsedEmail {
     dkim_signature: Option<String>,
     dkim_domain: Option<String>,
     dkim_selector: Option<String>,
+    attachments: Vec<ParsedAttachment>,
 }
 
 fn split_headers_and_body(raw: &str) -> (&str, &str) {
@@ -428,7 +460,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn decode_base64_str(input: &str) -> String {
+fn decode_base64_bytes(input: &str) -> Vec<u8> {
     let mut vals: Vec<u8> = Vec::with_capacity(input.len());
     for b in input.bytes() {
         let v = match b {
@@ -462,7 +494,11 @@ fn decode_base64_str(input: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+fn decode_base64_str(input: &str) -> String {
+    String::from_utf8_lossy(&decode_base64_bytes(input)).into_owned()
 }
 
 fn decode_rfc2047_words(input: &str) -> String {
@@ -514,10 +550,39 @@ fn extract_boundary(content_type: &str) -> Option<String> {
     None
 }
 
-fn extract_mime_bodies(
+fn sanitize_attachment_filename(raw: &str) -> String {
+    let decoded = decode_rfc2047_words(raw);
+    let clean: String = decoded
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+        .take(120)
+        .collect();
+    let trimmed = clean.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "attachment.bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extract_header_param(header_val: &str, key: &str) -> Option<String> {
+    for part in header_val.split(';').skip(1) {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                return Some(v.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_mime_parts(
     content_type: &str,
     cte: Option<&str>,
+    disposition: Option<&str>,
     body: &str,
+    attachments: &mut Vec<ParsedAttachment>,
 ) -> (Option<String>, Option<String>) {
     let ct_lower = content_type.to_lowercase();
     if ct_lower.starts_with("multipart/") {
@@ -538,7 +603,14 @@ fn extract_mime_bodies(
                 let part_ct = get_header(&part_headers, "Content-Type")
                     .unwrap_or_else(|| "text/plain".to_string());
                 let part_cte = get_header(&part_headers, "Content-Transfer-Encoding");
-                let (t, h) = extract_mime_bodies(&part_ct, part_cte.as_deref(), part_body);
+                let part_disp = get_header(&part_headers, "Content-Disposition");
+                let (t, h) = extract_mime_parts(
+                    &part_ct,
+                    part_cte.as_deref(),
+                    part_disp.as_deref(),
+                    part_body,
+                    attachments,
+                );
                 if text_part.is_none() && t.is_some() {
                     text_part = t;
                 }
@@ -548,6 +620,37 @@ fn extract_mime_bodies(
             }
             return (text_part, html_part);
         }
+    }
+
+    let disp_lower = disposition.unwrap_or("").to_lowercase();
+    let att_name = disposition
+        .and_then(|d| extract_header_param(d, "filename"))
+        .or_else(|| extract_header_param(content_type, "name"));
+
+    if disp_lower.starts_with("attachment") || att_name.is_some() {
+        let data = match cte.unwrap_or("").trim().to_lowercase().as_str() {
+            "base64" => decode_base64_bytes(body),
+            "quoted-printable" => decode_quoted_printable(body).into_bytes(),
+            _ => body.as_bytes().to_vec(),
+        };
+        let filename = sanitize_attachment_filename(att_name.as_deref().unwrap_or("attachment.bin"));
+        let mime = content_type
+            .split(';')
+            .next()
+            .unwrap_or("application/octet-stream")
+            .trim()
+            .to_string();
+        let idx = attachments.len();
+        attachments.push(ParsedAttachment {
+            info: WebmailAttachmentInfo {
+                index: idx,
+                filename,
+                content_type: mime,
+                size_bytes: data.len(),
+            },
+            data,
+        });
+        return (None, None);
     }
 
     let decoded = decode_body_by_cte(body, cte);
@@ -597,7 +700,15 @@ fn parse_rfc5322(raw: &str) -> ParsedEmail {
     let content_type =
         get_header(&headers, "Content-Type").unwrap_or_else(|| "text/plain".to_string());
     let cte = get_header(&headers, "Content-Transfer-Encoding");
-    let (text_opt, html_body) = extract_mime_bodies(&content_type, cte.as_deref(), body);
+    let disposition = get_header(&headers, "Content-Disposition");
+    let mut attachments = Vec::new();
+    let (text_opt, html_body) = extract_mime_parts(
+        &content_type,
+        cte.as_deref(),
+        disposition.as_deref(),
+        body,
+        &mut attachments,
+    );
     let text_body = text_opt.unwrap_or_else(|| {
         html_body
             .as_deref()
@@ -619,6 +730,7 @@ fn parse_rfc5322(raw: &str) -> ParsedEmail {
         dkim_signature,
         dkim_domain,
         dkim_selector,
+        attachments,
     }
 }
 
@@ -907,6 +1019,7 @@ pub async fn list_messages_handler(
                 has_dkim: parsed.dkim_signature.is_some(),
                 dkim_domain: parsed.dkim_domain,
                 dkim_selector: parsed.dkim_selector,
+                attachment_count: parsed.attachments.len(),
                 size_bytes,
             });
         }
@@ -1000,6 +1113,7 @@ pub async fn get_message_handler(
         dkim_selector: parsed.dkim_selector,
         headers: parsed.headers,
         raw_headers: parsed.raw_headers,
+        attachments: parsed.attachments.into_iter().map(|a| a.info).collect(),
         size_bytes,
     };
 
@@ -1012,6 +1126,74 @@ pub async fn get_message_handler(
             "message": detail,
         })),
     )
+}
+
+pub async fn download_attachment_handler(
+    State(state): State<AppState>,
+    AxumPath((id, index)): AxumPath<(String, usize)>,
+    Query(q): Query<MessageFolderQuery>,
+) -> Response {
+    let msg_id = match safe_msg_id(&id) {
+        Ok(v) => v,
+        Err((code, msg)) => {
+            return Response::builder()
+                .status(code)
+                .body(Body::from(msg))
+                .unwrap()
+        }
+    };
+    let mb = match resolve_mailbox(&state, &q.mailbox) {
+        Ok(m) => m,
+        Err((code, msg)) => {
+            return Response::builder()
+                .status(code)
+                .body(Body::from(msg))
+                .unwrap()
+        }
+    };
+    let folder = match normalize_folder(q.folder.as_deref()) {
+        Ok(f) => f,
+        Err((code, msg)) => {
+            return Response::builder()
+                .status(code)
+                .body(Body::from(msg))
+                .unwrap()
+        }
+    };
+
+    let maildir_root = maildir_root_for(&state.data_dir, &mb);
+    let folder_dir = folder_dir_for(&maildir_root, folder);
+    let Some((path, _, _)) = find_message_file(&folder_dir, &msg_id) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Message not found"))
+            .unwrap();
+    };
+    let Ok(raw_bytes) = fs::read(&path) else {
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .body(Body::from("Failed reading message"))
+            .unwrap();
+    };
+    let parsed = parse_rfc5322(&String::from_utf8_lossy(&raw_bytes));
+    let Some(att) = parsed.attachments.into_iter().nth(index) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Attachment not found"))
+            .unwrap();
+    };
+
+    let safe_name = sanitize_attachment_filename(&att.info.filename);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{safe_name}\""),
+        )
+        .body(Body::from(att.data))
+        .unwrap()
 }
 
 pub async fn mark_message_read_handler(
@@ -1193,13 +1375,80 @@ pub async fn send_message_handler(
         raw.push_str(&format!("In-Reply-To: {reply}\r\n"));
         raw.push_str(&format!("References: {reply}\r\n"));
     }
+    if req.attachments.len() > MAX_ATTACHMENTS_PER_MSG {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": format!("Maximum {MAX_ATTACHMENTS_PER_MSG} attachments per message") })),
+        );
+    }
+
+    let mut total_att_bytes = 0usize;
+    let mut prepared_atts: Vec<(String, String, String)> = Vec::new();
+    for att in &req.attachments {
+        let safe_name = sanitize_attachment_filename(&att.filename);
+        let b64_clean: String = att
+            .data_base64
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+            .collect();
+        let approx_bytes = (b64_clean.len() * 3) / 4;
+        if approx_bytes > MAX_SINGLE_ATTACHMENT_BYTES {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "ok": false, "message": format!("Attachment '{safe_name}' exceeds 5 MB limit") })),
+            );
+        }
+        total_att_bytes += approx_bytes;
+        if total_att_bytes > 10 * 1024 * 1024 {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "ok": false, "message": "Total attachment size exceeds 10 MB limit" })),
+            );
+        }
+        let ct = att
+            .content_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !has_header_injection(s) && s.contains('/'))
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        prepared_atts.push((safe_name, ct, b64_clean));
+    }
+
     raw.push_str("MIME-Version: 1.0\r\n");
-    raw.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
-    raw.push_str("Content-Transfer-Encoding: 8bit\r\n");
-    raw.push_str("\r\n");
-    for line in req.body.split('\n') {
-        raw.push_str(line.trim_end_matches('\r'));
+    if prepared_atts.is_empty() {
+        raw.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+        raw.push_str("Content-Transfer-Encoding: 8bit\r\n");
         raw.push_str("\r\n");
+        for line in req.body.split('\n') {
+            raw.push_str(line.trim_end_matches('\r'));
+            raw.push_str("\r\n");
+        }
+    } else {
+        let boundary = format!("vpanel-mime-{rnd:016x}");
+        raw.push_str(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n"
+        ));
+        raw.push_str(&format!("--{boundary}\r\n"));
+        raw.push_str("Content-Type: text/plain; charset=UTF-8\r\n");
+        raw.push_str("Content-Transfer-Encoding: 8bit\r\n\r\n");
+        for line in req.body.split('\n') {
+            raw.push_str(line.trim_end_matches('\r'));
+            raw.push_str("\r\n");
+        }
+        for (fname, ct, b64) in &prepared_atts {
+            raw.push_str(&format!("--{boundary}\r\n"));
+            raw.push_str(&format!("Content-Type: {ct}; name=\"{fname}\"\r\n"));
+            raw.push_str("Content-Transfer-Encoding: base64\r\n");
+            raw.push_str(&format!(
+                "Content-Disposition: attachment; filename=\"{fname}\"\r\n\r\n"
+            ));
+            for chunk in b64.as_bytes().chunks(76) {
+                raw.push_str(&String::from_utf8_lossy(chunk));
+                raw.push_str("\r\n");
+            }
+        }
+        raw.push_str(&format!("--{boundary}--\r\n"));
     }
 
     // Attempt live delivery via local Postfix SMTP Submission (:587 -> OpenDKIM + LMTP/SMTP)

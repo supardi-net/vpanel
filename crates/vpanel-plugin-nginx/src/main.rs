@@ -8,7 +8,7 @@ use axum::{
     extract::{Path as AxumPath, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use chrono::{NaiveDateTime, Utc};
@@ -55,6 +55,27 @@ pub struct NginxSiteSecurity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NginxBasicAuthRule {
+    pub id: String,
+    pub path: String,
+    pub realm: String,
+    pub username: String,
+    pub htpasswd_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxRedirectRule {
+    pub id: String,
+    pub from_path: String,
+    pub to_url: String,
+    pub status_code: u16, // 301 | 302 | 307 | 308
+    #[serde(default = "default_true")]
+    pub preserve_query: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NginxSite {
     pub id: String,
     pub domain: String,
@@ -66,6 +87,10 @@ pub struct NginxSite {
     pub status: String, // "active" | "paused"
     pub traffic24h: String,
     pub custom_directives: String,
+    #[serde(default)]
+    pub basic_auth: Vec<NginxBasicAuthRule>,
+    #[serde(default)]
+    pub redirects: Vec<NginxRedirectRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,6 +394,16 @@ pub fn resolve_ssl_cert_pair(certs_dir: &Path, domain: &str) -> Option<(PathBuf,
     if per_domain_crt.is_file() && per_domain_key.is_file() {
         return Some((per_domain_crt, per_domain_key));
     }
+    // Check parent wildcard cert e.g. `app.example.com` -> `example.com.crt`
+    if let Some((_, parent)) = domain.split_once('.') {
+        if parent.contains('.') {
+            let parent_crt = certs_dir.join(format!("{parent}.crt"));
+            let parent_key = certs_dir.join(format!("{parent}.key"));
+            if parent_crt.is_file() && parent_key.is_file() {
+                return Some((parent_crt, parent_key));
+            }
+        }
+    }
     let wildcard_crt = certs_dir.join("wildcard.crt");
     let wildcard_key = certs_dir.join("wildcard.key");
     if wildcard_crt.is_file() && wildcard_key.is_file() {
@@ -582,35 +617,69 @@ fn push_site_locations(out: &mut String, site: &NginxSite, sites_root: &Path, sl
         out.push_str("    location / {\n");
         out.push_str("        return 503 \"Site paused via vPanel\";\n");
         out.push_str("    }\n");
-    } else if site.site_type == "static" {
-        let doc_root = if site.upstream.starts_with('/') {
-            PathBuf::from(&site.upstream)
-        } else {
-            sites_root.join(&site.domain)
-        };
-        out.push_str(&format!("    root {};\n", doc_root.display()));
-        out.push_str("    index index.html index.htm;\n");
-        out.push_str("    location / {\n");
-        out.push_str("        try_files $uri $uri/ =404;\n");
-        out.push_str("    }\n");
     } else {
-        let proxy_target = if site.site_type == "load-balancer" {
-            format!("http://vp_{slug}")
-        } else if site.upstream.starts_with("http://") || site.upstream.starts_with("https://") {
-            site.upstream.clone()
+        // Redirect / Rewrite rules (rendered before generic location /)
+        for red in &site.redirects {
+            let suffix = if red.preserve_query { "$is_args$args" } else { "" };
+            out.push_str(&format!(
+                "    location = {} {{\n        return {} {}{};\n    }}\n\n",
+                red.from_path, red.status_code, red.to_url, suffix
+            ));
+        }
+
+        // Per-path HTTP Basic Auth protected locations
+        for ba in &site.basic_auth {
+            let safe_realm = ba.realm.replace('"', "").replace('\n', " ");
+            out.push_str(&format!("    location {} {{\n", ba.path));
+            out.push_str(&format!("        auth_basic \"{safe_realm}\";\n"));
+            out.push_str(&format!("        auth_basic_user_file {};\n", ba.htpasswd_path));
+            if site.site_type == "static" {
+                out.push_str("        try_files $uri $uri/ =404;\n");
+            } else {
+                let proxy_target = if site.site_type == "load-balancer" {
+                    format!("http://vp_{slug}")
+                } else if site.upstream.starts_with("http://") || site.upstream.starts_with("https://") {
+                    site.upstream.clone()
+                } else {
+                    format!("http://{}", site.upstream)
+                };
+                out.push_str(&format!("        proxy_pass {proxy_target};\n"));
+                out.push_str("        proxy_set_header Host $host;\n");
+                out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
+            }
+            out.push_str("    }\n\n");
+        }
+
+        if site.site_type == "static" {
+            let doc_root = if site.upstream.starts_with('/') {
+                PathBuf::from(&site.upstream)
+            } else {
+                sites_root.join(&site.domain)
+            };
+            out.push_str(&format!("    root {};\n", doc_root.display()));
+            out.push_str("    index index.html index.htm;\n");
+            out.push_str("    location / {\n");
+            out.push_str("        try_files $uri $uri/ =404;\n");
+            out.push_str("    }\n");
         } else {
-            format!("http://{}", site.upstream)
-        };
-        out.push_str("    location / {\n");
-        out.push_str(&format!("        proxy_pass {proxy_target};\n"));
-        out.push_str("        proxy_http_version 1.1;\n");
-        out.push_str("        proxy_set_header Host $host;\n");
-        out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
-        out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n");
-        out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
-        out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
-        out.push_str("        proxy_set_header Connection \"upgrade\";\n");
-        out.push_str("    }\n");
+            let proxy_target = if site.site_type == "load-balancer" {
+                format!("http://vp_{slug}")
+            } else if site.upstream.starts_with("http://") || site.upstream.starts_with("https://") {
+                site.upstream.clone()
+            } else {
+                format!("http://{}", site.upstream)
+            };
+            out.push_str("    location / {\n");
+            out.push_str(&format!("        proxy_pass {proxy_target};\n"));
+            out.push_str("        proxy_http_version 1.1;\n");
+            out.push_str("        proxy_set_header Host $host;\n");
+            out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
+            out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n");
+            out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+            out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
+            out.push_str("        proxy_set_header Connection \"upgrade\";\n");
+            out.push_str("    }\n");
+        }
     }
 
     if !site.custom_directives.trim().is_empty() {
@@ -760,8 +829,19 @@ fn build_router(state: AppState) -> Router {
             get(site_config_handler).put(update_site_config_handler),
         )
         .route("/sites/{id}/logs", get(site_logs_handler))
+        .route("/sites/{id}/basic-auth", post(add_basic_auth_handler))
+        .route(
+            "/sites/{id}/basic-auth/{rule_id}",
+            delete(delete_basic_auth_handler),
+        )
+        .route("/sites/{id}/redirects", post(add_redirect_handler))
+        .route(
+            "/sites/{id}/redirects/{rule_id}",
+            delete(delete_redirect_handler),
+        )
         .route("/security", put(update_security_handler))
         .route("/tls/check", post(check_tls_handler))
+        .route("/tls/acme-wildcard", post(issue_acme_wildcard_handler))
         .route("/reload", post(reload_handler))
         .with_state(state)
 }
@@ -927,6 +1007,8 @@ async fn create_site_handler(
         status: "active".to_string(),
         traffic24h: "0 B".to_string(),
         custom_directives: String::new(),
+        basic_auth: Vec::new(),
+        redirects: Vec::new(),
     };
     inspect_site_tls(&state.certs_dir, &mut site);
 
@@ -1282,6 +1364,600 @@ async fn site_logs_handler(
         "domain": site.domain,
         "accessLines": access_lines,
         "errorLines": error_lines
+    }))
+    .into_response()
+}
+
+fn validate_nginx_path(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/')
+        || trimmed.len() > 200
+        || trimmed.contains("..")
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\'' | '\\' | '\0'))
+    {
+        return Err("Path must start with '/' and contain no whitespace or Nginx metacharacters");
+    }
+    Ok(trimmed.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddBasicAuthRequest {
+    path: String,
+    realm: Option<String>,
+    username: String,
+    password: String,
+}
+
+async fn add_basic_auth_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AddBasicAuthRequest>,
+) -> Response {
+    let path = match validate_nginx_path(&req.path) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(ApiError { ok: false, message: msg.into() }))
+                .into_response()
+        }
+    };
+    let username = req.username.trim().to_string();
+    if username.is_empty()
+        || username.len() > 64
+        || !username
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError { ok: false, message: "Username must be alphanumeric (._-)".into() }),
+        )
+            .into_response();
+    }
+    if req.password.len() < 6 || req.password.contains('\n') || req.password.contains('\0') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError { ok: false, message: "Password must be at least 6 characters".into() }),
+        )
+            .into_response();
+    }
+
+    let existing = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(mut updated) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError { ok: false, message: format!("Site '{id}' not found") }),
+        )
+            .into_response();
+    };
+
+    // Hash password with OpenSSL SHA-512 crypt (`openssl passwd -6`) — natively accepted by Nginx
+    let hash_out = Command::new("openssl")
+        .args(["passwd", "-6", &req.password])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await;
+    let hashed = match hash_out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError { ok: false, message: "openssl passwd -6 unavailable".into() }),
+            )
+                .into_response()
+        }
+    };
+
+    let rule_id = format!("ba-{}", Utc::now().timestamp_millis());
+    let htpasswd_dir = state.data_dir.join("htpasswd");
+    let _ = fs::create_dir_all(&htpasswd_dir);
+    let _ = fs::set_permissions(&htpasswd_dir, fs::Permissions::from_mode(0o755));
+    let htpasswd_file = htpasswd_dir.join(format!("{}-{rule_id}.htpasswd", updated.domain));
+    if let Err(e) = fs::write(&htpasswd_file, format!("{username}:{hashed}\n")) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiError { ok: false, message: format!("Failed writing htpasswd: {e}") }),
+        )
+            .into_response();
+    }
+    let _ = fs::set_permissions(&htpasswd_file, fs::Permissions::from_mode(0o644));
+
+    let rule = NginxBasicAuthRule {
+        id: rule_id,
+        path,
+        realm: req
+            .realm
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Restricted Area")
+            .to_string(),
+        username,
+        htpasswd_path: htpasswd_file.display().to_string(),
+    };
+    updated.basic_auth.push(rule.clone());
+
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let conf_path = state.conf_file_for(&updated.domain);
+    let backup = fs::read_to_string(&conf_path).ok();
+    let conf_body = render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir);
+    let _ = fs::write(&conf_path, &conf_body);
+    if let Err(err) = state.test_and_reload_nginx().await {
+        if let Some(prev) = backup {
+            let _ = fs::write(&conf_path, prev);
+        }
+        let _ = fs::remove_file(&htpasswd_file);
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError { ok: false, message: err }),
+        )
+            .into_response();
+    }
+
+    if let Ok(mut guard) = state.inner.write() {
+        for s in &mut guard.sites {
+            if s.id == updated.id {
+                *s = updated.clone();
+            }
+        }
+    }
+    state.append_log(
+        &updated.domain,
+        "AUTH",
+        &rule.path,
+        200,
+        "waf",
+        &format!("Added HTTP Basic Auth for '{}' (user {})", rule.path, rule.username),
+    );
+    state.persist();
+
+    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "rule": rule, "site": updated }))).into_response()
+}
+
+async fn delete_basic_auth_handler(
+    State(state): State<AppState>,
+    AxumPath((id, rule_id)): AxumPath<(String, String)>,
+) -> Response {
+    let existing = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(mut updated) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError { ok: false, message: format!("Site '{id}' not found") }),
+        )
+            .into_response();
+    };
+    let removed = updated
+        .basic_auth
+        .iter()
+        .find(|r| r.id == rule_id)
+        .cloned();
+    updated.basic_auth.retain(|r| r.id != rule_id);
+    if let Some(r) = removed {
+        let _ = fs::remove_file(&r.htpasswd_path);
+    }
+
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let conf_path = state.conf_file_for(&updated.domain);
+    let _ = fs::write(
+        &conf_path,
+        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+    );
+    let _ = state.test_and_reload_nginx().await;
+    if let Ok(mut guard) = state.inner.write() {
+        for s in &mut guard.sites {
+            if s.id == updated.id {
+                *s = updated.clone();
+            }
+        }
+    }
+    state.persist();
+    Json(serde_json::json!({ "ok": true, "site": updated })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddRedirectRequest {
+    from_path: String,
+    to_url: String,
+    status_code: Option<u16>,
+    #[serde(default = "default_true")]
+    preserve_query: bool,
+}
+
+async fn add_redirect_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<AddRedirectRequest>,
+) -> Response {
+    let from_path = match validate_nginx_path(&req.from_path) {
+        Ok(p) => p,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(ApiError { ok: false, message: msg.into() }))
+                .into_response()
+        }
+    };
+    let to_url = req.to_url.trim().to_string();
+    let valid_target = (to_url.starts_with('/')
+        || to_url.starts_with("http://")
+        || to_url.starts_with("https://"))
+        && to_url.len() <= 512
+        && !to_url
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\'' | '\0'));
+    if !valid_target {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                ok: false,
+                message: "Redirect target must start with '/', 'http://', or 'https://'".into(),
+            }),
+        )
+            .into_response();
+    }
+    let code = req.status_code.unwrap_or(301);
+    if !matches!(code, 301 | 302 | 307 | 308) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError { ok: false, message: "Status code must be 301, 302, 307, or 308".into() }),
+        )
+            .into_response();
+    }
+
+    let existing = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(mut updated) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError { ok: false, message: format!("Site '{id}' not found") }),
+        )
+            .into_response();
+    };
+
+    let rule = NginxRedirectRule {
+        id: format!("rd-{}", Utc::now().timestamp_millis()),
+        from_path,
+        to_url,
+        status_code: code,
+        preserve_query: req.preserve_query,
+    };
+    updated.redirects.push(rule.clone());
+
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let conf_path = state.conf_file_for(&updated.domain);
+    let backup = fs::read_to_string(&conf_path).ok();
+    let _ = fs::write(
+        &conf_path,
+        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+    );
+    if let Err(err) = state.test_and_reload_nginx().await {
+        if let Some(prev) = backup {
+            let _ = fs::write(&conf_path, prev);
+        }
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiError { ok: false, message: err }),
+        )
+            .into_response();
+    }
+
+    if let Ok(mut guard) = state.inner.write() {
+        for s in &mut guard.sites {
+            if s.id == updated.id {
+                *s = updated.clone();
+            }
+        }
+    }
+    state.append_log(
+        &updated.domain,
+        "REDIRECT",
+        &rule.from_path,
+        code,
+        "access",
+        &format!("Added HTTP {code} redirect {} -> {}", rule.from_path, rule.to_url),
+    );
+    state.persist();
+    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true, "rule": rule, "site": updated }))).into_response()
+}
+
+async fn delete_redirect_handler(
+    State(state): State<AppState>,
+    AxumPath((id, rule_id)): AxumPath<(String, String)>,
+) -> Response {
+    let existing = state
+        .inner
+        .read()
+        .ok()
+        .and_then(|g| g.sites.iter().find(|s| s.id == id || s.domain == id).cloned());
+    let Some(mut updated) = existing else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError { ok: false, message: format!("Site '{id}' not found") }),
+        )
+            .into_response();
+    };
+    updated.redirects.retain(|r| r.id != rule_id);
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let conf_path = state.conf_file_for(&updated.domain);
+    let _ = fs::write(
+        &conf_path,
+        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+    );
+    let _ = state.test_and_reload_nginx().await;
+    if let Ok(mut guard) = state.inner.write() {
+        for s in &mut guard.sites {
+            if s.id == updated.id {
+                *s = updated.clone();
+            }
+        }
+    }
+    state.persist();
+    Json(serde_json::json!({ "ok": true, "site": updated })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssueAcmeWildcardRequest {
+    domain: String,
+    provider: String, // "cloudflare" | "powerdns-local" | "manual"
+    email: Option<String>,
+    api_token: Option<String>,
+    #[serde(default)]
+    staging: bool,
+}
+
+async fn issue_acme_wildcard_handler(
+    State(state): State<AppState>,
+    Json(req): Json<IssueAcmeWildcardRequest>,
+) -> Response {
+    let base_domain = match validate_domain(&req.domain.trim_start_matches("*.")) {
+        Ok(d) => d,
+        Err(msg) => {
+            return (StatusCode::BAD_REQUEST, Json(ApiError { ok: false, message: msg.into() }))
+                .into_response()
+        }
+    };
+    let provider = req.provider.trim().to_lowercase();
+    if !matches!(provider.as_str(), "cloudflare" | "powerdns-local" | "manual") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiError {
+                ok: false,
+                message: "provider must be cloudflare, powerdns-local, or manual".into(),
+            }),
+        )
+            .into_response();
+    }
+
+    let acme_dir = state.data_dir.join("acme");
+    let _ = fs::create_dir_all(&acme_dir);
+    let _ = fs::set_permissions(&acme_dir, fs::Permissions::from_mode(0o700));
+
+    if let Some(tok) = req.api_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let cred_path = acme_dir.join(format!("{base_domain}.ini"));
+        let _ = fs::write(&cred_path, format!("dns_cloudflare_api_token = {tok}\n"));
+        let _ = fs::set_permissions(&cred_path, fs::Permissions::from_mode(0o600));
+    }
+
+    // Target writable certs directory (prefer certs_dir if writable, else data_dir/certs)
+    let local_certs_dir = state.data_dir.join("certs");
+    let _ = fs::create_dir_all(&local_certs_dir);
+    let target_dir = if fs::write(state.certs_dir.join(".vpanel-rw-test"), b"").is_ok() {
+        let _ = fs::remove_file(state.certs_dir.join(".vpanel-rw-test"));
+        state.certs_dir.clone()
+    } else {
+        local_certs_dir.clone()
+    };
+
+    let crt_path = target_dir.join(format!("{base_domain}.crt"));
+    let key_path = target_dir.join(format!("{base_domain}.key"));
+
+    let certbot_available = Command::new("certbot")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let mode = if certbot_available
+        && provider == "cloudflare"
+        && !base_domain.ends_with(".test")
+        && !base_domain.ends_with(".local")
+        && acme_dir.join(format!("{base_domain}.ini")).is_file()
+    {
+        let email = req
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| s.contains('@'))
+            .unwrap_or("admin@localhost");
+        let mut args = vec![
+            "certonly".to_string(),
+            "--dns-cloudflare".to_string(),
+            "--dns-cloudflare-credentials".to_string(),
+            acme_dir.join(format!("{base_domain}.ini")).display().to_string(),
+            "-d".to_string(),
+            base_domain.clone(),
+            "-d".to_string(),
+            format!("*.{base_domain}"),
+            "--non-interactive".to_string(),
+            "--agree-tos".to_string(),
+            "-m".to_string(),
+            email.to_string(),
+        ];
+        if req.staging {
+            args.push("--staging".to_string());
+        }
+        let out = Command::new("certbot").args(&args).output().await;
+        match out {
+            Ok(o) if o.status.success() => {
+                let le_dir = PathBuf::from("/etc/letsencrypt/live").join(&base_domain);
+                let _ = fs::copy(le_dir.join("fullchain.pem"), &crt_path);
+                let _ = fs::copy(le_dir.join("privkey.pem"), &key_path);
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+                "certbot-acme-dns01"
+            }
+            Ok(o) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(ApiError {
+                        ok: false,
+                        message: format!(
+                            "certbot DNS-01 failed: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ),
+                    }),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiError { ok: false, message: format!("certbot spawn error: {e}") }),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        // Real OpenSSL ECDSA P-256 Wildcard Certificate (`DNS:domain,DNS:*.domain`) for local/sandbox/private PKI
+        let san_ext = format!("subjectAltName=DNS:{base_domain},DNS:*.{base_domain}");
+        let out = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                key_path.to_str().unwrap_or_default(),
+                "-out",
+                crt_path.to_str().unwrap_or_default(),
+                "-days",
+                "90",
+                "-subj",
+                &format!("/CN=*.{base_domain}/O=vPanel ACME DNS-01 ({provider})"),
+                "-addext",
+                &san_ext,
+            ])
+            .output()
+            .await;
+        match out {
+            Ok(o) if o.status.success() => {
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+                "openssl-ecdsa-wildcard"
+            }
+            Ok(o) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiError {
+                        ok: false,
+                        message: format!("openssl wildcard failed: {}", String::from_utf8_lossy(&o.stderr)),
+                    }),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiError { ok: false, message: format!("openssl failed: {e}") }),
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    // Re-render any site matching base_domain or *.base_domain & reload Nginx
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let matching_sites: Vec<NginxSite> = state
+        .inner
+        .read()
+        .map(|g| {
+            g.sites
+                .iter()
+                .filter(|s| s.domain == base_domain || s.domain.ends_with(&format!(".{base_domain}")))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    for s in &matching_sites {
+        let mut copy = s.clone();
+        copy.ssl.enabled = true;
+        let conf_body = render_site_conf(&copy, &state.sites_root, &global_sec, &target_dir);
+        let _ = fs::write(state.conf_file_for(&copy.domain), conf_body);
+    }
+    let _ = state.test_and_reload_nginx().await;
+
+    // Refresh X.509 TLS inspector for matching sites
+    let mut updated_sites = Vec::new();
+    for mut s in matching_sites {
+        s.ssl.enabled = true;
+        inspect_site_tls(&target_dir, &mut s);
+        updated_sites.push(s);
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        for u in &updated_sites {
+            if let Some(slot) = guard.sites.iter_mut().find(|s| s.id == u.id) {
+                *slot = u.clone();
+            }
+        }
+    }
+    state.append_log(
+        &format!("*.{base_domain}"),
+        "ACME",
+        "/tls/acme-wildcard",
+        200,
+        "access",
+        &format!("Issued wildcard TLS cert for *.{base_domain} ({mode})"),
+    );
+    state.persist();
+
+    let dns_challenge_name = format!("_acme-challenge.{base_domain}");
+    Json(serde_json::json!({
+        "ok": true,
+        "domain": base_domain,
+        "wildcard": format!("*.{base_domain}"),
+        "provider": provider,
+        "mode": mode,
+        "certPath": crt_path.display().to_string(),
+        "dnsChallengeTxt": dns_challenge_name,
+        "message": format!("Issued wildcard TLS certificate for {base_domain} & *.{base_domain} ({mode})")
     }))
     .into_response()
 }

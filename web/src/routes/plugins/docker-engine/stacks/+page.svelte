@@ -1,14 +1,28 @@
 <script lang="ts">
+	import {
+		controlLiveDockerStack,
+		deleteLiveDockerStack,
+		deployLiveDockerStack,
+		updateLiveDockerStack
+	} from '#lib/api/client';
+	import type { DockerStack } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Layers, Plus, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { Layers, Pencil, Play, Plus, Save, Square, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let stackName = $state('');
 	let composeYaml = $state('');
+	let deploying = $state(false);
+
+	let editingStack = $state<DockerStack | null>(null);
+	let editYaml = $state('');
+	let savingEdit = $state(false);
+	let busyStackId = $state<string | null>(null);
 
 	const templates = [
 		{
@@ -28,13 +42,93 @@
 		}
 	];
 
-	function handleDeploy(e: SubmitEvent) {
+	async function handleDeploy(e: SubmitEvent) {
 		e.preventDefault();
 		if (!stackName.trim() || !composeYaml.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			deploying = true;
+			const res = await deployLiveDockerStack(
+				panelStore.liveApiBase,
+				{ name: stackName.trim(), composeYaml },
+				panelStore.liveNodeId()
+			);
+			deploying = false;
+			if (!res.ok) {
+				toastStore.push('Stack deploy rejected', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			stackName = '';
+			composeYaml = '';
+			addOpen = false;
+			return;
+		}
 		panelStore.deployDockerStack({ name: stackName, composeYaml });
 		stackName = '';
 		composeYaml = '';
 		addOpen = false;
+	}
+
+	async function handleSaveStackYaml(redeploy: boolean) {
+		if (!editingStack || !editYaml.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingEdit = true;
+			const res = await updateLiveDockerStack(
+				panelStore.liveApiBase,
+				editingStack.id,
+				{ composeYaml: editYaml, redeploy },
+				panelStore.liveNodeId()
+			);
+			savingEdit = false;
+			if (!res.ok) {
+				toastStore.push('Stack update rejected', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			editingStack = null;
+			return;
+		}
+		editingStack.composeYaml = editYaml;
+		toastStore.push(`Updated compose.yml for ${editingStack.name}`, { tone: 'ok' });
+		editingStack = null;
+	}
+
+	async function handleStackAction(stack: DockerStack, action: 'up' | 'down') {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			busyStackId = stack.id;
+			const res = await controlLiveDockerStack(
+				panelStore.liveApiBase,
+				stack.id,
+				action,
+				panelStore.liveNodeId()
+			);
+			busyStackId = null;
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: res.ok ? 'ok' : 'danger' });
+			return;
+		}
+		toastStore.push(`Stack ${stack.name}: docker compose ${action}`, { tone: 'ok' });
+	}
+
+	async function handleRemoveStack(stack: DockerStack) {
+		const ok = await confirmStore.ask({
+			title: 'Remove Docker Compose Stack?',
+			description: 'Tears down all services (docker compose down) and removes compose.yml from disk.',
+			target: `${stack.name} (${stack.servicesCount} services)`,
+			consequence: 'All containers belonging to this stack will be stopped and removed immediately.',
+			confirmLabel: 'Hold to Remove Stack',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLiveDockerStack(panelStore.liveApiBase, stack.id, panelStore.liveNodeId());
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: res.ok ? 'info' : 'danger' });
+			return;
+		}
+		panelStore.removeDockerStack(stack.id);
 	}
 </script>
 
@@ -62,27 +156,49 @@
 							<h4 class="font-mono text-sm font-semibold">{stack.name}</h4>
 							<Badge tone="ok" dot>{stack.status}</Badge>
 						</div>
-						<button
-							type="button"
-							class="vp-btn vp-btn-ghost p-1.5"
-							style="color: var(--danger);"
-							aria-label="Remove stack {stack.name}"
-							onclick={async () => {
-								const ok = await confirmStore.ask({
-									title: 'Remove Docker Compose Stack?',
-									description:
-										'Tears down all services in this Compose stack and removes its stack definition.',
-									target: `${stack.name} (${stack.servicesCount} services)`,
-									consequence:
-										'All containers belonging to this stack will be stopped and removed immediately.',
-									confirmLabel: 'Hold to Remove Stack',
-									mode: 'hold'
-								});
-								if (ok) panelStore.removeDockerStack(stack.id);
-							}}
-						>
-							<Trash2 size={14} />
-						</button>
+						<div class="flex items-center gap-1">
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								aria-label="Edit YAML for {stack.name}"
+								title="Edit compose.yml"
+								onclick={() => {
+									editingStack = stack;
+									editYaml = stack.composeYaml;
+								}}
+							>
+								<Pencil size={14} />
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								disabled={busyStackId === stack.id}
+								aria-label="Start stack {stack.name}"
+								title="docker compose up -d"
+								onclick={() => void handleStackAction(stack, 'up')}
+							>
+								<Play size={14} />
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								disabled={busyStackId === stack.id}
+								aria-label="Stop stack {stack.name}"
+								title="docker compose down"
+								onclick={() => void handleStackAction(stack, 'down')}
+							>
+								<Square size={14} />
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								style="color: var(--danger);"
+								aria-label="Remove stack {stack.name}"
+								onclick={() => void handleRemoveStack(stack)}
+							>
+								<Trash2 size={14} />
+							</button>
+						</div>
 					</div>
 					<p class="font-mono text-[11px]" style="color: var(--text-muted);">
 						{stack.servicesCount} service(s) · Updated {stack.updatedAt}
@@ -147,9 +263,48 @@
 		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addOpen = false)}>
 			{t('common.cancel')}
 		</button>
-		<button type="submit" form="deploy-stack-form" class="vp-btn vp-btn-primary">
+		<button type="submit" form="deploy-stack-form" class="vp-btn vp-btn-primary" disabled={deploying}>
 			<Plus size={14} />
-			Deploy Stack
+			{deploying ? 'Deploying…' : 'Deploy Stack'}
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal
+	open={editingStack !== null}
+	title={editingStack ? `Edit compose.yml — ${editingStack.name}` : 'Edit Compose Stack'}
+	subtitle="Validates YAML security policies (blocks privileged: true when enforced) and saves to disk."
+	size="lg"
+	onclose={() => (editingStack = null)}
+>
+	<textarea
+		rows="14"
+		spellcheck="false"
+		bind:value={editYaml}
+		class="w-full rounded-lg border p-3 font-mono text-xs leading-relaxed"
+		style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+	></textarea>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (editingStack = null)}>
+			{t('common.cancel')}
+		</button>
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			disabled={savingEdit}
+			onclick={() => void handleSaveStackYaml(false)}
+		>
+			<Save size={13} />
+			Save YAML
+		</button>
+		<button
+			type="button"
+			class="vp-btn vp-btn-primary"
+			disabled={savingEdit}
+			onclick={() => void handleSaveStackYaml(true)}
+		>
+			<Play size={13} />
+			{savingEdit ? 'Deploying…' : 'Save & Redeploy (up -d)'}
 		</button>
 	{/snippet}
 </Modal>

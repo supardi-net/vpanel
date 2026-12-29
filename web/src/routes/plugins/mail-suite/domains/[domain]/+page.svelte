@@ -3,8 +3,13 @@
 	import { page } from '$app/state';
 	import {
 		changeLiveMailMailboxPassword,
+		createLiveMailboxSieveRule,
+		deleteLiveMailboxSieveRule,
+		fetchLiveMailboxSieve,
+		saveLiveMailboxAutoResponder,
 		toggleLiveMailAlias,
-		updateLiveMailMailboxQuota
+		updateLiveMailMailboxQuota,
+		type LiveMailSieveRule
 	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -17,6 +22,7 @@
 		CheckCircle2,
 		Copy,
 		ExternalLink,
+		Filter,
 		Forward,
 		KeyRound,
 		Mail,
@@ -68,6 +74,145 @@
 	let editQuotaTarget = $state<{ id: string; address: string; quotaGb: number } | null>(null);
 	let editQuotaGb = $state(5);
 	let savingQuota = $state(false);
+
+	// Out-of-Office Auto-Responder & Sieve Filter Rules Modal
+	let sieveTarget = $state<{ id: string; address: string } | null>(null);
+	let loadingSieve = $state(false);
+	let oooEnabled = $state(false);
+	let oooSubject = $state('Out of Office');
+	let oooBody = $state('Thank you for your email. I am currently away and will respond when I return.');
+	let oooStart = $state('');
+	let oooEnd = $state('');
+	let sieveRules = $state<LiveMailSieveRule[]>([]);
+	let sievePreview = $state('');
+	let savingOoo = $state(false);
+	let newRuleName = $state('');
+	let newRuleField = $state<LiveMailSieveRule['matchField']>('subject');
+	let newRuleValue = $state('');
+	let newRuleAction = $state<LiveMailSieveRule['action']>('move');
+	let newRuleTarget = $state('Archive');
+
+	async function openSieveModal(mb: { id: string; address: string }) {
+		sieveTarget = mb;
+		sieveRules = [];
+		sievePreview = '';
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			loadingSieve = true;
+			const res = await fetchLiveMailboxSieve(
+				panelStore.liveApiBase,
+				mb.id,
+				panelStore.liveNodeId()
+			);
+			loadingSieve = false;
+			if (res.ok && res.autoResponder) {
+				oooEnabled = res.autoResponder.enabled;
+				oooSubject = res.autoResponder.subject;
+				oooBody = res.autoResponder.body;
+				oooStart = res.autoResponder.startDate ?? '';
+				oooEnd = res.autoResponder.endDate ?? '';
+				sieveRules = res.rules;
+				sievePreview = res.sieveScript;
+			}
+			return;
+		}
+		oooEnabled = false;
+		oooSubject = 'Out of Office';
+		oooBody = 'Thank you for your email. I am currently away.';
+		sievePreview = '# Managed by vPanel Mail Server Suite (.dovecot.sieve)\n';
+	}
+
+	async function handleSaveAutoResponder(e: SubmitEvent) {
+		e.preventDefault();
+		if (!sieveTarget) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingOoo = true;
+			const res = await saveLiveMailboxAutoResponder(
+				panelStore.liveApiBase,
+				sieveTarget.id,
+				{
+					enabled: oooEnabled,
+					subject: oooSubject,
+					body: oooBody,
+					startDate: oooStart || undefined,
+					endDate: oooEnd || undefined
+				},
+				panelStore.liveNodeId()
+			);
+			savingOoo = false;
+			if (!res.ok) {
+				toastStore.push('Failed saving auto-responder', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.sieveScript !== undefined) sievePreview = res.sieveScript;
+			toastStore.push(res.message, { tone: 'ok' });
+			return;
+		}
+		toastStore.push(`Saved Out-of-Office for ${sieveTarget.address}`, { tone: 'ok' });
+	}
+
+	async function handleAddSieveRule(e: SubmitEvent) {
+		e.preventDefault();
+		if (!sieveTarget || !newRuleName.trim() || !newRuleValue.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await createLiveMailboxSieveRule(
+				panelStore.liveApiBase,
+				sieveTarget.id,
+				{
+					name: newRuleName.trim(),
+					matchField: newRuleField,
+					matchValue: newRuleValue.trim(),
+					action: newRuleAction,
+					target: newRuleTarget.trim() || undefined
+				},
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Sieve rule failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.rule) sieveRules = [...sieveRules, res.rule];
+			if (res.sieveScript !== undefined) sievePreview = res.sieveScript;
+			newRuleName = '';
+			newRuleValue = '';
+			toastStore.push(res.message, { tone: 'ok' });
+			return;
+		}
+		sieveRules = [
+			...sieveRules,
+			{
+				id: `sv-${Date.now()}`,
+				mailbox: sieveTarget.address,
+				name: newRuleName.trim(),
+				enabled: true,
+				matchField: newRuleField,
+				matchValue: newRuleValue.trim(),
+				action: newRuleAction,
+				target: newRuleTarget.trim()
+			}
+		];
+		newRuleName = '';
+		newRuleValue = '';
+		toastStore.push('Added Sieve filter rule', { tone: 'ok' });
+	}
+
+	async function handleDeleteSieveRule(ruleId: string) {
+		if (!sieveTarget) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLiveMailboxSieveRule(
+				panelStore.liveApiBase,
+				sieveTarget.id,
+				ruleId,
+				panelStore.liveNodeId()
+			);
+			if (res.ok) {
+				sieveRules = sieveRules.filter((r) => r.id !== ruleId);
+				if (res.sieveScript !== undefined) sievePreview = res.sieveScript;
+				toastStore.push('Removed Sieve filter rule', { tone: 'info' });
+			}
+			return;
+		}
+		sieveRules = sieveRules.filter((r) => r.id !== ruleId);
+	}
 
 	function openChangePassword(mb: { id: string; address: string }) {
 		changePassTarget = mb;
@@ -469,6 +614,15 @@
 												onclick={() => (clientSetupEmail = mb.address)}
 											>
 												Client Setup
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label="Out-of-Office & Sieve filters for {mb.address}"
+												title="Out-of-Office & Sieve Filters"
+												onclick={() => void openSieveModal({ id: mb.id, address: mb.address })}
+											>
+												<Filter size={14} />
 											</button>
 											<button
 												type="button"
@@ -1086,6 +1240,133 @@
 			>
 				<Save size={13} />
 				{savingQuota ? 'Saving…' : 'Save Quota'}
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- Out-of-Office Auto-Responder & Sieve Filter Rules Modal -->
+	<Modal
+		open={sieveTarget !== null}
+		title={sieveTarget ? `Auto-Responder & Sieve Rules — ${sieveTarget.address}` : 'Auto-Responder & Sieve'}
+		subtitle="Writes genuine RFC 5228 / RFC 5230 Dovecot Sieve rules (.dovecot.sieve)."
+		size="lg"
+		onclose={() => (sieveTarget = null)}
+	>
+		{#if loadingSieve}
+			<div class="space-y-2.5" aria-busy="true">
+				<div class="vp-skeleton h-8 w-full rounded"></div>
+				<div class="vp-skeleton h-20 w-full rounded"></div>
+			</div>
+		{:else}
+			<div class="space-y-5 text-xs">
+				<!-- Out-of-Office Section -->
+				<form onsubmit={handleSaveAutoResponder} class="vp-card-subtle space-y-3 p-3.5">
+					<div class="flex items-center justify-between">
+						<span class="font-semibold">Out-of-Office Auto-Responder (RFC 5230 Vacation)</span>
+						<label class="inline-flex items-center gap-2 font-medium">
+							<input type="checkbox" bind:checked={oooEnabled} class="size-4 accent-indigo-500" />
+							<span>{oooEnabled ? 'Enabled' : 'Disabled'}</span>
+						</label>
+					</div>
+					<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+						<label class="block space-y-1">
+							<span>Start Date (optional)</span>
+							<input type="date" bind:value={oooStart} class="vp-input w-full font-mono text-xs" />
+						</label>
+						<label class="block space-y-1">
+							<span>End Date (optional)</span>
+							<input type="date" bind:value={oooEnd} class="vp-input w-full font-mono text-xs" />
+						</label>
+					</div>
+					<label class="block space-y-1">
+						<span>Auto-Reply Subject</span>
+						<input type="text" bind:value={oooSubject} class="vp-input w-full" />
+					</label>
+					<label class="block space-y-1">
+						<span>Auto-Reply Message</span>
+						<textarea rows="3" bind:value={oooBody} class="vp-input w-full"></textarea>
+					</label>
+					<div class="flex justify-end">
+						<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={savingOoo}>
+							<Save size={12} />
+							{savingOoo ? 'Saving…' : 'Save Auto-Responder'}
+						</button>
+					</div>
+				</form>
+
+				<!-- Sieve Filter Rules Section -->
+				<div class="space-y-2.5">
+					<h4 class="font-semibold">Sieve Mail Filter Rules ({sieveRules.length})</h4>
+					<form onsubmit={handleAddSieveRule} class="grid grid-cols-1 gap-2 sm:grid-cols-5">
+						<input type="text" required bind:value={newRuleName} placeholder="Rule name" class="vp-input font-mono text-xs" />
+						<select bind:value={newRuleField} class="vp-input font-mono text-xs">
+							<option value="subject">Subject contains</option>
+							<option value="from">From contains</option>
+							<option value="to">To contains</option>
+							<option value="header">X-Spam-Flag</option>
+						</select>
+						<input type="text" required bind:value={newRuleValue} placeholder="Invoice" class="vp-input font-mono text-xs" />
+						<select bind:value={newRuleAction} class="vp-input font-mono text-xs">
+							<option value="move">Move to folder</option>
+							<option value="flag">Star / Flag</option>
+							<option value="redirect">Forward copy</option>
+							<option value="discard">Discard</option>
+						</select>
+						<div class="flex gap-1.5">
+							{#if newRuleAction === 'move' || newRuleAction === 'redirect'}
+								<input
+									type="text"
+									bind:value={newRuleTarget}
+									placeholder={newRuleAction === 'move' ? 'Archive' : 'copy@domain.test'}
+									class="vp-input min-w-0 flex-1 font-mono text-xs"
+								/>
+							{/if}
+							<button type="submit" class="vp-btn vp-btn-secondary shrink-0 px-2.5 text-xs">
+								<Plus size={12} />
+								Add
+							</button>
+						</div>
+					</form>
+
+					{#if sieveRules.length > 0}
+						<ul class="divide-y rounded-lg border" style="border-color: var(--border-subtle);">
+							{#each sieveRules as rule (rule.id)}
+								<li class="flex items-center justify-between gap-2 px-3 py-2">
+									<div>
+										<span class="font-semibold">{rule.name}</span>
+										<span class="ml-2 font-mono text-[11px]" style="color: var(--text-secondary);">
+											if {rule.matchField} contains "{rule.matchValue}" → {rule.action} {rule.target}
+										</span>
+									</div>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1"
+										style="color: var(--danger);"
+										aria-label="Delete Sieve rule {rule.name}"
+										onclick={() => void handleDeleteSieveRule(rule.id)}
+									>
+										<Trash2 size={13} />
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
+
+				{#if sievePreview}
+					<div class="space-y-1">
+						<span class="font-medium" style="color: var(--text-secondary);">Generated .dovecot.sieve</span>
+						<pre
+							class="max-h-36 overflow-auto rounded-lg border p-3 font-mono text-[11px]"
+							style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+						>{sievePreview}</pre>
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-primary" onclick={() => (sieveTarget = null)}>
+				Done
 			</button>
 		{/snippet}
 	</Modal>
