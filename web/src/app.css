@@ -293,6 +293,27 @@ dialog::backdrop {
 	border: 0;
 }
 
+@keyframes vp-shimmer {
+	0% {
+		background-position: 200% 0;
+	}
+	100% {
+		background-position: -200% 0;
+	}
+}
+
+.vp-skeleton {
+	border-radius: 0.5rem;
+	background: linear-gradient(
+		90deg,
+		var(--bg-surface-subtle) 25%,
+		var(--bg-surface-hover) 50%,
+		var(--bg-surface-subtle) 75%
+	);
+	background-size: 200% 100%;
+	animation: vp-shimmer 1.5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,

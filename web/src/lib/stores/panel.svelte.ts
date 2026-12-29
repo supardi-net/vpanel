@@ -72,9 +72,11 @@ function loadState(): PersistedPanelState {
 class PanelStore {
 	servers = $state<ServerNodeState[]>(createInitialPersistedState().servers);
 	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
+	isLoadingNode = $state(false);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
+	private switchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	activeServer = $derived<ServerNodeState>(
 		this.servers.find((s) => s.id === this.activeServerId) ?? this.servers[0]
@@ -244,6 +246,15 @@ class PanelStore {
 		if (!target || target.id === this.activeServerId) return;
 		this.activeServerId = target.id;
 		this.persist();
+
+		// Brief skeleton transition to reflect remote node fetch (Phase 2 Rust mTLS/WS)
+		if (this.switchTimer) clearTimeout(this.switchTimer);
+		this.isLoadingNode = true;
+		this.switchTimer = setTimeout(() => {
+			this.isLoadingNode = false;
+			this.switchTimer = null;
+		}, 220);
+
 		toastStore.push(`Switched to ${target.name}`, {
 			description: `${target.system.hostname} (${target.system.region})`,
 			tone: 'info'

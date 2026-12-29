@@ -56,44 +56,45 @@
 
 <div class="space-y-6">
 	<!-- Fleet Header -->
-	<section class="vp-card p-5">
-		<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-			<div class="max-w-2xl">
-				<h2 class="text-lg font-semibold tracking-tight">{t('servers.title')}</h2>
-				<p class="mt-1 text-sm" style="color: var(--text-secondary);">
-					{t('servers.subtitle')}
-				</p>
-			</div>
+	<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+		<div class="max-w-2xl">
+			<h2 class="text-lg font-semibold tracking-tight">{t('servers.title')}</h2>
+			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+				{t('servers.subtitle')}
+			</p>
+		</div>
 
-			<div class="flex flex-wrap items-center gap-3">
-				<div class="grid grid-cols-3 gap-2.5 text-center">
-					<div class="vp-card-subtle px-3 py-2">
-						<p class="font-mono text-base font-semibold">{panelStore.servers.length}</p>
-						<p class="text-[11px]" style="color: var(--text-secondary);">
-							{t('servers.totalNodes')}
-						</p>
-					</div>
-					<div class="vp-card-subtle px-3 py-2">
-						<p class="font-mono text-base font-semibold" style="color: var(--ok);">
-							{panelStore.servers.filter((s) => s.status === 'online').length}
-						</p>
-						<p class="text-[11px]" style="color: var(--text-secondary);">
-							{t('servers.onlineNodes')}
-						</p>
-					</div>
-					<div class="vp-card-subtle px-3 py-2">
-						<p class="font-mono text-base font-semibold">{panelStore.totalFleetActivePlugins}</p>
-						<p class="text-[11px]" style="color: var(--text-secondary);">
-							{t('servers.totalPluginsAcrossFleet')}
-						</p>
-					</div>
-				</div>
+		<button
+			type="button"
+			class="vp-btn vp-btn-primary shrink-0 self-start sm:self-auto"
+			onclick={() => (addOpen = true)}
+		>
+			<Plus size={15} />
+			{t('servers.addServer')}
+		</button>
+	</div>
 
-				<button type="button" class="vp-btn vp-btn-primary" onclick={() => (addOpen = true)}>
-					<Plus size={15} />
-					{t('servers.addServer')}
-				</button>
-			</div>
+	<!-- Fleet Summary Stats -->
+	<section class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+		<div class="vp-card flex items-center justify-between px-4 py-3.5">
+			<span class="text-xs font-medium" style="color: var(--text-secondary);">
+				{t('servers.totalNodes')}
+			</span>
+			<span class="font-mono text-lg font-semibold">{panelStore.servers.length}</span>
+		</div>
+		<div class="vp-card flex items-center justify-between px-4 py-3.5">
+			<span class="text-xs font-medium" style="color: var(--text-secondary);">
+				{t('servers.onlineNodes')}
+			</span>
+			<span class="font-mono text-lg font-semibold" style="color: var(--ok);">
+				{panelStore.servers.filter((s) => s.status === 'online').length}
+			</span>
+		</div>
+		<div class="vp-card flex items-center justify-between px-4 py-3.5">
+			<span class="text-xs font-medium" style="color: var(--text-secondary);">
+				{t('servers.totalPluginsAcrossFleet')}
+			</span>
+			<span class="font-mono text-lg font-semibold">{panelStore.totalFleetActivePlugins}</span>
 		</div>
 	</section>
 

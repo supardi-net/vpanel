@@ -1,7 +1,9 @@
 <script lang="ts">
 	import '../app.css';
+	import { page } from '$app/state';
 	import Sidebar from '#lib/components/layout/Sidebar.svelte';
 	import Topbar from '#lib/components/layout/Topbar.svelte';
+	import PageSkeleton from '#lib/components/ui/PageSkeleton.svelte';
 	import ToastRegion from '#lib/components/ui/ToastRegion.svelte';
 	import { i18n } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -39,6 +41,12 @@
 			mobileMenuOpen = !mobileMenuOpen;
 		}
 	}
+	const skeletonVariant = $derived.by<'dashboard' | 'cards' | 'table'>(() => {
+		const path = page.url.pathname;
+		if (path === '/') return 'dashboard';
+		if (path === '/plugins' || path.startsWith('/servers')) return 'cards';
+		return 'table';
+	});
 </script>
 
 <svelte:window
@@ -63,7 +71,11 @@
 			ontoggleSidebar={toggleSidebar}
 		/>
 		<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
-			{@render children()}
+			{#if panelStore.isLoadingNode}
+				<PageSkeleton variant={skeletonVariant} />
+			{:else}
+				{@render children()}
+			{/if}
 		</main>
 	</div>
 </div>
