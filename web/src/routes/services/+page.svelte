@@ -2,6 +2,7 @@
 	import type { SystemService } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -146,6 +147,22 @@
 				</tr>
 			</thead>
 			<tbody>
+				{#if panelStore.isSectionLoading('services')}
+					{#each [1, 2, 3, 4, 5] as row (row)}
+						<tr aria-busy="true">
+							<td colspan="6" class="py-3">
+								<div class="flex items-center justify-between gap-4">
+									<div class="space-y-1.5 flex-1">
+										<Skeleton class="h-4 w-40" />
+										<Skeleton class="h-3 w-64" />
+									</div>
+									<Skeleton class="h-5 w-16 rounded-full" />
+									<Skeleton class="h-4 w-24" />
+								</div>
+							</td>
+						</tr>
+					{/each}
+				{:else}
 				{#each filteredServices as svc (svc.name)}
 					<tr>
 						<th scope="row">
@@ -250,6 +267,7 @@
 						</td>
 					</tr>
 				{/each}
+				{/if}
 			</tbody>
 		</table>
 	</div>
@@ -287,7 +305,17 @@
 			</div>
 		</div>
 
-		{#if panelStore.osUpdates.length === 0}
+		{#if panelStore.isSectionLoading('osUpdates')}
+			<div class="vp-card space-y-3 p-5" aria-busy="true">
+				{#each [1, 2, 3] as row (row)}
+					<div class="flex items-center justify-between gap-4">
+						<Skeleton class="h-4 w-48" />
+						<Skeleton class="h-5 w-24 rounded-full" />
+						<Skeleton class="h-4 w-32" />
+					</div>
+				{/each}
+			</div>
+		{:else if panelStore.osUpdates.length === 0}
 			<div class="vp-card flex flex-col items-center justify-center p-10 text-center">
 				<CheckCircle2 size={28} style="color: var(--ok);" />
 				<p class="mt-3 text-sm font-semibold">Operating System is fully patched!</p>

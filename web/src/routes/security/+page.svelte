@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { SecurityAuditCheck } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
@@ -176,7 +177,19 @@
 			</label>
 		</div>
 
-		{#if visibleChecks.length === 0}
+		{#if panelStore.isSectionLoading('security')}
+			<div class="space-y-2.5" aria-busy="true" data-testid="security-checks-skeleton">
+				{#each [1, 2, 3, 4] as row (row)}
+					<div class="vp-card flex items-center justify-between gap-4 p-4">
+						<div class="flex-1 space-y-2">
+							<Skeleton class="h-4 w-56" />
+							<Skeleton class="h-3 w-80 max-w-full" />
+						</div>
+						<Skeleton class="h-8 w-28 rounded-lg" />
+					</div>
+				{/each}
+			</div>
+		{:else if visibleChecks.length === 0}
 			<div class="vp-card flex flex-col items-center justify-center p-10 text-center">
 				<ShieldCheck size={28} style="color: var(--ok);" />
 				<p class="mt-3 text-sm font-semibold">All checks in this category passed!</p>

@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -61,7 +62,31 @@
 	}
 </script>
 
-{#if !plugin}
+{#if panelStore.isLoadingPlugins}
+	<div class="space-y-6" aria-busy="true" data-testid="plugin-shell-skeleton">
+		<div class="vp-card p-5">
+			<div class="flex items-center gap-3.5">
+				<Skeleton class="size-11 rounded-xl" />
+				<div class="space-y-2">
+					<Skeleton class="h-5 w-48" />
+					<Skeleton class="h-3.5 w-72 max-w-full" />
+				</div>
+			</div>
+		</div>
+		<div class="flex flex-col gap-6 md:flex-row">
+			<div class="space-y-2 md:w-60 shrink-0">
+				{#each [1, 2, 3, 4] as item (item)}
+					<Skeleton class="h-9 w-full rounded-lg" />
+				{/each}
+			</div>
+			<div class="vp-card flex-1 space-y-3 p-5">
+				{#each [1, 2, 3, 4] as row (row)}
+					<Skeleton class="h-11 w-full rounded-lg" />
+				{/each}
+			</div>
+		</div>
+	</div>
+{:else if !plugin}
 	<div class="vp-card p-10 text-center">
 		<p class="text-sm font-medium">{t('workspace.notFoundTitle')}</p>
 		<a href="/plugins" class="vp-btn vp-btn-primary mt-4">{t('workspace.backToStore')}</a>
@@ -222,7 +247,27 @@
 			</nav>
 
 			<div class="min-w-0 flex-1">
-				{@render children()}
+				{#if panelStore.pluginLoading[pluginId]}
+					<div class="vp-card overflow-hidden" role="status" aria-busy="true" data-testid="plugin-content-skeleton">
+						<div class="border-b px-4 py-3" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+							<Skeleton class="h-4 w-44" />
+						</div>
+						<div class="divide-y" style="border-color: var(--border-subtle);">
+							{#each [1, 2, 3, 4] as row (row)}
+								<div class="flex items-center justify-between gap-4 px-4 py-3.5">
+									<div class="flex-1 space-y-1.5">
+										<Skeleton class="h-4 w-44" />
+										<Skeleton class="h-3 w-64 max-w-full" />
+									</div>
+									<Skeleton class="h-5 w-16 rounded-full" />
+									<Skeleton class="h-7 w-20 rounded-lg" />
+								</div>
+							{/each}
+						</div>
+					</div>
+				{:else}
+					{@render children()}
+				{/if}
 			</div>
 		</div>
 	</div>

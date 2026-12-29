@@ -264,11 +264,48 @@ function loadState(): PersistedPanelState {
 	}
 }
 
+export type FetchSectionKey =
+	| 'summary'
+	| 'plugins'
+	| 'services'
+	| 'firewall'
+	| 'cron'
+	| 'security'
+	| 'osUpdates'
+	| 'audit'
+	| 'users'
+	| 'fleet'
+	| 'settings'
+	| 'alerts'
+	| 'webhooks'
+	| 'hosting';
+
+function createSectionLoadingMap(initial = false): Record<FetchSectionKey, boolean> {
+	return {
+		summary: initial,
+		plugins: initial,
+		services: initial,
+		firewall: initial,
+		cron: initial,
+		security: initial,
+		osUpdates: initial,
+		audit: initial,
+		users: initial,
+		fleet: initial,
+		settings: initial,
+		alerts: initial,
+		webhooks: initial,
+		hosting: initial
+	};
+}
+
 class PanelStore {
 	servers = $state<ServerNodeState[]>(createInitialPersistedState().servers);
 	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
 	isLoadingNode = $state(false);
 	isHydratingLive = $state(false);
+	sectionLoading = $state<Record<FetchSectionKey, boolean>>(createSectionLoadingMap(false));
+	pluginLoading = $state<Record<string, boolean>>({});
 	restartingPluginId = $state<string | null>(null);
 	backendMode = $state<'mock' | 'live'>('mock');
 	liveBackendVersion = $state<string | null>(null);
@@ -280,12 +317,43 @@ class PanelStore {
 	currentAdminUser = $state<string>('supardi');
 	currentSessionId = $state<string | null>(null);
 
-	isLoadingPlugins = $derived(this.isLoadingNode || this.isHydratingLive);
+	isLoadingPlugins = $derived(
+		this.isLoadingNode || this.isHydratingLive || this.sectionLoading.plugins
+	);
 
 	private initialized = false;
+	private hydrationEpoch = 0;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
 	private switchTimer: ReturnType<typeof setTimeout> | null = null;
 	private liveWs: WebSocket | null = null;
+
+	isSectionLoading(section: FetchSectionKey): boolean {
+		return this.isLoadingNode || this.sectionLoading[section];
+	}
+
+	isPluginDataLoading(pluginId: string): boolean {
+		return (
+			this.isLoadingNode ||
+			this.sectionLoading.plugins ||
+			Boolean(this.pluginLoading[pluginId])
+		);
+	}
+
+	private setSectionLoading(section: FetchSectionKey, loading: boolean, epoch?: number) {
+		if (epoch !== undefined && epoch !== this.hydrationEpoch) return;
+		this.sectionLoading = { ...this.sectionLoading, [section]: loading };
+	}
+
+	private setPluginLoading(pluginId: string, loading: boolean, epoch?: number) {
+		if (epoch !== undefined && epoch !== this.hydrationEpoch) return;
+		this.pluginLoading = { ...this.pluginLoading, [pluginId]: loading };
+	}
+
+	private clearAllLoadingFlags() {
+		this.isHydratingLive = false;
+		this.sectionLoading = createSectionLoadingMap(false);
+		this.pluginLoading = {};
+	}
 
 	activeServer = $derived<ServerNodeState>(
 		this.servers.find((s) => s.id === this.activeServerId) ?? this.servers[0]
@@ -701,7 +769,7 @@ class PanelStore {
 		this.startMetricsTicker();
 		if (resolveLiveApiBase() !== null) {
 			this.authChecking = true;
-			this.isHydratingLive = true;
+			this.sectionLoading = createSectionLoadingMap(true);
 		}
 		void this.connectLiveDaemonIfAvailable();
 	}
@@ -710,7 +778,7 @@ class PanelStore {
 		const base = resolveLiveApiBase();
 		if (base === null) {
 			this.authChecking = false;
-			this.isHydratingLive = false;
+			this.clearAllLoadingFlags();
 			return;
 		}
 
@@ -718,7 +786,7 @@ class PanelStore {
 			const health = await probeLiveBackend(base);
 			if (!health) {
 				this.authChecking = false;
-				this.isHydratingLive = false;
+				this.clearAllLoadingFlags();
 				return;
 			}
 
@@ -742,14 +810,14 @@ class PanelStore {
 			// If backend enforces authentication and user has no valid HttpOnly session cookie yet,
 			// stop before requesting protected endpoints or opening WebSockets.
 			if (this.authRequired && !this.authenticated) {
-				this.isHydratingLive = false;
+				this.clearAllLoadingFlags();
 				return;
 			}
 
 			await this.hydrateLiveDaemon(base, health.version);
 		} catch {
 			this.authChecking = false;
-			this.isHydratingLive = false;
+			this.clearAllLoadingFlags();
 		}
 	}
 
@@ -791,318 +859,580 @@ class PanelStore {
 		});
 	}
 
+	private hydrateActivePluginSidecars(
+		serverId: string,
+		base: string,
+		plugins: PluginManifest[],
+		nodeId: string | undefined,
+		epoch: number
+	) {
+		const sidecarFetchers: Array<{
+			id: string;
+			run: () => Promise<void>;
+		}> = [
+			{
+				id: 'nginx-proxy',
+				run: async () => {
+					const data = await fetchLiveNginxState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, nginx: data }));
+					}
+				}
+			},
+			{
+				id: 'docker-engine',
+				run: async () => {
+					const data = await fetchLiveDockerState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, docker: data }));
+					}
+				}
+			},
+			{
+				id: 'postgres-db',
+				run: async () => {
+					const data = await fetchLivePostgresState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, postgres: data }));
+					}
+				}
+			},
+			{
+				id: 's3-backup',
+				run: async () => {
+					const data = await fetchLiveBackupState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, backup: data }));
+					}
+				}
+			},
+			{
+				id: 'mail-suite',
+				run: async () => {
+					const data = await fetchLiveMailState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, mail: data }));
+					}
+				}
+			},
+			{
+				id: 'powerdns',
+				run: async () => {
+					const data = await fetchLiveDnsState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, powerdns: data }));
+					}
+				}
+			},
+			{
+				id: 'redis-cache',
+				run: async () => {
+					const data = await fetchLiveRedisState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, redis: data }));
+					}
+				}
+			},
+			{
+				id: 'fail2ban-shield',
+				run: async () => {
+					const data = await fetchLiveFail2BanState(base, nodeId);
+					if (data && epoch === this.hydrationEpoch) {
+						this.updateServer(serverId, (srv) => ({ ...srv, fail2ban: data }));
+					}
+				}
+			}
+		];
+
+		for (const item of sidecarFetchers) {
+			const isActive = plugins.some(
+				(p) => p.id === item.id && p.status === 'installed' && p.enabled
+			);
+			if (!isActive) {
+				this.setPluginLoading(item.id, false, epoch);
+				continue;
+			}
+			this.setPluginLoading(item.id, true, epoch);
+			void item
+				.run()
+				.catch(() => {
+					// Keep previous/fallback state if sidecar is temporarily unavailable
+				})
+				.finally(() => {
+					this.setPluginLoading(item.id, false, epoch);
+				});
+		}
+	}
+
 	private async hydrateLiveDaemon(base: string, version: string) {
-		this.isHydratingLive = true;
-		try {
-			const [
-				summary,
-				liveServices,
-				liveFirewall,
-				liveCron,
-				livePlugins,
-				fleetNodes,
-				auditLogs,
-				liveSecurity,
-				liveAlerts,
-				liveMailer,
-				liveWebhooks,
-				liveSessions,
-				liveUsers,
-				liveApiTokens,
-				liveSshKeys,
-				liveOsUpdates,
-				liveSettings,
-				liveSftpAccounts,
-				liveHostingState
-			] = await Promise.all([
-				fetchLiveSystemSummary(base),
-				fetchLiveServices(base, 40),
-				fetchLiveFirewall(base),
-				fetchLiveCronJobs(base),
-				fetchLivePlugins(base),
-				fetchLiveFleetNodes(base),
-				fetchLiveAuditLogs(base, 100),
-				fetchLiveSecurityAudit(base),
-				fetchLiveAlertChannels(base),
-				fetchLiveSystemMailer(base),
-				fetchLiveDeployWebhooks(base),
-				fetchLiveAuthSessions(base),
-				fetchLiveUsers(base),
-				fetchLiveApiTokens(base),
-				fetchLiveSshKeys(base),
-				fetchLiveOsUpdates(base),
-				fetchLiveSettings(base),
-				fetchLiveSftpAccounts(base),
-				fetchLiveAdminHostingState(base)
-			]);
+		const epoch = ++this.hydrationEpoch;
+		const localId = 'srv-jkt-01';
+		this.isHydratingLive = false;
+		this.sectionLoading = createSectionLoadingMap(true);
+		this.pluginLoading = {};
 
-			const mappedSessions: PanelSession[] | null = liveSessions
-				? liveSessions.map((s) => ({
-						id: s.id,
-						username: s.username,
-						ip: 'Verified Session',
-						location: s.role,
-						device: `vPanel (${s.method})`,
-						createdAt: s.createdAt,
-						lastActive: s.lastActive,
-						current: s.id === this.currentSessionId
-					}))
-				: null;
-
-			if (summary) {
-				const template = this.servers[0] ?? createInitialPersistedState().servers[0];
-				const mergedLocalPlugins = this.mergeLivePlugins(template.plugins, livePlugins);
-				const localNginxActive = mergedLocalPlugins.some(
-					(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
-				);
-				const localDockerActive = mergedLocalPlugins.some(
-					(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
-				);
-				const localPostgresActive = mergedLocalPlugins.some(
-					(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
-				);
-				const localBackupActive = mergedLocalPlugins.some(
-					(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
-				);
-				const localMailActive = mergedLocalPlugins.some(
-					(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
-				);
-				const localDnsActive = mergedLocalPlugins.some(
-					(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
-				);
-				const localRedisActive = mergedLocalPlugins.some(
-					(p) => p.id === 'redis-cache' && p.status === 'installed' && p.enabled
-				);
-				const localFail2BanActive = mergedLocalPlugins.some(
-					(p) => p.id === 'fail2ban-shield' && p.status === 'installed' && p.enabled
-				);
-				const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns, liveRedis, liveFail2Ban] =
-					await Promise.all([
-						localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
-						localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
-						localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
-						localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null),
-						localMailActive ? fetchLiveMailState(base) : Promise.resolve(null),
-						localDnsActive ? fetchLiveDnsState(base) : Promise.resolve(null),
-						localRedisActive ? fetchLiveRedisState(base) : Promise.resolve(null),
-						localFail2BanActive ? fetchLiveFail2BanState(base) : Promise.resolve(null)
-					]);
-
-				const localNode: ServerNodeState = {
+		// Ensure local Control Plane node exists immediately so progressive updates patch in-place
+		const template =
+			this.servers.find((s) => s.id === localId) ??
+			this.servers[0] ??
+			createInitialPersistedState().servers[0];
+		if (!this.servers.some((s) => s.id === localId)) {
+			this.servers = [
+				{
 					...template,
-					id: 'srv-jkt-01',
+					id: localId,
+					connectionMode: 'local',
+					agentVersion: version
+				},
+				...this.servers
+			];
+		}
+		if (!this.servers.some((s) => s.id === this.activeServerId)) {
+			this.activeServerId = localId;
+		}
+
+		// Connect real-time metrics WebSocket immediately without waiting for HTTP fetches
+		this.liveWs?.close();
+		this.liveWs = connectLiveMetricsWs(
+			base,
+			(liveMetrics) => {
+				this.patchServerMetrics(localId, liveMetrics);
+			},
+			() => {
+				this.liveWs = null;
+			}
+		);
+
+		// 1. System Summary (fast path — awaited briefly so header hostname is ready ASAP)
+		const summaryPromise = fetchLiveSystemSummary(base)
+			.then((summary) => {
+				if (!summary || epoch !== this.hydrationEpoch) return;
+				this.updateServer(localId, (srv) => ({
+					...srv,
 					name: summary.region || 'Control Plane',
 					status: 'online',
 					connectionMode: 'local',
 					agentVersion: version,
 					system: summary,
-					plugins: mergedLocalPlugins,
-					...(liveNginx ? { nginx: liveNginx } : {}),
-					...(liveDocker ? { docker: liveDocker } : {}),
-					...(livePostgres ? { postgres: livePostgres } : {}),
-					...(liveBackup ? { backup: liveBackup } : {}),
-					...(liveMail ? { mail: liveMail } : {}),
-					...(liveDns ? { powerdns: liveDns } : {}),
-					...(liveRedis ? { redis: liveRedis } : {}),
-					...(liveFail2Ban ? { fail2ban: liveFail2Ban } : {}),
-					...(liveSecurity ? { security: liveSecurity } : {}),
-					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
-					...(liveMailer ? { mailer: liveMailer } : {}),
-					...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
+					settings: {
+						...srv.settings,
+						hostname: srv.settings.hostname || summary.hostname
+					}
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('summary', false, epoch));
+
+		// 2. Plugins Registry -> fans out every active plugin sidecar independently
+		void fetchLivePlugins(base)
+			.then((livePlugins) => {
+				if (epoch !== this.hydrationEpoch) return;
+				const currentLocal = this.servers.find((s) => s.id === localId) ?? template;
+				const mergedLocalPlugins = this.mergeLivePlugins(currentLocal.plugins, livePlugins);
+				this.updateServer(localId, (srv) => ({
+					...srv,
+					plugins: mergedLocalPlugins
+				}));
+				this.setSectionLoading('plugins', false, epoch);
+				this.hydrateActivePluginSidecars(localId, base, mergedLocalPlugins, undefined, epoch);
+			})
+			.catch(() => {
+				this.setSectionLoading('plugins', false, epoch);
+			});
+
+		// 3. Systemd Services
+		void fetchLiveServices(base, 40)
+			.then((liveServices) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveServices && liveServices.length > 0) {
+					this.updateServer(localId, (srv) => ({ ...srv, services: liveServices }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('services', false, epoch));
+
+		// 4. Firewall
+		void fetchLiveFirewall(base)
+			.then((liveFirewall) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveFirewall) {
+					this.updateServer(localId, (srv) => ({
+						...srv,
+						firewallRules: liveFirewall.rules,
+						settings: {
+							...srv.settings,
+							firewallEnabled: liveFirewall.active
+						}
+					}));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('firewall', false, epoch));
+
+		// 5. Cron Jobs
+		void fetchLiveCronJobs(base)
+			.then((liveCron) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveCron) {
+					this.updateServer(localId, (srv) => ({ ...srv, cronJobs: liveCron }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('cron', false, epoch));
+
+		// 6. Security Audit
+		void fetchLiveSecurityAudit(base)
+			.then((liveSecurity) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveSecurity) {
+					this.updateServer(localId, (srv) => ({ ...srv, security: liveSecurity }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('security', false, epoch));
+
+		// 7. OS Security Updates
+		void fetchLiveOsUpdates(base)
+			.then((liveOsUpdates) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveOsUpdates) {
+					this.updateServer(localId, (srv) => ({ ...srv, osUpdates: liveOsUpdates }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('osUpdates', false, epoch));
+
+		// 8. Immutable Audit Logs
+		void fetchLiveAuditLogs(base, 100)
+			.then((auditLogs) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (auditLogs && auditLogs.length > 0) {
+					this.updateServer(localId, (srv) => ({ ...srv, auditLogs }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('audit', false, epoch));
+
+		// 9. Users, Sessions, API Tokens, SSH Keys & SFTP Accounts
+		void Promise.all([
+			fetchLiveAuthSessions(base),
+			fetchLiveUsers(base),
+			fetchLiveApiTokens(base),
+			fetchLiveSshKeys(base),
+			fetchLiveSftpAccounts(base)
+		])
+			.then(([liveSessions, liveUsers, liveApiTokens, liveSshKeys, liveSftpAccounts]) => {
+				if (epoch !== this.hydrationEpoch) return;
+				const mappedSessions: PanelSession[] | null = liveSessions
+					? liveSessions.map((s) => ({
+							id: s.id,
+							username: s.username,
+							ip: 'Verified Session',
+							location: s.role,
+							device: `vPanel (${s.method})`,
+							createdAt: s.createdAt,
+							lastActive: s.lastActive,
+							current: s.id === this.currentSessionId
+						}))
+					: null;
+				this.updateServer(localId, (srv) => ({
+					...srv,
 					...(mappedSessions ? { sessions: mappedSessions } : {}),
 					...(liveUsers ? { users: liveUsers } : {}),
 					...(liveApiTokens ? { apiTokens: liveApiTokens } : {}),
 					...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
-					...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
-					...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {}),
-					...(liveHostingState
-						? {
-								hosting: {
-									...template.hosting,
-									packages: liveHostingState.packages,
-									tenants: liveHostingState.tenants
-								}
-							}
-						: {}),
-					settings: {
-						...template.settings,
-						...(liveSettings ?? {}),
-						hostname: liveSettings?.hostname || summary.hostname,
-						firewallEnabled: liveFirewall
-							? liveFirewall.active
-							: (liveSettings?.firewallEnabled ?? template.settings.firewallEnabled)
-					},
-					...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
-					...(liveFirewall ? { firewallRules: liveFirewall.rules } : {}),
-					...(liveCron ? { cronJobs: liveCron } : {}),
-					...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
-				};
+					...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {})
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('users', false, epoch));
 
-				// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
-				const remoteList = await Promise.all(
-					(fleetNodes ?? []).map(async (fn) => {
-						const [rSum, rMet, rPlug, rSec, rSet, rSftp] = await Promise.all([
-							fetchLiveSystemSummary(base, fn.id),
-							fetchLiveSystemMetrics(base, fn.id),
-							fetchLivePlugins(base, fn.id),
-							fetchLiveSecurityAudit(base, fn.id),
-							fetchLiveSettings(base, fn.id),
-							fetchLiveSftpAccounts(base, fn.id)
-						]);
-						const baseRemote = createBlankServerNode({
-							id: fn.id,
-							name: fn.name,
-							hostname: rSum?.hostname ?? fn.hostname ?? fn.id,
-							ipv4: rSum?.ipv4 ?? fn.endpoint.replace(/^https?:\/\//, ''),
-							region: fn.region,
-							os: rSum?.os ?? 'Linux (Headless Agent)',
-							connectionMode:
-								fn.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'mtls-agent'
-						});
+		// 10. Settings
+		void fetchLiveSettings(base)
+			.then((liveSettings) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveSettings) {
+					this.updateServer(localId, (srv) => ({
+						...srv,
+						settings: {
+							...srv.settings,
+							...liveSettings,
+							hostname: liveSettings.hostname || srv.system.hostname
+						}
+					}));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('settings', false, epoch));
+
+		// 11. Alerts & System Mailer
+		void Promise.all([fetchLiveAlertChannels(base), fetchLiveSystemMailer(base)])
+			.then(([liveAlerts, liveMailer]) => {
+				if (epoch !== this.hydrationEpoch) return;
+				this.updateServer(localId, (srv) => ({
+					...srv,
+					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+					...(liveMailer ? { mailer: liveMailer } : {})
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('alerts', false, epoch));
+
+		// 12. Deploy Webhooks
+		void fetchLiveDeployWebhooks(base)
+			.then((liveWebhooks) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveWebhooks) {
+					this.updateServer(localId, (srv) => ({ ...srv, deployWebhooks: liveWebhooks }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('webhooks', false, epoch));
+
+		// 13. Hosting Tenants & Packages
+		void fetchLiveAdminHostingState(base)
+			.then((liveHostingState) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveHostingState) {
+					this.updateServer(localId, (srv) => ({
+						...srv,
+						hosting: {
+							...srv.hosting,
+							packages: liveHostingState.packages,
+							tenants: liveHostingState.tenants
+						}
+					}));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('hosting', false, epoch));
+
+		// 14. Remote Headless Fleet Nodes (completely non-blocking!)
+		void fetchLiveFleetNodes(base)
+			.then((fleetNodes) => {
+				if (epoch !== this.hydrationEpoch) return;
+				const nodes = fleetNodes ?? [];
+				const localCurrent = this.servers.find((s) => s.id === localId) ?? template;
+				const skeletonRemotes = nodes.map((fn) => {
+					const existing = this.servers.find((s) => s.id === fn.id);
+					if (existing) {
 						return {
-							...baseRemote,
+							...existing,
+							name: fn.name,
 							status: fn.status === 'online' ? ('online' as const) : ('offline' as const),
-							agentVersion: fn.version ?? version,
-							...(rSum ? { system: rSum } : {}),
-							...(rMet ? { metrics: rMet } : {}),
-							...(rSec ? { security: rSec } : {}),
-							...(rSet ? { settings: rSet } : {}),
-							...(rSftp ? { ftpAccounts: rSftp } : {}),
-							...(liveAlerts ? { alertChannels: liveAlerts } : {}),
-							...(liveMailer ? { mailer: liveMailer } : {}),
-							...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
-							plugins: this.mergeLivePlugins(baseRemote.plugins, rPlug),
-							auditLogs: auditLogs ?? []
+							agentVersion: fn.version ?? version
 						};
-					})
-				);
+					}
+					const baseRemote = createBlankServerNode({
+						id: fn.id,
+						name: fn.name,
+						hostname: fn.hostname ?? fn.id,
+						ipv4: fn.endpoint.replace(/^https?:\/\//, ''),
+						region: fn.region,
+						os: 'Linux (Headless Agent)',
+						connectionMode:
+							fn.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'mtls-agent'
+					});
+					return {
+						...baseRemote,
+						status: fn.status === 'online' ? ('online' as const) : ('offline' as const),
+						agentVersion: fn.version ?? version
+					};
+				});
+				this.servers = [localCurrent, ...skeletonRemotes];
+				this.setSectionLoading('fleet', false, epoch);
 
-				const nextServers = [localNode, ...remoteList];
-				this.servers = nextServers;
-				if (!nextServers.some((s) => s.id === this.activeServerId)) {
-					this.activeServerId = localNode.id;
+				// Hydrate each remote node asynchronously in parallel without blocking UI
+				for (const fn of nodes) {
+					void Promise.all([
+						fetchLiveSystemSummary(base, fn.id),
+						fetchLiveSystemMetrics(base, fn.id),
+						fetchLivePlugins(base, fn.id),
+						fetchLiveSecurityAudit(base, fn.id),
+						fetchLiveSettings(base, fn.id),
+						fetchLiveSftpAccounts(base, fn.id)
+					])
+						.then(([rSum, rMet, rPlug, rSec, rSet, rSftp]) => {
+							if (epoch !== this.hydrationEpoch) return;
+							this.updateServer(fn.id, (srv) => ({
+								...srv,
+								...(rSum ? { system: rSum } : {}),
+								...(rMet ? { metrics: rMet } : {}),
+								...(rSec ? { security: rSec } : {}),
+								...(rSet ? { settings: rSet } : {}),
+								...(rSftp ? { ftpAccounts: rSftp } : {}),
+								plugins: this.mergeLivePlugins(srv.plugins, rPlug)
+							}));
+						})
+						.catch(() => {});
 				}
-			}
+			})
+			.catch(() => {
+				this.setSectionLoading('fleet', false, epoch);
+			});
 
-			this.liveWs?.close();
-			this.liveWs = connectLiveMetricsWs(
-				base,
-				(liveMetrics) => {
-					this.patchServerMetrics('srv-jkt-01', liveMetrics);
-				},
-				() => {
-					this.liveWs = null;
-				}
-			);
-		} finally {
-			this.isHydratingLive = false;
-		}
+		// Return as soon as the fast system summary resolves so login/boot never stalls on slow sidecars
+		await summaryPromise;
 	}
 
 	async refreshLiveServer(serverId: string) {
 		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const epoch = ++this.hydrationEpoch;
 		const base = this.liveApiBase;
 		const nodeId = this.liveNodeId(serverId);
-		const [
-			summary,
-			metrics,
-			services,
-			firewall,
-			cron,
-			plugins,
-			auditLogs,
-			liveSecurity,
-			liveAlerts,
-			liveMailer,
-			liveWebhooks,
-			liveSshKeys,
-			liveOsUpdates,
-			liveSettings,
-			liveSftpAccounts
-		] = await Promise.all([
+
+		const sectionsToRefresh: FetchSectionKey[] = [
+			'summary',
+			'plugins',
+			'services',
+			'firewall',
+			'cron',
+			'security',
+			'osUpdates',
+			'audit',
+			'users',
+			'settings',
+			'alerts',
+			'webhooks'
+		];
+		const nextFlags = { ...this.sectionLoading };
+		for (const key of sectionsToRefresh) nextFlags[key] = true;
+		this.sectionLoading = nextFlags;
+		this.pluginLoading = {};
+
+		const summaryPromise = Promise.all([
 			fetchLiveSystemSummary(base, nodeId),
-			fetchLiveSystemMetrics(base, nodeId),
-			fetchLiveServices(base, 40, nodeId),
-			fetchLiveFirewall(base, nodeId),
-			fetchLiveCronJobs(base, nodeId),
-			fetchLivePlugins(base, nodeId),
-			fetchLiveAuditLogs(base, 100),
-			fetchLiveSecurityAudit(base, nodeId),
-			fetchLiveAlertChannels(base),
-			fetchLiveSystemMailer(base),
-			fetchLiveDeployWebhooks(base),
-			fetchLiveSshKeys(base, nodeId),
-			fetchLiveOsUpdates(base, nodeId),
-			fetchLiveSettings(base, nodeId),
-			fetchLiveSftpAccounts(base, nodeId)
-		]);
+			fetchLiveSystemMetrics(base, nodeId)
+		])
+			.then(([summary, metrics]) => {
+				if (epoch !== this.hydrationEpoch) return;
+				this.updateServer(serverId, (srv) => ({
+					...srv,
+					...(summary ? { system: summary, status: 'online' as const } : {}),
+					...(metrics ? { metrics } : {})
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('summary', false, epoch));
 
-		this.updateServer(serverId, (srv) => ({
-			...srv,
-			...(summary ? { system: summary, status: 'online' as const } : {}),
-			...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
-			...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
-			...(liveSettings ? { settings: liveSettings } : {}),
-			...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {}),
-			...(metrics ? { metrics } : {}),
-			...(services && services.length > 0 ? { services } : {}),
-			...(firewall ? { firewallRules: firewall.rules } : {}),
-			...(cron ? { cronJobs: cron } : {}),
-			...(liveSecurity ? { security: liveSecurity } : {}),
-			...(liveAlerts ? { alertChannels: liveAlerts } : {}),
-			...(liveMailer ? { mailer: liveMailer } : {}),
-			...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
-			plugins: this.mergeLivePlugins(srv.plugins, plugins),
-			...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
-		}));
+		void fetchLivePlugins(base, nodeId)
+			.then((plugins) => {
+				if (epoch !== this.hydrationEpoch) return;
+				const current = this.servers.find((s) => s.id === serverId);
+				const merged = current ? this.mergeLivePlugins(current.plugins, plugins) : [];
+				if (current) {
+					this.updateServer(serverId, (srv) => ({ ...srv, plugins: merged }));
+				}
+				this.setSectionLoading('plugins', false, epoch);
+				if (merged.length > 0) {
+					this.hydrateActivePluginSidecars(serverId, base, merged, nodeId, epoch);
+				}
+			})
+			.catch(() => this.setSectionLoading('plugins', false, epoch));
 
-		const nginxActive = (plugins ?? []).some(
-			(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
-		);
-		const dockerActive = (plugins ?? []).some(
-			(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
-		);
-		const postgresActive = (plugins ?? []).some(
-			(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
-		);
-		const backupActive = (plugins ?? []).some(
-			(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
-		);
-		const mailActive = (plugins ?? []).some(
-			(p) => p.id === 'mail-suite' && p.status === 'installed' && p.enabled
-		);
-		const dnsActive = (plugins ?? []).some(
-			(p) => p.id === 'powerdns' && p.status === 'installed' && p.enabled
-		);
-		const redisActive = (plugins ?? []).some(
-			(p) => p.id === 'redis-cache' && p.status === 'installed' && p.enabled
-		);
-		const fail2banActive = (plugins ?? []).some(
-			(p) => p.id === 'fail2ban-shield' && p.status === 'installed' && p.enabled
-		);
-		const [liveNginx, liveDocker, livePostgres, liveBackup, liveMail, liveDns, liveRedis, liveFail2Ban] = await Promise.all([
-			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
-			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
-			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null),
-			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null),
-			mailActive ? fetchLiveMailState(base, nodeId) : Promise.resolve(null),
-			dnsActive ? fetchLiveDnsState(base, nodeId) : Promise.resolve(null),
-			redisActive ? fetchLiveRedisState(base, nodeId) : Promise.resolve(null),
-			fail2banActive ? fetchLiveFail2BanState(base, nodeId) : Promise.resolve(null)
-		]);
-		if (liveNginx || liveDocker || livePostgres || liveBackup || liveMail || liveDns || liveRedis || liveFail2Ban) {
-			this.updateServer(serverId, (srv) => ({
-				...srv,
-				...(liveNginx ? { nginx: liveNginx } : {}),
-				...(liveDocker ? { docker: liveDocker } : {}),
-				...(livePostgres ? { postgres: livePostgres } : {}),
-				...(liveBackup ? { backup: liveBackup } : {}),
-				...(liveMail ? { mail: liveMail } : {}),
-				...(liveDns ? { powerdns: liveDns } : {}),
-				...(liveRedis ? { redis: liveRedis } : {}),
-				...(liveFail2Ban ? { fail2ban: liveFail2Ban } : {})
-			}));
-		}
+		void fetchLiveServices(base, 40, nodeId)
+			.then((services) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (services && services.length > 0) {
+					this.updateServer(serverId, (srv) => ({ ...srv, services }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('services', false, epoch));
+
+		void fetchLiveFirewall(base, nodeId)
+			.then((firewall) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (firewall) {
+					this.updateServer(serverId, (srv) => ({
+						...srv,
+						firewallRules: firewall.rules,
+						settings: { ...srv.settings, firewallEnabled: firewall.active }
+					}));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('firewall', false, epoch));
+
+		void fetchLiveCronJobs(base, nodeId)
+			.then((cron) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (cron) this.updateServer(serverId, (srv) => ({ ...srv, cronJobs: cron }));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('cron', false, epoch));
+
+		void fetchLiveSecurityAudit(base, nodeId)
+			.then((liveSecurity) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveSecurity) this.updateServer(serverId, (srv) => ({ ...srv, security: liveSecurity }));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('security', false, epoch));
+
+		void fetchLiveOsUpdates(base, nodeId)
+			.then((liveOsUpdates) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveOsUpdates) {
+					this.updateServer(serverId, (srv) => ({ ...srv, osUpdates: liveOsUpdates }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('osUpdates', false, epoch));
+
+		void fetchLiveAuditLogs(base, 100)
+			.then((auditLogs) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (auditLogs && auditLogs.length > 0) {
+					this.updateServer(serverId, (srv) => ({ ...srv, auditLogs }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('audit', false, epoch));
+
+		void Promise.all([fetchLiveSshKeys(base, nodeId), fetchLiveSftpAccounts(base, nodeId)])
+			.then(([liveSshKeys, liveSftpAccounts]) => {
+				if (epoch !== this.hydrationEpoch) return;
+				this.updateServer(serverId, (srv) => ({
+					...srv,
+					...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
+					...(liveSftpAccounts ? { ftpAccounts: liveSftpAccounts } : {})
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('users', false, epoch));
+
+		void fetchLiveSettings(base, nodeId)
+			.then((liveSettings) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveSettings) this.updateServer(serverId, (srv) => ({ ...srv, settings: liveSettings }));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('settings', false, epoch));
+
+		void Promise.all([fetchLiveAlertChannels(base), fetchLiveSystemMailer(base)])
+			.then(([liveAlerts, liveMailer]) => {
+				if (epoch !== this.hydrationEpoch) return;
+				this.updateServer(serverId, (srv) => ({
+					...srv,
+					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+					...(liveMailer ? { mailer: liveMailer } : {})
+				}));
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('alerts', false, epoch));
+
+		void fetchLiveDeployWebhooks(base)
+			.then((liveWebhooks) => {
+				if (epoch !== this.hydrationEpoch) return;
+				if (liveWebhooks) {
+					this.updateServer(serverId, (srv) => ({ ...srv, deployWebhooks: liveWebhooks }));
+				}
+			})
+			.catch(() => {})
+			.finally(() => this.setSectionLoading('webhooks', false, epoch));
+
+		await summaryPromise;
 	}
 
 	private persist() {
@@ -1252,14 +1582,12 @@ class PanelStore {
 		this.activeServerId = target.id;
 		this.persist();
 
-		// Brief skeleton transition to reflect remote node fetch (Phase 2 Rust mTLS/WS)
+		// Progressive per-fetch refresh in live mode; brief mock transition otherwise
 		if (this.switchTimer) clearTimeout(this.switchTimer);
-		this.isLoadingNode = true;
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
-			void this.refreshLiveServer(target.id).finally(() => {
-				this.isLoadingNode = false;
-			});
+			void this.refreshLiveServer(target.id);
 		} else {
+			this.isLoadingNode = true;
 			this.switchTimer = setTimeout(() => {
 				this.isLoadingNode = false;
 				this.switchTimer = null;
@@ -6408,6 +6736,7 @@ class PanelStore {
 		const fresh = createInitialPersistedState();
 		this.servers = fresh.servers;
 		this.activeServerId = fresh.activeServerId;
+		this.clearAllLoadingFlags();
 		if (typeof window !== 'undefined') {
 			try {
 				localStorage.removeItem(STORAGE_KEY);

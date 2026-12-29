@@ -37,4 +37,29 @@ describe('Sidebar Active Plugins Skeleton', () => {
 		});
 		expect(screen.getByTestId('sidebar-plugins-status')).toHaveTextContent('');
 	});
+
+	it('tracks granular per-fetch sectionLoading and pluginLoading independently', async () => {
+		panelStore.sectionLoading = { ...panelStore.sectionLoading, plugins: true, services: false };
+		panelStore.pluginLoading = { 'nginx-proxy': true, 'mail-suite': false };
+
+		expect(panelStore.isLoadingPlugins).toBe(true);
+		expect(panelStore.isSectionLoading('plugins')).toBe(true);
+		expect(panelStore.isSectionLoading('services')).toBe(false);
+		expect(panelStore.isPluginDataLoading('nginx-proxy')).toBe(true);
+
+		render(Sidebar, { props: { desktopOpen: true, mobileOpen: false } });
+		expect(screen.getByTestId('sidebar-active-plugins-skeleton')).toBeInTheDocument();
+
+		panelStore.sectionLoading = { ...panelStore.sectionLoading, plugins: false };
+		await waitFor(() => {
+			expect(screen.queryByTestId('sidebar-active-plugins-skeleton')).not.toBeInTheDocument();
+		});
+
+		// Individual sidecar loading stays independent after plugin list finishes
+		expect(panelStore.isPluginDataLoading('nginx-proxy')).toBe(true);
+		expect(panelStore.isPluginDataLoading('mail-suite')).toBe(false);
+
+		panelStore.pluginLoading = { ...panelStore.pluginLoading, 'nginx-proxy': false };
+		expect(panelStore.isPluginDataLoading('nginx-proxy')).toBe(false);
+	});
 });

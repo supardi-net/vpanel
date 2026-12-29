@@ -4,6 +4,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -274,6 +275,31 @@
 				</div>
 			</article>
 		{/each}
+
+		{#if panelStore.isSectionLoading('fleet')}
+			<article class="vp-card flex flex-col justify-between p-5" aria-busy="true" data-testid="fleet-discovering-skeleton">
+				<div class="space-y-4">
+					<div class="flex items-start justify-between gap-3">
+						<div class="flex items-center gap-3">
+							<Skeleton class="size-10 rounded-xl" />
+							<div class="space-y-1.5">
+								<Skeleton class="h-4 w-36" />
+								<Skeleton class="h-3 w-28" />
+							</div>
+						</div>
+						<Skeleton class="h-5 w-16 rounded-full" />
+					</div>
+					<div class="grid grid-cols-3 gap-2">
+						<Skeleton class="h-14 w-full rounded-lg" />
+						<Skeleton class="h-14 w-full rounded-lg" />
+						<Skeleton class="h-14 w-full rounded-lg" />
+					</div>
+					<p class="text-[11px]" style="color: var(--text-muted);">
+						Syncing remote fleet nodes…
+					</p>
+				</div>
+			</article>
+		{/if}
 	</section>
 </div>
 

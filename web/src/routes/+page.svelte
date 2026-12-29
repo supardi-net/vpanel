@@ -40,24 +40,36 @@
 	<!-- Top Hero Host Bar -->
 	<section class="vp-card p-5">
 		<div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-			<div class="space-y-1.5">
-				<div class="flex flex-wrap items-center gap-2">
-					<Badge tone="ok" dot>{t('dashboard.online')}</Badge>
-					<span class="font-mono text-xs" style="color: var(--text-secondary);">
-						{panelStore.system.ipv4}
-					</span>
-					<span class="text-xs" style="color: var(--text-muted);">·</span>
-					<span class="text-xs" style="color: var(--text-secondary);">
-						{panelStore.system.region}
-					</span>
+			{#if panelStore.isSectionLoading('summary')}
+				<div class="space-y-2.5" aria-busy="true" data-testid="dashboard-summary-skeleton">
+					<div class="flex items-center gap-2">
+						<Skeleton class="h-5 w-16 rounded-full" />
+						<Skeleton class="h-4 w-28" />
+						<Skeleton class="h-4 w-24" />
+					</div>
+					<Skeleton class="h-7 w-56" />
+					<Skeleton class="h-3.5 w-80 max-w-full" />
 				</div>
-				<h2 class="text-xl font-semibold tracking-tight">{panelStore.system.hostname}</h2>
-				<p class="text-xs" style="color: var(--text-secondary);">
-					{panelStore.system.os} · Kernel {panelStore.system.kernel} ({panelStore.system.arch}) ·
-					{t('dashboard.uptime')}
-					<span class="font-mono">{formatUptime(panelStore.system.uptimeSeconds)}</span>
-				</p>
-			</div>
+			{:else}
+				<div class="space-y-1.5">
+					<div class="flex flex-wrap items-center gap-2">
+						<Badge tone="ok" dot>{t('dashboard.online')}</Badge>
+						<span class="font-mono text-xs" style="color: var(--text-secondary);">
+							{panelStore.system.ipv4}
+						</span>
+						<span class="text-xs" style="color: var(--text-muted);">·</span>
+						<span class="text-xs" style="color: var(--text-secondary);">
+							{panelStore.system.region}
+						</span>
+					</div>
+					<h2 class="text-xl font-semibold tracking-tight">{panelStore.system.hostname}</h2>
+					<p class="text-xs" style="color: var(--text-secondary);">
+						{panelStore.system.os} · Kernel {panelStore.system.kernel} ({panelStore.system.arch}) ·
+						{t('dashboard.uptime')}
+						<span class="font-mono">{formatUptime(panelStore.system.uptimeSeconds)}</span>
+					</p>
+				</div>
+			{/if}
 
 			<div class="flex flex-wrap items-center gap-2">
 				<a href="/terminal" class="vp-btn vp-btn-secondary">
@@ -74,6 +86,18 @@
 
 	<!-- Security Posture & OS Security Patches Strip -->
 	<section class="grid grid-cols-1 gap-3 md:grid-cols-2">
+		{#if panelStore.isSectionLoading('security')}
+			<div class="vp-card flex items-center justify-between gap-4 p-4" aria-busy="true" data-testid="dashboard-security-skeleton">
+				<div class="flex items-center gap-3">
+					<Skeleton class="size-10 rounded-xl" />
+					<div class="space-y-1.5">
+						<Skeleton class="h-4 w-44" />
+						<Skeleton class="h-3 w-56" />
+					</div>
+				</div>
+				<Skeleton class="h-4 w-12" />
+			</div>
+		{:else}
 		<a
 			href="/security"
 			class="vp-card flex items-center justify-between gap-4 p-4 transition-colors hover:border-[var(--border-strong)]"
@@ -103,7 +127,20 @@
 			</div>
 			<span class="text-xs font-medium shrink-0" style="color: var(--accent);">Audit →</span>
 		</a>
+		{/if}
 
+		{#if panelStore.isSectionLoading('osUpdates')}
+			<div class="vp-card flex items-center justify-between gap-4 p-4" aria-busy="true" data-testid="dashboard-os-updates-skeleton">
+				<div class="flex items-center gap-3">
+					<Skeleton class="size-10 rounded-xl" />
+					<div class="space-y-1.5">
+						<Skeleton class="h-4 w-48" />
+						<Skeleton class="h-3 w-56" />
+					</div>
+				</div>
+				<Skeleton class="h-4 w-14" />
+			</div>
+		{:else}
 		<a
 			href="/services"
 			class="vp-card flex items-center justify-between gap-4 p-4 transition-colors hover:border-[var(--border-strong)]"
@@ -139,6 +176,7 @@
 			</div>
 			<span class="text-xs font-medium shrink-0" style="color: var(--accent);">Manage →</span>
 		</a>
+		{/if}
 	</section>
 
 	<!-- Live System Metrics -->
@@ -368,18 +406,29 @@
 						class="mt-4 grid grid-cols-2 gap-3 border-t pt-3"
 						style="border-color: var(--border-subtle);"
 					>
-						<div>
-							<p class="font-mono text-base font-semibold">{plugin.widget.primaryValue}</p>
-							<p class="text-[11px]" style="color: var(--text-secondary);">
-								{plugin.widget.primaryLabel}
-							</p>
-						</div>
-						<div>
-							<p class="font-mono text-base font-semibold">{plugin.widget.secondaryValue}</p>
-							<p class="text-[11px]" style="color: var(--text-secondary);">
-								{plugin.widget.secondaryLabel}
-							</p>
-						</div>
+						{#if panelStore.pluginLoading[plugin.id]}
+							<div class="space-y-1.5" aria-busy="true">
+								<Skeleton class="h-5 w-14" />
+								<Skeleton class="h-3 w-20" />
+							</div>
+							<div class="space-y-1.5" aria-busy="true">
+								<Skeleton class="h-5 w-16" />
+								<Skeleton class="h-3 w-20" />
+							</div>
+						{:else}
+							<div>
+								<p class="font-mono text-base font-semibold">{plugin.widget.primaryValue}</p>
+								<p class="text-[11px]" style="color: var(--text-secondary);">
+									{plugin.widget.primaryLabel}
+								</p>
+							</div>
+							<div>
+								<p class="font-mono text-base font-semibold">{plugin.widget.secondaryValue}</p>
+								<p class="text-[11px]" style="color: var(--text-secondary);">
+									{plugin.widget.secondaryLabel}
+								</p>
+							</div>
+						{/if}
 					</div>
 				</a>
 			{/each}
@@ -454,10 +503,14 @@
 						{t('dashboard.activeServicesLabel')}
 					</dt>
 					<dd class="font-mono text-xs font-semibold">
-						{t('dashboard.units', {
-							active: runningServicesCount,
-							total: panelStore.services.length
-						})}
+						{#if panelStore.isSectionLoading('services')}
+							<Skeleton class="h-3.5 w-24" />
+						{:else}
+							{t('dashboard.units', {
+								active: runningServicesCount,
+								total: panelStore.services.length
+							})}
+						{/if}
 					</dd>
 				</div>
 
@@ -469,10 +522,14 @@
 						{t('dashboard.activeFirewallLabel')}
 					</dt>
 					<dd class="font-mono text-xs font-semibold">
-						{t('dashboard.rules', {
-							count: panelStore.firewallRules.filter((r) => r.enabled).length,
-							state: panelStore.settings.firewallEnabled ? t('common.active') : t('common.disabled')
-						})}
+						{#if panelStore.isSectionLoading('firewall')}
+							<Skeleton class="h-3.5 w-24" />
+						{:else}
+							{t('dashboard.rules', {
+								count: panelStore.firewallRules.filter((r) => r.enabled).length,
+								state: panelStore.settings.firewallEnabled ? t('common.active') : t('common.disabled')
+							})}
+						{/if}
 					</dd>
 				</div>
 			</dl>
@@ -484,6 +541,19 @@
 				<Activity size={15} style="color: var(--text-muted);" />
 			</div>
 
+			{#if panelStore.isSectionLoading('audit')}
+				<div class="mt-4 space-y-3.5" aria-busy="true" data-testid="dashboard-audit-skeleton">
+					{#each [1, 2, 3, 4] as item (item)}
+						<div class="flex items-start justify-between gap-3">
+							<div class="flex-1 space-y-1.5">
+								<Skeleton class="h-4 w-3/4" />
+								<Skeleton class="h-3 w-1/3" />
+							</div>
+							<Skeleton class="h-3.5 w-12" />
+						</div>
+					{/each}
+				</div>
+			{:else}
 			<ul class="mt-4 divide-y" style="border-color: var(--border-subtle);">
 				{#each panelStore.activities.slice(0, 6) as event (event.id)}
 					<li class="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
@@ -511,6 +581,7 @@
 					</li>
 				{/each}
 			</ul>
+			{/if}
 		</div>
 	</section>
 </div>

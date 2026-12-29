@@ -6,6 +6,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+### Changed
+- **Progressive Per-Fetch Skeleton Loaders (`web/`)**:
+  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` yang sebelumnya menunggu 3 gelombang `Promise.all` berantai (19 core API + 8 plugin sidecar + remote fleet agents) menjadi hidrasi paralel per-endpoint (`sectionLoading` untuk 14 domain & `pluginLoading[pluginId]` per sidecar di `panel.svelte.ts`).
+  - Setiap bagian UI kini me-render datanya segera begitu fetch-nya sendiri selesai tanpa diblokir sidecar lambat atau node fleet remote: Hero Host Bar, Security Posture, OS Updates, Active Plugin Widgets (dengan skeleton nilai per-sidecar), Core Footprint, Recent Activity, `PluginShell` (otomatis untuk seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
+
 ### Fixed
 - **Plugin Marketplace Card Overflow (`web/src/routes/plugins/+page.svelte`)**: Menambahkan `min-w-0 flex-1` pada container judul plugin & `shrink-0` pada badge status (`Available` / `Active`) agar badge tidak lagi keluar dari batas kanan kartu pada judul panjang seperti *Hosting Accounts & Packages (WHM)*.
 - **File Manager Folder Reset Bug & Active Plugins Skeleton Loaders (`web/`)**:
@@ -173,6 +178,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 - **Plugin Workspace Modals & Restart**: Modal `<dialog>` berbasis schema untuk menambah resource di seluruh plugin serta tombol **Restart** service plugin di header workspace.
 - **Mini Icon-Rail Sidebar & Loading Skeletons**: Toggle sidebar desktop kini menyusut menjadi mini icon-rail (`w-16`) lengkap dengan floating hover tooltip, serta menambahkan komponen shimmer `Skeleton` & `PageSkeleton` yang muncul saat berpindah VPS node.
 - **All-In-One Showcase Node**: Menambahkan node demo ke-4 (`allinone-jkt-04.vpanel.dev`) dengan seluruh 8 plugin terpasang & aktif.
+
+### Changed
+- **Progressive Per-Fetch Skeleton Loaders (`web/`)**:
+  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` yang sebelumnya menunggu 3 gelombang `Promise.all` berantai (19 core API + 8 plugin sidecar + remote fleet agents) menjadi hidrasi paralel per-endpoint (`sectionLoading` untuk 14 domain & `pluginLoading[pluginId]` per sidecar di `panel.svelte.ts`).
+  - Setiap bagian UI kini me-render datanya segera begitu fetch-nya sendiri selesai tanpa diblokir sidecar lambat atau node fleet remote: Hero Host Bar, Security Posture, OS Updates, Active Plugin Widgets (dengan skeleton nilai per-sidecar), Core Footprint, Recent Activity, `PluginShell` (otomatis untuk seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
 
 ### Fixed
 - Membungkus `.vp-input`, `.vp-btn`, dan `.vp-card` ke dalam `@layer components` agar utility Tailwind v4 (`pl-9`, `p-1.5`, dll) tidak tertimpa dan ikon pencarian tidak bertumpuk dengan teks.

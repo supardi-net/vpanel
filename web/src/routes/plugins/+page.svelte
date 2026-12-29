@@ -3,6 +3,7 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -261,7 +262,33 @@
 	</section>
 
 	<!-- Plugin Cards Grid -->
-	{#if filteredPlugins.length === 0}
+	{#if panelStore.isLoadingPlugins}
+		<section
+			class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"
+			aria-busy="true"
+			data-testid="marketplace-plugins-skeleton"
+		>
+			{#each [1, 2, 3, 4, 5, 6] as item (item)}
+				<div class="vp-card space-y-4 p-5">
+					<div class="flex items-start justify-between gap-3">
+						<div class="flex items-center gap-3">
+							<Skeleton class="size-10 rounded-xl" />
+							<div class="space-y-1.5">
+								<Skeleton class="h-4 w-32" />
+								<Skeleton class="h-3 w-24" />
+							</div>
+						</div>
+						<Skeleton class="h-5 w-16 rounded-full" />
+					</div>
+					<Skeleton class="h-10 w-full" />
+					<div class="flex justify-between border-t pt-3" style="border-color: var(--border-subtle);">
+						<Skeleton class="h-7 w-24" />
+						<Skeleton class="h-8 w-20 rounded-lg" />
+					</div>
+				</div>
+			{/each}
+		</section>
+	{:else if filteredPlugins.length === 0}
 		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
 			<p class="text-sm font-medium">{t('plugins.noMatch')}</p>
 			<button

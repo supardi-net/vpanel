@@ -2,6 +2,7 @@
 	import type { CronJob } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -70,6 +71,22 @@
 				</tr>
 			</thead>
 			<tbody>
+				{#if panelStore.isSectionLoading('cron')}
+					{#each [1, 2, 3, 4] as row (row)}
+						<tr aria-busy="true">
+							<td colspan="5" class="py-3">
+								<div class="flex items-center justify-between gap-4">
+									<div class="space-y-1.5 flex-1">
+										<Skeleton class="h-4 w-44" />
+										<Skeleton class="h-3 w-64" />
+									</div>
+									<Skeleton class="h-5 w-20 rounded-full" />
+									<Skeleton class="h-7 w-24 rounded-lg" />
+								</div>
+							</td>
+						</tr>
+					{/each}
+				{:else}
 				{#each panelStore.cronJobs as job (job.id)}
 					<tr>
 						<th scope="row">
@@ -159,6 +176,7 @@
 						</td>
 					</tr>
 				{/each}
+				{/if}
 			</tbody>
 		</table>
 	</div>

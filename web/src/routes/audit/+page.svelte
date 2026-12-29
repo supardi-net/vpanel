@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { AuditLogEntry } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Download, ScrollText, Search, ShieldCheck } from '@lucide/svelte';
@@ -127,7 +128,20 @@
 				</tr>
 			</thead>
 			<tbody>
-				{#if filteredLogs.length === 0}
+				{#if panelStore.isSectionLoading('audit')}
+					{#each [1, 2, 3, 4, 5] as row (row)}
+						<tr aria-busy="true">
+							<td colspan="5" class="py-3">
+								<div class="flex items-center justify-between gap-4">
+									<Skeleton class="h-4 w-32" />
+									<Skeleton class="h-4 w-24" />
+									<Skeleton class="h-4 w-56 flex-1" />
+									<Skeleton class="h-5 w-14 rounded-full" />
+								</div>
+							</td>
+						</tr>
+					{/each}
+				{:else if filteredLogs.length === 0}
 					<tr>
 						<td colspan="5" class="py-10 text-center text-xs" style="color: var(--text-muted);">
 							No audit events match your filter.

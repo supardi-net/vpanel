@@ -116,7 +116,7 @@
 				onopenPalette={() => (paletteOpen = true)}
 			/>
 			<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
-				{#if panelStore.isLoadingNode || panelStore.isHydratingLive}
+				{#if panelStore.isLoadingNode}
 					<PageSkeleton variant={skeletonVariant} />
 				{:else}
 					{@render children()}
