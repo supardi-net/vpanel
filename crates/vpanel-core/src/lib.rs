@@ -10,6 +10,7 @@ pub mod security;
 pub mod systemd;
 pub mod terminal;
 pub mod types;
+pub mod updater;
 
 pub use auth::AuthManager;
 pub use config::{AgentConfig, ControlPlaneConfig};
@@ -26,4 +27,7 @@ pub use types::{
     ApiMessage, AuthMeResponse, AuthSessionInfo, CronJob, FileEntry, FileListResponse,
     FirewallRule, FirewallStatusResponse, HealthResponse, LiveMetrics, MetricSample,
     ServiceActionResponse, SystemService, SystemSummary,
+};
+pub use updater::{
+    ApplyCoreUpdateRequest, ApplyCoreUpdateResponse, CoreUpdateStatus,
 };

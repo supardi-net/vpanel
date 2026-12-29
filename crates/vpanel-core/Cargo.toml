@@ -16,6 +16,7 @@ hmac.workspace = true
 mime_guess.workspace = true
 portable-pty.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true

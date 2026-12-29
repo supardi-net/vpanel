@@ -1946,3 +1946,107 @@ export async function checkLiveBackupVault(
 		return { ok: false, message: 'Network error running restic check' };
 	}
 }
+
+// ---------- Core Self-Update Engine (`vpaneld` & `vpanel-agent`) ----------
+
+export interface CoreUpdateStatus {
+	currentVersion: string;
+	latestVersion: string;
+	latestTag: string;
+	updateAvailable: boolean;
+	channel: string;
+	role: string;
+	arch: string;
+	runtime: 'systemd' | 'docker' | 'standalone' | string;
+	canSelfUpdate: boolean;
+	assetName: string;
+	assetUrl?: string | null;
+	assetSizeBytes?: number | null;
+	checksumUrl?: string | null;
+	releaseUrl: string;
+	releaseNotes: string;
+	publishedAt?: string | null;
+	checkedAt: string;
+	hasRollbackBinary: boolean;
+	error?: string | null;
+}
+
+export interface CoreUpdateApplyResult {
+	ok: boolean;
+	dryRun?: boolean;
+	previousVersion?: string;
+	targetVersion?: string;
+	sha256?: string;
+	verifiedSha256?: boolean;
+	restarting?: boolean;
+	updatedBinaries?: string[];
+	message: string;
+}
+
+export async function checkLiveCoreUpdate(
+	base: string,
+	nodeId?: string
+): Promise<CoreUpdateStatus | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/update/check`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as CoreUpdateStatus;
+	} catch {
+		return null;
+	}
+}
+
+export async function applyLiveCoreUpdate(
+	base: string,
+	options: { targetTag?: string; dryRun?: boolean } = {},
+	nodeId?: string
+): Promise<CoreUpdateApplyResult> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/update/apply`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(options)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<CoreUpdateApplyResult>;
+		return {
+			ok: res.ok && data.ok === true,
+			dryRun: data.dryRun,
+			previousVersion: data.previousVersion,
+			targetVersion: data.targetVersion,
+			sha256: data.sha256,
+			verifiedSha256: data.verifiedSha256,
+			restarting: data.restarting,
+			updatedBinaries: data.updatedBinaries,
+			message:
+				data.message ?? (res.ok ? 'Core update completed' : `Core update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error contacting vPanel updater' };
+	}
+}
+
+export async function rollbackLiveCoreUpdate(
+	base: string,
+	nodeId?: string
+): Promise<CoreUpdateApplyResult> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/update/rollback`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<CoreUpdateApplyResult>;
+		return {
+			ok: res.ok && data.ok === true,
+			restarting: data.restarting,
+			message:
+				data.message ?? (res.ok ? 'Rollback triggered' : `Rollback failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error triggering rollback' };
+	}
+}

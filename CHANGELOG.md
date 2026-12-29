@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **WebUI Core Self-Update Engine & SHA-256 Verifier (`crates/vpanel-core/src/updater.rs`, `/settings/general`)**:
+  - Menambahkan endpoint `/api/v1/system/update/check`, `/apply`, dan `/rollback` untuk `vpaneld` maupun `vpanel-agent` (lewat Multi-Node Fleet Proxy) yang mengecek rilis terbaru di GitHub Releases, mengunduh tarball `amd64`/`arm64`, memverifikasi checksum **SHA-256** terhadap `SHA256SUMS.txt` + anti-zip-slip extraction, menyimpan backup binary `.prev`, melakukan atomic binary swap (+ update sidecar resmi), dan me-restart `systemd` secara aman tanpa memutuskan sesi login.
+  - Menyertakan mode **Dry-Run SHA-256 Verification** dan proteksi Docker container guard (`HTTP 409`) agar tidak menimpa binary di dalam container, serta kartu **vPanel Core Updates** di `/settings/general` yang dijaga **Hold-to-Confirm**.
 - **Phase 4 — Official Plugin Sidecar #4: `vpanel-plugin-backup` (Real Encrypted Restic Backups & Safe Sandbox Restore)**:
   - **`crates/vpanel-plugin-backup`**: Sidecar Rust mandiri di balik Unix Domain Socket untuk backup terenkripsi client-side nyata menggunakan `restic` (mendukung Local Encrypted Vault, Cloudflare R2, Amazon S3, Backblaze B2, dan SFTP), penyimpanan kunci vault (`vault.key`) & kredensial cloud (`targets-secrets.json`) dengan `chmod 0600`, **Self-Protection Guard (`HTTP 403`)** terhadap `/proc`, `/sys`, `/dev`, `/run`, & `/`, eksekusi real `restic backup --json`, safe sandbox restore ke `/tmp/vpanel-restore-<id>`, `restic check` integrity verification, serta `restic forget --prune`.
   - **Bundling `.vpkg`, Docker Sandbox `restic` & WebUI Live**: Terdaftar di `vpanel-core`, `Dockerfile` (dengan `restic`), `entrypoint-control.sh`, `release.yml`, `install.sh`, tersambung langsung ke `/plugins/s3-backup/*`, dan terverifikasi di Step 13 `scripts/test-sandbox.sh`.

@@ -184,9 +184,12 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			'edge-sgp-02.vpanel.dev'
 		);
 
-		// /settings redirects to /settings/general with left category navigation
+		// /settings redirects to /settings/general with left category navigation & Core Self-Update card
 		await page.goto('/settings');
 		await expect(page).toHaveURL(/\/settings\/general$/);
+		await expect(page.getByText('vPanel Core Updates')).toBeVisible();
+		await page.getByRole('button', { name: /Check for Updates/i }).click();
+		await expect(page.getByText('Up to date', { exact: true })).toBeVisible();
 
 		// Switch to Appearance & Language sub-route
 		await page

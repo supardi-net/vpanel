@@ -29,6 +29,10 @@ use crate::{
         FirewallStatusResponse, HealthResponse, LiveMetrics, ServiceActionResponse, SystemService,
         SystemSummary,
     },
+    updater::{
+        apply_core_update, check_core_update, rollback_core_binary, ApplyCoreUpdateRequest,
+        CoreUpdateStatus,
+    },
 };
 
 #[derive(Clone)]
@@ -81,6 +85,9 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/summary", get(summary_handler))
         .route("/api/v1/system/metrics", get(metrics_handler))
+        .route("/api/v1/system/update/check", get(system_update_check_handler))
+        .route("/api/v1/system/update/apply", post(system_update_apply_handler))
+        .route("/api/v1/system/update/rollback", post(system_update_rollback_handler))
         .route("/ws/v1/system/metrics", get(metrics_ws_handler))
         // Auth & Sessions (Argon2id + TOTP + Signed HttpOnly Cookie)
         .route("/api/v1/auth/login", post(auth_login_handler))
@@ -824,5 +831,40 @@ async fn security_baseline_handler(
             Json(ApiMessage { ok: false, message }),
         )
             .into_response()),
+    }
+}
+
+// ---------- Core Self-Update Engine (`vpaneld` & `vpanel-agent`) ----------
+
+async fn system_update_check_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<CoreUpdateStatus>, StatusCode> {
+    state.authorize(&headers)?;
+    let status = check_core_update(&state.version, &state.role).await;
+    Ok(Json(status))
+}
+
+async fn system_update_apply_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    body: Option<Json<ApplyCoreUpdateRequest>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match apply_core_update(&state.version, &state.role, req).await {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err((code, message)) => Ok((code, Json(ApiMessage { ok: false, message })).into_response()),
+    }
+}
+
+async fn system_update_rollback_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match rollback_core_binary(&state.version, &state.role).await {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err((code, message)) => Ok((code, Json(ApiMessage { ok: false, message })).into_response()),
     }
 }
