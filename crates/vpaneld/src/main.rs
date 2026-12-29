@@ -32,6 +32,7 @@ async fn main() {
     let admin_app = build_admin_router(
         collector.clone(),
         cfg.files_root.clone(),
+        cfg.plugins_dir.clone(),
         auth,
         cfg.headless,
     );
@@ -46,6 +47,7 @@ async fn main() {
         require_auth = cfg.require_auth,
         totp_enabled = cfg.totp_secret.is_some(),
         files_root = %cfg.files_root.display(),
+        plugins_dir = %cfg.plugins_dir.display(),
         version = env!("CARGO_PKG_VERSION"),
         "vpaneld Admin Control Plane listening"
     );

@@ -343,3 +343,152 @@ export async function registerLiveFleetNode(
 		return null;
 	}
 }
+
+// ---------- Phase 3: Real Signed .vpkg Plugin Engine ----------
+
+export interface LivePluginStatus {
+	id: string;
+	name: string;
+	author: string;
+	category: string;
+	description: string;
+	verified: boolean;
+	status: 'available' | 'installed';
+	enabled: boolean;
+	version: string;
+	latestVersion: string;
+	previousVersion?: string;
+	sdkApi: number;
+	downloadSizeMb: number;
+	installedSizeMb: number;
+	uiBundleKb: number;
+	sha256Short: string;
+	installedAt?: string;
+	updateAvailable: boolean;
+	uiEntryUrl?: string;
+}
+
+export interface LivePluginActionResponse {
+	ok: boolean;
+	pluginId: string;
+	action: string;
+	version?: string;
+	sha256Short?: string;
+	verifiedEd25519: boolean;
+	message: string;
+}
+
+export async function fetchLivePlugins(base: string): Promise<LivePluginStatus[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LivePluginStatus[];
+	} catch {
+		return null;
+	}
+}
+
+export async function installLivePlugin(
+	base: string,
+	id: string,
+	version?: string
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/install`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(version ? { version } : {})
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLivePlugin(
+	base: string,
+	id: string,
+	approvePermissionDiff = true
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/update`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ approvePermissionDiff })
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function rollbackLivePlugin(
+	base: string,
+	id: string
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/rollback`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function toggleLivePlugin(
+	base: string,
+	id: string,
+	enabled: boolean
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/toggle`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ enabled })
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function restartLivePlugin(
+	base: string,
+	id: string
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/restart`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function uninstallLivePlugin(
+	base: string,
+	id: string
+): Promise<LivePluginActionResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return (await res.json()) as LivePluginActionResponse;
+	} catch {
+		return null;
+	}
+}

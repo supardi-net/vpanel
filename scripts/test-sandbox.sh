@@ -81,4 +81,25 @@ AGENT_ROOT=$(docker exec vpanel-edge-sg curl -s -o /dev/null -w "%{http_code}" h
 echo "Headless agent GET / -> HTTP $AGENT_ROOT (0 KB WebUI)"
 test "$AGENT_ROOT" = "404"
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX TESTS PASSED!"
+echo ">>> 7. Verifying Phase 3 Signed .vpkg Plugin Engine (Local + Remote Headless Agent Proxy)..."
+# Install mail-suite v1.4.2 on Control Plane (Ed25519 + SHA-256 verified)
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/mail-suite/install | grep -q '"verifiedEd25519":true'
+# Verify versioned UI ES module asset is served from releases/1.4.2/ui/entry.js
+curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/mail-suite/assets/1.4.2/entry.js | grep -q 'mail-suite@1.4.2'
+# Permission Diff Guard must block unapproved update to v1.5.0 with HTTP 409
+DIFF_CODE=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST \
+  -H "Content-Type: application/json" -d '{"approvePermissionDiff":false}' \
+  http://127.0.0.1:8443/api/v1/plugins/mail-suite/update)
+echo "Permission Diff Guard (unapproved update) -> HTTP $DIFF_CODE"
+test "$DIFF_CODE" = "409"
+# Approved atomic update to v1.5.0 -> 1-click Rollback to v1.4.2 -> Uninstall
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" -d '{"approvePermissionDiff":true}' \
+  http://127.0.0.1:8443/api/v1/plugins/mail-suite/update | grep -q '"version":"1.5.0"'
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/mail-suite/rollback | grep -q '"version":"1.4.2"'
+curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/mail-suite | grep -q '"ok":true'
+
+# Also install & uninstall a plugin on remote headless vpanel-agent via Fleet Proxy!
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/fleet/nodes/sg-edge/proxy/plugins/redis-cache/install | grep -q '"verifiedEd25519":true'
+curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/fleet/nodes/sg-edge/proxy/plugins/redis-cache | grep -q '"ok":true'
+
+echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 PLUGIN ENGINE TESTS PASSED!"

@@ -7,6 +7,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Phase 3 — Real Signed `.vpkg` Plugin Engine & Versioned UI Asset Server (`v0.3.0`)**:
+  - **`crates/vpanel-core/src/plugins.rs`**: Engine plugin lengkap untuk Control Plane (`vpaneld`) dan Headless Agent (`vpanel-agent`) yang mengemas & memverifikasi arsip `.vpkg` (`tar.gz` berisi `plugin.toml`, `ui/entry.js`, `bin/`) dengan **SHA-256** + tanda tangan kriptografi **Ed25519 (`ed25519-dalek`)** serta proteksi anti-zip-slip / path-traversal.
+  - **Atomic Releases & 1-Click Rollback**: Layout direktori `installed/<id>/releases/<version>/` dengan perpindahan symlink `current` secara atomic dan penyimpanan rilis sebelumnya untuk rollback 1-klik.
+  - **Permission Diff Guard & Anti-Downgrade**: Update yang meminta izin baru (`filesystem`, `systemd_units`, `network_ports`, `os_packages`, `require_root_helper`) ditolak (`HTTP 409 Conflict`) hingga disetujui eksplisit (`approvePermissionDiff: true`), disertai validasi Semver monotonik.
+  - **Plugin REST API & Immutable UI Asset Server**: Endpoint `/api/v1/plugins`, `/install`, `/update`, `/rollback`, `/toggle`, `/restart`, `DELETE /api/v1/plugins/{id}`, dan `/api/v1/plugins/{id}/assets/{version}/{*path}` (`Cache-Control: immutable`) — tersedia lokal maupun lewat Multi-Node Fleet Proxy.
+  - **WebUI Live Plugin Store Integration**: `web/src/lib/api/client.ts` & `panelStore` kini menyinkronkan status plugin on-disk dari `vpaneld` dan menjalankan install/update/rollback/toggle/restart/uninstall nyata pada mode Live Daemon.
 - **Multi-VPS Docker Sandbox Lab (`docker-compose.sandbox.yml`, `deploy/docker/`, `scripts/test-sandbox.sh`)**:
   - Multi-stage `Dockerfile` (`node:22-bookworm-slim` → `rust:1-bookworm` → `debian:bookworm-slim`) dengan 2 target image terpisah (`control-plane` & `headless-agent` 0 KB UI) yang 100% bebas masalah kompatibilitas glibc antar distro.
   - Lab 3-node lokal (`vpanel-control` di `:8443`/`:2083` + 2 node headless `vpanel-edge-sg` & `vpanel-edge-eu` di jaringan privat `vpanel-fleet`) lengkap dengan seed sandbox `/srv/vpanel-sandbox`, `crontab`, `ufw`, healthcheck, dan skrip verifikasi otomatis `scripts/test-sandbox.sh`.

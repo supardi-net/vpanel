@@ -6,12 +6,12 @@ File ini menjadi sumber kebenaran utama (context & rules) bagi AI coding agent y
 vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit SPA (WebUI)** dengan filosofi **Micro-Core + Downloadable Plugins**:
 - Core panel harus tetap kecil, cepat, dan minim dependensi runtime.
 - Semua layanan domain besar (Mail Server, Web Server, Database, Docker, DNS, Backup, Monitoring Lanjutan) adalah **plugin terpisah** yang dapat diunduh, dipasang, diaktifkan/nonaktifkan, diperbarui, dan dicopot.
-- Tahap saat ini (**Phase 2B — v0.2.0**): WebUI Enterprise + 11 Plugin sudah lengkap, dan Cargo Workspace Rust (`vpanel-core`, `vpaneld` Control Plane + `rust-embed` + Multi-Node Fleet Proxy, serta `vpanel-agent` Headless 0 KB UI) sudah melayani Live Metrics, Auth Argon2id/TOTP, PTY Terminal WebSocket, Systemd, Safe Filesystem, Firewall, dan Cron secara nyata.
+- Tahap saat ini (**Phase 3 — v0.3.0**): WebUI Enterprise + 11 Plugin, Cargo Workspace Rust (`vpanel-core`, `vpaneld`, headless `vpanel-agent` 0 KB UI), Real Linux Core APIs, 3-Node Docker Sandbox, serta **Signed `.vpkg` Plugin Engine** (Ed25519 + SHA-256, Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback, Versioned UI Asset Server) sudah lengkap dan terhubung penuh.
 
 ## 2. Struktur Direktori
 - `web/` — Proyek SvelteKit (Svelte 5 Runes, TypeScript, Tailwind CSS v4, `@sveltejs/adapter-static`).
 - `crates/` — Workspace Rust:
-  - `crates/vpanel-core` — Shared engine (`sysinfo` metrics, Argon2id/TOTP auth, PTY terminal, systemd, safe filesystem, firewall, cron, config, tipe JSON, Axum core API/WS router).
+  - `crates/vpanel-core` — Shared engine (`sysinfo` metrics, Argon2id/TOTP auth, PTY terminal, systemd, safe filesystem, firewall, cron, **Signed `.vpkg` Plugin Engine**, config, tipe JSON, Axum core API/WS router).
   - `crates/vpaneld` — Control Plane daemon (dual-port `:8443` Admin & `:2083` Customer Portal, Multi-Node Fleet Proxy ke `vpanel-agent`, opsional `embed-ui` via `rust-embed` + flag `--headless`).
   - `crates/vpanel-agent` — Headless Target VPS Agent (**0 KB WebUI**, Bearer token auth, ultra-ringan untuk node target).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).

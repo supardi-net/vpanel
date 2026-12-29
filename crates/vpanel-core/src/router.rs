@@ -19,6 +19,7 @@ use crate::{
         add_firewall_rule, delete_firewall_rule, get_firewall_status, CreateFirewallRuleRequest,
     },
     metrics::MetricsCollector,
+    plugins::{PluginActionResponse, PluginEngine, PluginError, PluginStatusView},
     systemd::{list_services, service_action, service_logs},
     terminal::handle_terminal_socket,
     types::{
@@ -32,6 +33,7 @@ use crate::{
 pub struct CoreApiState {
     pub collector: MetricsCollector,
     pub safe_fs: SafeFs,
+    pub plugins: PluginEngine,
     pub auth: Option<AuthManager>,
     pub server_name: String,
     pub role: String,
@@ -110,6 +112,21 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
             get(cron_list_handler).post(cron_add_handler),
         )
         .route("/api/v1/cron/{id}", delete(cron_delete_handler))
+        // Phase 3: Signed .vpkg Plugin Engine & Versioned UI Asset Server
+        .route("/api/v1/plugins", get(plugins_list_handler))
+        .route("/api/v1/plugins/{id}", delete(plugins_uninstall_handler))
+        .route("/api/v1/plugins/{id}/install", post(plugins_install_handler))
+        .route("/api/v1/plugins/{id}/update", post(plugins_update_handler))
+        .route(
+            "/api/v1/plugins/{id}/rollback",
+            post(plugins_rollback_handler),
+        )
+        .route("/api/v1/plugins/{id}/toggle", post(plugins_toggle_handler))
+        .route("/api/v1/plugins/{id}/restart", post(plugins_restart_handler))
+        .route(
+            "/api/v1/plugins/{id}/assets/{version}/{*asset_path}",
+            get(plugins_ui_asset_handler),
+        )
         .with_state(state)
 }
 
@@ -553,5 +570,174 @@ async fn cron_delete_handler(
     match delete_cron_job(&id).await {
         Ok(msg) => Ok(Json(msg).into_response()),
         Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+// ---------- Phase 3: Plugin Engine (.vpkg + Ed25519/SHA-256 + Atomic Updates) ----------
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginInstallBody {
+    version: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginUpdateBody {
+    #[serde(default)]
+    approve_permission_diff: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginToggleBody {
+    enabled: Option<bool>,
+}
+
+fn plugin_error_response(err: PluginError) -> Response {
+    match err {
+        PluginError::NotFound(message) => {
+            (StatusCode::NOT_FOUND, Json(ApiMessage { ok: false, message })).into_response()
+        }
+        PluginError::BadRequest(message) => {
+            (StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message })).into_response()
+        }
+        PluginError::VerificationFailed(message) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+        PluginError::PermissionApprovalRequired {
+            plugin_id,
+            target_version,
+            diff,
+        } => (
+            StatusCode::CONFLICT,
+            Json(PluginActionResponse {
+                ok: false,
+                plugin_id,
+                action: "update".to_string(),
+                version: Some(target_version),
+                sha256_short: None,
+                verified_ed25519: true,
+                message: "Explicit approval required for newly requested plugin permissions"
+                    .to_string(),
+                permission_diff: Some(diff),
+            }),
+        )
+            .into_response(),
+        PluginError::Internal(message) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+    }
+}
+
+async fn plugins_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PluginStatusView>>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.plugins.list_plugins()))
+}
+
+async fn plugins_install_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<PluginInstallBody>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let version = body.and_then(|b| b.0.version);
+    match state.plugins.install_plugin(&id, version.as_deref()) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_update_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<PluginUpdateBody>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let approve = body.map(|b| b.0.approve_permission_diff).unwrap_or(false);
+    match state.plugins.update_plugin(&id, approve) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_rollback_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.plugins.rollback_plugin(&id) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_toggle_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<PluginToggleBody>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let enabled = body.and_then(|b| b.0.enabled);
+    match state.plugins.toggle_plugin(&id, enabled) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_restart_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.plugins.restart_plugin(&id) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_uninstall_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.plugins.uninstall_plugin(&id) {
+        Ok(resp) => Ok(Json(resp).into_response()),
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_ui_asset_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path((id, version, asset_path)): Path<(String, String, String)>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.plugins.read_ui_asset(&id, &version, &asset_path) {
+        Ok((bytes, mime)) => {
+            let mut res = (StatusCode::OK, bytes).into_response();
+            if let Ok(ct) = HeaderValue::from_str(&mime) {
+                res.headers_mut().insert(header::CONTENT_TYPE, ct);
+            }
+            res.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+            Ok(res)
+        }
+        Err(err) => Ok(plugin_error_response(err)),
     }
 }

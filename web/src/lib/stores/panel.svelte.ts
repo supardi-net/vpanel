@@ -3,12 +3,19 @@ import {
 	fetchLiveAuthMe,
 	fetchLiveCronJobs,
 	fetchLiveFirewall,
+	fetchLivePlugins,
 	fetchLiveServices,
 	fetchLiveSystemSummary,
+	installLivePlugin,
 	logoutLive,
 	probeLiveBackend,
 	resolveLiveApiBase,
-	runLiveServiceAction
+	restartLivePlugin,
+	rollbackLivePlugin,
+	runLiveServiceAction,
+	toggleLivePlugin,
+	uninstallLivePlugin,
+	updateLivePlugin
 } from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
@@ -597,25 +604,49 @@ class PanelStore {
 	}
 
 	private async hydrateLiveDaemon(base: string, version: string) {
-		const [summary, liveServices, liveFirewall, liveCron] = await Promise.all([
+		const [summary, liveServices, liveFirewall, liveCron, livePlugins] = await Promise.all([
 			fetchLiveSystemSummary(base),
 			fetchLiveServices(base, 40),
 			fetchLiveFirewall(base),
-			fetchLiveCronJobs(base)
+			fetchLiveCronJobs(base),
+			fetchLivePlugins(base)
 		]);
 
 		if (summary) {
-			this.updateServer('srv-jkt-01', (srv) => ({
-				...srv,
-				agentVersion: version,
-				system: summary,
-				settings: { ...srv.settings, hostname: summary.hostname },
-				...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
-				...(liveFirewall && liveFirewall.rules.length > 0
-					? { firewallRules: liveFirewall.rules }
-					: {}),
-				...(liveCron && liveCron.length > 0 ? { cronJobs: liveCron } : {})
-			}));
+			this.updateServer('srv-jkt-01', (srv) => {
+				const livePluginMap = new Map((livePlugins ?? []).map((p) => [p.id, p]));
+				const syncedPlugins =
+					livePlugins && livePlugins.length > 0
+						? srv.plugins.map((p) => {
+								const lp = livePluginMap.get(p.id);
+								if (!lp) return p;
+								return {
+									...p,
+									status: lp.status,
+									enabled: lp.enabled,
+									version: lp.version,
+									latestVersion: lp.latestVersion,
+									previousVersion: lp.previousVersion,
+									installedAt: lp.installedAt,
+									progress: lp.status === 'installed' ? 100 : 0,
+									verified: lp.verified
+								};
+							})
+						: srv.plugins;
+
+				return {
+					...srv,
+					agentVersion: version,
+					system: summary,
+					plugins: syncedPlugins,
+					settings: { ...srv.settings, hostname: summary.hostname },
+					...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
+					...(liveFirewall && liveFirewall.rules.length > 0
+						? { firewallRules: liveFirewall.rules }
+						: {}),
+					...(liveCron && liveCron.length > 0 ? { cronJobs: liveCron } : {})
+				};
+			});
 		}
 
 		this.liveWs?.close();
@@ -851,20 +882,46 @@ class PanelStore {
 			}
 		];
 
-		for (const step of stages) {
+		let installedVersion = target.latestVersion;
+		let verifiedNote = 'Now available in the Sidebar & Dashboard widgets.';
+
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
 			this.patchPlugin(serverId, id, {
-				status: step.status,
-				progress: step.progress,
-				statusText: step.text
+				status: 'downloading',
+				progress: 45,
+				statusText: 'Verifying Ed25519 signature & SHA-256 on vpaneld...'
 			});
-			await new Promise((r) => setTimeout(r, step.delay));
+			const liveRes = await installLivePlugin(this.liveApiBase, id);
+			if (!liveRes || !liveRes.ok) {
+				this.patchPlugin(serverId, id, {
+					status: 'available',
+					progress: 0,
+					statusText: undefined
+				});
+				toastStore.push(`Failed to install ${target.name}`, {
+					description: liveRes?.message ?? 'vpaneld plugin installation rejected',
+					tone: 'danger'
+				});
+				return;
+			}
+			installedVersion = liveRes.version ?? target.version;
+			verifiedNote = `Ed25519 + SHA-256 (${liveRes.sha256Short ?? 'verified'}) extracted atomically.`;
+		} else {
+			for (const step of stages) {
+				this.patchPlugin(serverId, id, {
+					status: step.status,
+					progress: step.progress,
+					statusText: step.text
+				});
+				await new Promise((r) => setTimeout(r, step.delay));
+			}
 		}
 
 		this.patchPlugin(serverId, id, {
 			status: 'installed',
 			enabled: true,
 			progress: 100,
-			version: target.latestVersion,
+			version: installedVersion,
 			installedAt: nowFull(),
 			statusText: undefined
 		});
@@ -873,12 +930,12 @@ class PanelStore {
 		this.logActivity(
 			serverId,
 			'plugin',
-			`Plugin ${target.name} v${target.latestVersion} installed and enabled`,
+			`Plugin ${target.name} v${installedVersion} installed and enabled`,
 			'ok'
 		);
 		this.persist();
 		toastStore.push(`${target.name} installed`, {
-			description: 'Now available in the Sidebar & Dashboard widgets.',
+			description: verifiedNote,
 			tone: 'ok'
 		});
 	}
@@ -920,13 +977,34 @@ class PanelStore {
 			}
 		];
 
-		for (const step of stages) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
 			this.patchPlugin(serverId, id, {
 				status: 'updating',
-				progress: step.progress,
-				statusText: step.text
+				progress: 55,
+				statusText: `Verifying Ed25519 signature & atomic symlink switch to v${nextVersion}...`
 			});
-			await new Promise((r) => setTimeout(r, step.delay));
+			const liveRes = await updateLivePlugin(this.liveApiBase, id, true);
+			if (!liveRes || !liveRes.ok) {
+				this.patchPlugin(serverId, id, {
+					status: 'installed',
+					progress: 100,
+					statusText: undefined
+				});
+				toastStore.push(`Update failed for ${target.name}`, {
+					description: liveRes?.message ?? 'vpaneld rejected plugin update',
+					tone: 'danger'
+				});
+				return;
+			}
+		} else {
+			for (const step of stages) {
+				this.patchPlugin(serverId, id, {
+					status: 'updating',
+					progress: step.progress,
+					statusText: step.text
+				});
+				await new Promise((r) => setTimeout(r, step.delay));
+			}
 		}
 
 		// Merge any newly approved permissions into the plugin manifest
@@ -976,19 +1054,40 @@ class PanelStore {
 		const rolledBackFrom = target.version;
 		const restoreVersion = target.previousVersion;
 
-		this.patchPlugin(serverId, id, {
-			status: 'updating',
-			progress: 45,
-			statusText: `Switching current symlink → releases/v${restoreVersion}...`
-		});
-		await new Promise((r) => setTimeout(r, 320));
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+			this.patchPlugin(serverId, id, {
+				status: 'updating',
+				progress: 60,
+				statusText: `Atomically reverting current symlink → releases/${restoreVersion}...`
+			});
+			const liveRes = await rollbackLivePlugin(this.liveApiBase, id);
+			if (!liveRes || !liveRes.ok) {
+				this.patchPlugin(serverId, id, {
+					status: 'installed',
+					progress: 100,
+					statusText: undefined
+				});
+				toastStore.push(`Rollback failed for ${target.shortName}`, {
+					description: liveRes?.message ?? 'vpaneld could not rollback plugin',
+					tone: 'danger'
+				});
+				return;
+			}
+		} else {
+			this.patchPlugin(serverId, id, {
+				status: 'updating',
+				progress: 45,
+				statusText: `Switching current symlink → releases/v${restoreVersion}...`
+			});
+			await new Promise((r) => setTimeout(r, 320));
 
-		this.patchPlugin(serverId, id, {
-			status: 'updating',
-			progress: 85,
-			statusText: `Restoring snapshot & verifying IPC healthcheck...`
-		});
-		await new Promise((r) => setTimeout(r, 260));
+			this.patchPlugin(serverId, id, {
+				status: 'updating',
+				progress: 85,
+				statusText: `Restoring snapshot & verifying IPC healthcheck...`
+			});
+			await new Promise((r) => setTimeout(r, 260));
+		}
 
 		this.patchPlugin(serverId, id, {
 			status: 'installed',
@@ -1016,6 +1115,9 @@ class PanelStore {
 		if (!target || target.status !== 'installed') return;
 
 		const nextEnabled = !target.enabled;
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+			void toggleLivePlugin(this.liveApiBase, id, nextEnabled);
+		}
 		this.patchPlugin(serverId, id, { enabled: nextEnabled });
 
 		this.updateServer(serverId, (srv) => ({
@@ -1052,7 +1154,11 @@ class PanelStore {
 		if (!target || target.status !== 'installed' || !target.enabled) return;
 
 		this.restartingPluginId = id;
-		await new Promise((r) => setTimeout(r, 420));
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+			await restartLivePlugin(this.liveApiBase, id);
+		} else {
+			await new Promise((r) => setTimeout(r, 420));
+		}
 
 		this.updateServer(serverId, (srv) => ({
 			...srv,
@@ -1096,7 +1202,23 @@ class PanelStore {
 			progress: 50,
 			statusText: 'Stopping services & removing package files...'
 		});
-		await new Promise((r) => setTimeout(r, 520));
+		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+			const liveRes = await uninstallLivePlugin(this.liveApiBase, id);
+			if (!liveRes || !liveRes.ok) {
+				this.patchPlugin(serverId, id, {
+					status: 'installed',
+					progress: 100,
+					statusText: undefined
+				});
+				toastStore.push(`Uninstall failed for ${target.name}`, {
+					description: liveRes?.message ?? 'vpaneld could not remove plugin',
+					tone: 'danger'
+				});
+				return;
+			}
+		} else {
+			await new Promise((r) => setTimeout(r, 520));
+		}
 
 		this.patchPlugin(serverId, id, {
 			status: 'available',

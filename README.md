@@ -13,7 +13,7 @@
 | **Icons** | `@lucide/svelte` | Aktif |
 | **Backend Core (Phase 2A & 2B)** | Rust Workspace (`vpanel-core`, `vpaneld` + `rust-embed` + Fleet Proxy, `vpanel-agent` headless 0 KB UI) | Phase 2 (Selesai — v0.2.0) |
 | **Real Linux APIs** | Auth Argon2id/TOTP + `HttpOnly` Cookie, PTY Terminal WS, Systemd, Safe Files, Firewall, Cron | Aktif |
-| **Plugin Runtime (Phase 3)** | Signed Plugin Bundles (`.vpkg`: `plugin.toml` + `bin/` + `ui/entry.js`) | Berikutnya |
+| **Plugin Runtime (Phase 3)** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256, Permission Diff Guard, Atomic Symlink Update & Rollback, Versioned UI Asset Server) | Phase 3 (Selesai — v0.3.0) |
 
 ## Struktur Repositori
 

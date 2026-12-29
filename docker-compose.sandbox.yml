@@ -30,6 +30,7 @@ services:
       VPANEL_PORTAL_ADDR: "0.0.0.0:2083"
       VPANEL_REGION: "Jakarta Primary (Docker)"
       VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+      VPANEL_PLUGINS_DIR: "/srv/vpanel-sandbox/plugins"
       VPANEL_REQUIRE_AUTH: "true"
       VPANEL_ADMIN_USER: "supardi"
       VPANEL_ADMIN_PASSWORD: "vpanel-sandbox"
@@ -53,6 +54,7 @@ services:
       VPANEL_AGENT_TOKEN: "sandbox-sg-token-2026"
       VPANEL_REGION: "Singapore Edge (Headless)"
       VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+      VPANEL_PLUGINS_DIR: "/srv/vpanel-sandbox/plugins"
     cap_add:
       - NET_ADMIN
     networks:
@@ -71,6 +73,7 @@ services:
       VPANEL_AGENT_TOKEN: "sandbox-eu-token-2026"
       VPANEL_REGION: "Frankfurt DB (Headless)"
       VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+      VPANEL_PLUGINS_DIR: "/srv/vpanel-sandbox/plugins"
     cap_add:
       - NET_ADMIN
     networks:

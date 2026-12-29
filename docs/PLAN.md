@@ -11,8 +11,8 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI standalone hingga
 | **Phase 1 & 1.5** | WebUI Enterprise Lengkap (Core + 11 Plugin + Security Center + Customer Portal) | `v0.1.x` | Selesai |
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, `vpaneld` Dual-Port + `rust-embed`, `vpanel-agent` Headless 0 KB UI) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
 | **Phase 2B** | Real Linux Core APIs (Auth Argon2id/TOTP + HttpOnly Cookie, PTY Terminal, Systemd, Safe Files, Firewall, Cron, Multi-Node Fleet Proxy) | `v0.2.0` | Selesai |
-| **Phase 3** | Plugin Engine, Downloader, Registry & Sandbox/Permissions | `v0.3.0` | Berikutnya |
-| **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Direncanakan |
+| **Phase 3** | Plugin Engine, Signed `.vpkg` Registry (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback | `v0.3.0` | Selesai |
+| **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Berikutnya |
 | **Phase 5** | Hardening Keamanan, Multi-Node, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
 
 ---
@@ -70,16 +70,15 @@ Tujuan: Membangun **2 binary Rust ultra-ringan**:
 
 ---
 
-## Phase 3: Plugin Engine & Registry (`v0.3.0`)
+## Phase 3: Plugin Engine & Registry (`v0.3.0` — Selesai)
 
-Tujuan: Mengaktifkan ekosistem plugin dinamis yang benar-benar bisa diunduh dan dipasang tanpa memperbesar binary core.
+Tujuan: Mengaktifkan ekosistem plugin dinamis yang benar-benar bisa diunduh, diverifikasi secara kriptografi, dan dipasang tanpa memperbesar binary core.
 
-- Definisi & validasi manifest `plugin.toml` + verifikasi tanda tangan kriptografi (Ed25519 / SHA-256).
-- Downloader dengan progres real-time (SSE/WS) ke WebUI.
-- Plugin runtime host:
-  - **Service/Binary Plugins**: Sidecar process atau gRPC/Unix Domain Socket IPC dengan isolasi systemd unit + dedicated user.
-  - **WASM Plugins** *(opsional untuk ekstensi ringan)*: Wasmtime component model.
-- UI Extension Loader: Plugin menyertakan bundle UI (ES Module / Web Component / schema-driven UI) yang dimuat oleh `/plugins/[id]` dan slot Dashboard.
+- [x] Definisi & parser manifest `plugin.toml` (`sdk_api = 1`) + verifikasi integritas **SHA-256** & tanda tangan **Ed25519** (`ed25519-dalek`) pada arsip `.vpkg` dengan proteksi anti-zip-slip / path-traversal.
+- [x] Registry `.vpkg` bertanda tangan (`PluginEngine` di `crates/vpanel-core/src/plugins.rs`, aktif di `vpaneld` & headless `vpanel-agent`).
+- [x] **Permission Diff Guard** (HTTP `409 Conflict` jika update meminta path/port/unit baru tanpa persetujuan eksplisit) + anti-downgrade Semver.
+- [x] **Atomic Symlink Releases & 1-Click Rollback** (`installed/<id>/releases/<ver>/` + swap atomic `current -> releases/<ver>`).
+- [x] **Versioned UI Asset Server** (`/api/v1/plugins/{id}/assets/{version}/{*path}` dengan `Cache-Control: immutable`) & sinkronisasi penuh dengan WebUI Plugin Store.
 
 ---
 

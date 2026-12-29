@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use axum::{routing::get, Json, Router};
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 use vpanel_core::{
-    build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector, SafeFs,
+    build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
+    PluginEngine, SafeFs,
 };
 
 use crate::embed::{admin_spa_fallback, customer_portal_fallback, ui_is_compiled};
@@ -12,6 +13,7 @@ use crate::fleet::{build_fleet_router, FleetState};
 pub fn build_admin_router(
     collector: MetricsCollector,
     files_root: PathBuf,
+    plugins_dir: PathBuf,
     auth: AuthManager,
     headless: bool,
 ) -> Router {
@@ -19,6 +21,7 @@ pub fn build_admin_router(
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
+        plugins: PluginEngine::init(plugins_dir),
         auth: Some(auth.clone()),
         server_name: "vpaneld".to_string(),
         role: if ui_active {
@@ -89,9 +92,10 @@ mod tests {
 
     #[tokio::test]
     async fn admin_router_serves_core_apis_and_auth_cookie_flow() {
-        let collector = MetricsCollector::new("Test", "0.2.0-test");
+        let collector = MetricsCollector::new("Test", "0.3.0-test");
         let auth = AuthManager::new("supardi", "test-pass", None, true);
-        let app = build_admin_router(collector, std::env::temp_dir(), auth, false);
+        let plugins_dir = std::env::temp_dir().join("vpanel-routes-test-plugins");
+        let app = build_admin_router(collector, std::env::temp_dir(), plugins_dir.clone(), auth, false);
 
         // Health stays accessible
         let health_res = app
@@ -167,6 +171,7 @@ mod tests {
             "/api/v1/files",
             "/api/v1/firewall",
             "/api/v1/cron",
+            "/api/v1/plugins",
             "/api/v1/fleet/nodes",
         ] {
             let res = app
@@ -182,6 +187,67 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK, "failed URI: {uri}");
         }
+
+        // Phase 3: Install -> Permission Diff Conflict (409) -> Approved Atomic Update (200) -> Rollback (200)
+        let install_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/plugins/mail-suite/install")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(install_res.status(), StatusCode::OK);
+
+        let update_blocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/plugins/mail-suite/update")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"approvePermissionDiff":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_blocked.status(), StatusCode::CONFLICT);
+
+        let update_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/plugins/mail-suite/update")
+                    .header(header::COOKIE, &cookie_pair)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"approvePermissionDiff":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_ok.status(), StatusCode::OK);
+
+        let rollback_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/plugins/mail-suite/rollback")
+                    .header(header::COOKIE, &cookie_pair)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rollback_ok.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&plugins_dir);
     }
 
     #[tokio::test]

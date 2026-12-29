@@ -16,6 +16,21 @@ fn default_files_root() -> PathBuf {
     PathBuf::from("/")
 }
 
+fn default_plugins_dir() -> PathBuf {
+    if let Ok(val) = std::env::var("VPANEL_PLUGINS_DIR") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home).join(".local/share/vpanel/plugins");
+        }
+    }
+    PathBuf::from("/var/lib/vpanel/plugins")
+}
+
 #[derive(Debug, Clone)]
 pub struct ControlPlaneConfig {
     pub admin_addr: SocketAddr,
@@ -24,6 +39,7 @@ pub struct ControlPlaneConfig {
     pub region: String,
     pub metrics_interval_secs: u64,
     pub files_root: PathBuf,
+    pub plugins_dir: PathBuf,
     pub admin_username: String,
     pub admin_password: String,
     pub totp_secret: Option<String>,
@@ -93,6 +109,7 @@ impl ControlPlaneConfig {
             region,
             metrics_interval_secs,
             files_root: default_files_root(),
+            plugins_dir: default_plugins_dir(),
             admin_username,
             admin_password,
             totp_secret,
@@ -108,6 +125,7 @@ pub struct AgentConfig {
     pub region: String,
     pub metrics_interval_secs: u64,
     pub files_root: PathBuf,
+    pub plugins_dir: PathBuf,
 }
 
 impl AgentConfig {
@@ -136,6 +154,7 @@ impl AgentConfig {
             region,
             metrics_interval_secs,
             files_root: default_files_root(),
+            plugins_dir: default_plugins_dir(),
         }
     }
 }

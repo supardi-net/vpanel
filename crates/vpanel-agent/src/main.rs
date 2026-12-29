@@ -5,16 +5,20 @@ use tokio::net::TcpListener;
 use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vpanel_core::{build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, SafeFs};
+use vpanel_core::{
+    build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, PluginEngine, SafeFs,
+};
 
 pub fn build_agent_router(
     collector: MetricsCollector,
     files_root: PathBuf,
+    plugins_dir: PathBuf,
     auth_token: Option<String>,
 ) -> Router {
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
+        plugins: PluginEngine::init(plugins_dir),
         auth: None,
         server_name: "vpanel-agent".to_string(),
         role: "headless-agent".to_string(),
@@ -40,7 +44,12 @@ async fn main() {
     let collector = MetricsCollector::new(cfg.region.clone(), env!("CARGO_PKG_VERSION"));
     collector.spawn_background_ticker(cfg.metrics_interval_secs);
 
-    let app = build_agent_router(collector, cfg.files_root.clone(), cfg.auth_token.clone());
+    let app = build_agent_router(
+        collector,
+        cfg.files_root.clone(),
+        cfg.plugins_dir.clone(),
+        cfg.auth_token.clone(),
+    );
     let listener = TcpListener::bind(cfg.bind_addr)
         .await
         .unwrap_or_else(|e| panic!("failed to bind vpanel-agent on {}: {e}", cfg.bind_addr));
@@ -49,6 +58,7 @@ async fn main() {
         addr = %cfg.bind_addr,
         auth_token_required = cfg.auth_token.is_some(),
         files_root = %cfg.files_root.display(),
+        plugins_dir = %cfg.plugins_dir.display(),
         ui_embedded = false,
         version = env!("CARGO_PKG_VERSION"),
         "vpanel-agent (headless target VPS daemon, 0 KB WebUI) listening"
@@ -75,9 +85,11 @@ mod tests {
     #[tokio::test]
     async fn agent_enforces_bearer_token_and_never_serves_webui() {
         let collector = MetricsCollector::new("Edge Node", "0.2.0-agent");
+        let plugins_dir = std::env::temp_dir().join("vpanel-agent-test-plugins");
         let app = build_agent_router(
             collector,
             std::env::temp_dir(),
+            plugins_dir.clone(),
             Some("super-secret-node-token".to_string()),
         );
 
@@ -135,5 +147,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(root.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&plugins_dir);
     }
 }
