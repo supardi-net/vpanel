@@ -59,6 +59,27 @@ cargo build --release
 # Output: target/release/vpaneld & target/release/vpanel-agent
 ```
 
+## Uji Coba Multi-VPS Lokal dengan Docker Sandbox (Tanpa Sewa VPS)
+
+Ingin menguji `vpaneld` + 2 VPS target headless `vpanel-agent` (0 KB WebUI) secara realistis tanpa menyentuh OS laptop? Jalankan lab Docker 3-node:
+
+```bash
+# Jalankan 3-node demo server (vpanel-control :8443/:2083 + vpanel-edge-sg + vpanel-edge-eu)
+./scripts/demo-docker.sh up
+
+# Cek status & RAM container, lihat log, atau jalankan tes otomatis 3-node
+./scripts/demo-docker.sh status
+./scripts/demo-docker.sh test
+./scripts/demo-docker.sh down
+```
+
+Panduan lengkap tersedia di [docs/DOCKER_SANDBOX.md](docs/DOCKER_SANDBOX.md).
+
+Akses sandbox:
+- **Admin Control Plane**: `http://127.0.0.1:8443` (user: `supardi`, password: `vpanel-sandbox`)
+- **Customer Hosting Portal**: `http://127.0.0.1:2083` (terisolasi penuh dari Admin API)
+- **Target Edge Agents (0 KB UI, jaringan privat `vpanel-fleet`)**: `http://vpanel-edge-sg:9443` & `http://vpanel-edge-eu:9443`
+
 ## Menjalankan WebUI (Development)
 
 Pastikan Node.js 22+ dan `pnpm` sudah terpasang:

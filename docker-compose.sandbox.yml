@@ -1,0 +1,82 @@
+# ==============================================================================
+# vPanel Multi-VPS Docker Sandbox Lab (3 Nodes: 1 Control Plane + 2 Headless Agents)
+#
+# Quick start:
+#   docker compose -f docker-compose.sandbox.yml up -d --build
+#
+# Access:
+#   - Admin Control Plane : http://127.0.0.1:8443  (user: supardi / pass: vpanel-sandbox)
+#   - Customer Portal     : http://127.0.0.1:2083  (isolated — Admin APIs blocked)
+#   - Target Edge Agents  : private network `vpanel-fleet` only (0 KB WebUI, Bearer auth)
+#       * http://vpanel-edge-sg:9443 (token: sandbox-sg-token-2026)
+#       * http://vpanel-edge-eu:9443 (token: sandbox-eu-token-2026)
+# ==============================================================================
+
+services:
+  vpanel-control:
+    image: vpanel-control-sandbox:local
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+      target: control-plane
+    container_name: vpanel-control
+    hostname: vps-jkt-01
+    ports:
+      - "127.0.0.1:8443:8443"
+      - "127.0.0.1:2083:2083"
+    environment:
+      RUST_LOG: info
+      VPANEL_ADMIN_ADDR: "0.0.0.0:8443"
+      VPANEL_PORTAL_ADDR: "0.0.0.0:2083"
+      VPANEL_REGION: "Jakarta Primary (Docker)"
+      VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+      VPANEL_REQUIRE_AUTH: "true"
+      VPANEL_ADMIN_USER: "supardi"
+      VPANEL_ADMIN_PASSWORD: "vpanel-sandbox"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - vpanel-fleet
+    restart: unless-stopped
+
+  vpanel-edge-sg:
+    image: vpanel-agent-sandbox:local
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+      target: headless-agent
+    container_name: vpanel-edge-sg
+    hostname: vps-sg-edge-02
+    environment:
+      RUST_LOG: info
+      VPANEL_AGENT_ADDR: "0.0.0.0:9443"
+      VPANEL_AGENT_TOKEN: "sandbox-sg-token-2026"
+      VPANEL_REGION: "Singapore Edge (Headless)"
+      VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - vpanel-fleet
+    restart: unless-stopped
+
+  vpanel-edge-eu:
+    image: vpanel-agent-sandbox:local
+    depends_on:
+      - vpanel-edge-sg
+    container_name: vpanel-edge-eu
+    hostname: vps-fra-db-03
+    environment:
+      RUST_LOG: info
+      VPANEL_AGENT_ADDR: "0.0.0.0:9443"
+      VPANEL_AGENT_TOKEN: "sandbox-eu-token-2026"
+      VPANEL_REGION: "Frankfurt DB (Headless)"
+      VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
+    cap_add:
+      - NET_ADMIN
+    networks:
+      - vpanel-fleet
+    restart: unless-stopped
+
+networks:
+  vpanel-fleet:
+    driver: bridge

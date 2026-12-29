@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Multi-VPS Docker Sandbox Lab (`docker-compose.sandbox.yml`, `deploy/docker/`, `scripts/test-sandbox.sh`)**:
+  - Multi-stage `Dockerfile` (`node:22-bookworm-slim` → `rust:1-bookworm` → `debian:bookworm-slim`) dengan 2 target image terpisah (`control-plane` & `headless-agent` 0 KB UI) yang 100% bebas masalah kompatibilitas glibc antar distro.
+  - Lab 3-node lokal (`vpanel-control` di `:8443`/`:2083` + 2 node headless `vpanel-edge-sg` & `vpanel-edge-eu` di jaringan privat `vpanel-fleet`) lengkap dengan seed sandbox `/srv/vpanel-sandbox`, `crontab`, `ufw`, healthcheck, dan skrip verifikasi otomatis `scripts/test-sandbox.sh`.
 - **Phase 2B — Real Linux Core APIs & Multi-Node Fleet Proxy (`v0.2.0`)**:
   - **Auth & Session (`crates/vpanel-core/src/auth.rs`)**: Autentikasi Argon2id nyata + token sesi HMAC-SHA256 dalam cookie `HttpOnly; SameSite=Lax` (`vpanel_session`) + verifikasi **RFC 6238 6-digit 2FA TOTP** (`/api/v1/auth/login`, `/logout`, `/me`, `/sessions`).
   - **Real Linux PTY WebSocket Terminal (`crates/vpanel-core/src/terminal.rs`)**: PTY asli berbasis `portable-pty` di-bridge secara asinkron ke `/ws/v1/terminal` (mendukung input interaktif, resize terminal, dan Ctrl+C) serta terhubung otomatis di halaman WebUI `/terminal` saat mode Live Daemon aktif.
