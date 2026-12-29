@@ -39,6 +39,7 @@ export const FolderPlus = MockIcon;
 export const Forward = MockIcon;
 export const Globe = MockIcon;
 export const HardDrive = MockIcon;
+export const Inbox = MockIcon;
 export const Info = MockIcon;
 export const KeyRound = MockIcon;
 export const Languages = MockIcon;

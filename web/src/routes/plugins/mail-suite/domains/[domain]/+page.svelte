@@ -1,0 +1,761 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
+	import { t } from '#lib/i18n/index.svelte';
+	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import {
+		ArrowLeft,
+		CheckCircle2,
+		Copy,
+		Forward,
+		KeyRound,
+		Mail,
+		Plus,
+		Power,
+		RefreshCw,
+		Save,
+		ShieldCheck,
+		SlidersHorizontal,
+		Trash2
+	} from '@lucide/svelte';
+
+	const domainParam = $derived(decodeURIComponent(page.params.domain ?? ''));
+	const mailDomain = $derived(
+		panelStore.mail.domains.find((d) => d.domain === domainParam) ?? null
+	);
+
+	let activeTab = $state<'mailboxes' | 'aliases' | 'dns' | 'policy'>('mailboxes');
+
+	$effect(() => {
+		const tabQuery = page.url.searchParams.get('tab');
+		if (
+			tabQuery === 'mailboxes' ||
+			tabQuery === 'aliases' ||
+			tabQuery === 'dns' ||
+			tabQuery === 'policy'
+		) {
+			activeTab = tabQuery;
+		}
+	});
+
+	const mailboxes = $derived(
+		panelStore.mail.mailboxes.filter((m) => m.domain === domainParam)
+	);
+	const aliases = $derived(
+		panelStore.mail.aliases.filter((a) => a.domain === domainParam)
+	);
+
+	// Modals
+	let addMailboxOpen = $state(false);
+	let addAliasOpen = $state(false);
+	let clientSetupEmail = $state<string | null>(null);
+
+	// Mailbox form (auto-scoped to current domain!)
+	let mbLocalPart = $state('');
+	let mbPassword = $state('');
+	let mbQuotaGb = $state(5);
+
+	// Alias form (auto-scoped to current domain!)
+	let alLocalPart = $state('');
+	let alDestination = $state('');
+
+	// Domain Policy form
+	let policyQuotaGb = $state(5);
+	let policyMaxMailboxes = $state(25);
+	let policyRateLimit = $state(150);
+	let policyCatchAll = $state(false);
+
+	$effect(() => {
+		if (mailDomain) {
+			policyQuotaGb = mailDomain.defaultQuotaGb;
+			policyMaxMailboxes = mailDomain.maxMailboxes;
+			policyRateLimit = mailDomain.rateLimitPerHour;
+			policyCatchAll = mailDomain.catchAll;
+		}
+	});
+
+	const dnsPassedCount = $derived.by(() => {
+		if (!mailDomain) return 0;
+		const v = mailDomain.dnsVerified;
+		return [v.mx, v.spf, v.dkim, v.dmarc].filter(Boolean).length;
+	});
+
+	function openAddMailbox() {
+		mbLocalPart = '';
+		mbPassword = '';
+		mbQuotaGb = mailDomain?.defaultQuotaGb ?? 5;
+		addMailboxOpen = true;
+	}
+
+	function generateStrongPassword() {
+		const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
+		let out = '';
+		for (let i = 0; i < 16; i++) {
+			out += chars[Math.floor(Math.random() * chars.length)];
+		}
+		mbPassword = out;
+	}
+
+	function handleAddMailbox(e: SubmitEvent) {
+		e.preventDefault();
+		if (!mailDomain || !mbLocalPart.trim()) return;
+		panelStore.addMailMailbox({
+			localPart: mbLocalPart,
+			domain: mailDomain.domain,
+			quotaGb: mbQuotaGb
+		});
+		addMailboxOpen = false;
+	}
+
+	function handleAddAlias(e: SubmitEvent) {
+		e.preventDefault();
+		if (!mailDomain || !alLocalPart.trim() || !alDestination.trim()) return;
+		panelStore.addMailAlias({
+			localPart: alLocalPart,
+			domain: mailDomain.domain,
+			destination: alDestination
+		});
+		alLocalPart = '';
+		alDestination = '';
+		addAliasOpen = false;
+	}
+
+	function handleSavePolicy(e: SubmitEvent) {
+		e.preventDefault();
+		if (!mailDomain) return;
+		panelStore.updateMailDomainPolicy(mailDomain.id, {
+			defaultQuotaGb: Number(policyQuotaGb) || 5,
+			maxMailboxes: Number(policyMaxMailboxes) || 25,
+			rateLimitPerHour: Number(policyRateLimit) || 100,
+			catchAll: policyCatchAll
+		});
+	}
+
+	async function handleDeleteDomain() {
+		if (!mailDomain) return;
+		panelStore.removeMailDomain(mailDomain.id);
+		await goto('/plugins/mail-suite');
+	}
+
+	async function copyText(val: string, label: string) {
+		try {
+			await navigator.clipboard.writeText(val);
+			toastStore.push(`${label} copied`, { tone: 'ok' });
+		} catch {
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
+		}
+	}
+</script>
+
+{#if !mailDomain}
+	<div class="vp-card flex flex-col items-center justify-center p-10 text-center">
+		<h3 class="text-sm font-semibold">Mail domain not found</h3>
+		<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+			Domain <code class="font-mono">{domainParam}</code> is not configured on this server.
+		</p>
+		<a href="/plugins/mail-suite" class="vp-btn vp-btn-primary mt-4">
+			<ArrowLeft size={14} />
+			Back to Mail Domains
+		</a>
+	</div>
+{:else}
+	<div class="space-y-5">
+		<!-- Breadcrumb + Domain Banner -->
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+			<div class="space-y-1">
+				<div class="flex items-center gap-2 text-xs" style="color: var(--text-muted);">
+					<a href="/plugins/mail-suite" class="inline-flex items-center gap-1 hover:underline">
+						<ArrowLeft size={13} />
+						Domains
+					</a>
+					<span>/</span>
+					<span class="font-mono" style="color: var(--text-primary);">{mailDomain.domain}</span>
+				</div>
+				<div class="flex flex-wrap items-center gap-2">
+					<h3 class="font-mono text-base font-semibold">{mailDomain.domain}</h3>
+					{#if mailDomain.status === 'active'}
+						<Badge tone="ok" dot>Active</Badge>
+					{:else}
+						<Badge tone="warn" dot>Pending DNS</Badge>
+					{/if}
+					<Badge tone={dnsPassedCount === 4 ? 'ok' : 'warn'}>
+						DNS {dnsPassedCount}/4 Verified
+					</Badge>
+				</div>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				{#if activeTab === 'mailboxes'}
+					<button type="button" class="vp-btn vp-btn-primary" onclick={openAddMailbox}>
+						<Plus size={14} />
+						Add Mailbox
+					</button>
+				{:else if activeTab === 'aliases'}
+					<button type="button" class="vp-btn vp-btn-primary" onclick={() => (addAliasOpen = true)}>
+						<Plus size={14} />
+						Add Alias
+					</button>
+				{:else if activeTab === 'dns'}
+					<button
+						type="button"
+						class="vp-btn vp-btn-primary"
+						onclick={() => panelStore.verifyMailDomainDns(mailDomain.id)}
+					>
+						<CheckCircle2 size={14} />
+						Verify DNS Records
+					</button>
+				{/if}
+			</div>
+		</div>
+
+		<!-- Beginner-Friendly DNS Callout when incomplete -->
+		{#if dnsPassedCount < 4 && activeTab !== 'dns'}
+			<div
+				class="flex flex-col justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:flex-row sm:items-center"
+				style="background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 30%, transparent);"
+			>
+				<div>
+					<p class="font-semibold" style="color: var(--warn);">
+						Complete DNS setup ({dnsPassedCount}/4 records verified)
+					</p>
+					<p class="mt-0.5" style="color: var(--text-secondary);">
+						Copy your MX, SPF, DKIM, and DMARC records so emails don’t land in spam folders.
+					</p>
+				</div>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary shrink-0 self-start sm:self-auto"
+					onclick={() => (activeTab = 'dns')}
+				>
+					Open DNS Guide →
+				</button>
+			</div>
+		{/if}
+
+		<!-- Per-Domain Focused Tabs -->
+		<div
+			class="inline-flex flex-wrap rounded-lg border p-0.5 text-xs"
+			style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+			role="tablist"
+			aria-label="Domain sections"
+		>
+			{#each [
+				{ id: 'mailboxes', label: `Mailboxes (${mailboxes.length})`, icon: Mail },
+				{ id: 'aliases', label: `Aliases (${aliases.length})`, icon: Forward },
+				{ id: 'dns', label: `DNS & DKIM (${dnsPassedCount}/4)`, icon: ShieldCheck },
+				{ id: 'policy', label: 'Domain Policy', icon: SlidersHorizontal }
+			] as tab (tab.id)}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === tab.id}
+					onclick={() => (activeTab = tab.id as typeof activeTab)}
+					class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors"
+					style={activeTab === tab.id
+						? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+						: 'color: var(--text-secondary);'}
+				>
+					<tab.icon size={13} />
+					<span>{tab.label}</span>
+				</button>
+			{/each}
+		</div>
+
+		<!-- TAB 1: MAILBOXES (SCOPED TO THIS DOMAIN) -->
+		{#if activeTab === 'mailboxes'}
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div tabindex="0" role="region" aria-label="Domain mailboxes" class="vp-table-wrapper">
+				<table class="vp-table">
+					<thead>
+						<tr>
+							<th>Mailbox</th>
+							<th>Storage Usage</th>
+							<th>Status</th>
+							<th class="text-right">{t('common.actions')}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#if mailboxes.length === 0}
+							<tr>
+								<td colspan="4" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+									No mailboxes yet for <span class="font-mono">{mailDomain.domain}</span>. Click
+									<strong>Add Mailbox</strong> above to create one.
+								</td>
+							</tr>
+						{:else}
+							{#each mailboxes as mb (mb.id)}
+								<tr>
+									<th scope="row" class="font-mono text-xs">{mb.address}</th>
+									<td>
+										<div class="w-40 space-y-1">
+											<div class="flex justify-between font-mono text-[11px]" style="color: var(--text-secondary);">
+												<span>
+													{mb.usedMb >= 1024 ? `${(mb.usedMb / 1024).toFixed(2)} GB` : `${mb.usedMb} MB`}
+												</span>
+												<span>{mb.quotaGb} GB</span>
+											</div>
+											<div class="h-1.5 w-full overflow-hidden rounded-full" style="background: var(--bg-surface-subtle);">
+												<div
+													class="h-full rounded-full"
+													style="width: {Math.min(100, Math.max(3, (mb.usedMb / (mb.quotaGb * 1024)) * 100))}%; background: var(--accent);"
+												></div>
+											</div>
+										</div>
+									</td>
+									<td>
+										{#if mb.status === 'active'}
+											<Badge tone="ok" dot>Active</Badge>
+										{:else}
+											<Badge tone="warn" dot>Suspended</Badge>
+										{/if}
+									</td>
+									<td>
+										<div class="flex items-center justify-end gap-1">
+											<button
+												type="button"
+												class="vp-btn vp-btn-secondary px-2 py-1 text-xs"
+												onclick={() => (clientSetupEmail = mb.address)}
+											>
+												Client Setup
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label="Toggle {mb.address}"
+												onclick={() => panelStore.toggleMailMailboxStatus(mb.id)}
+											>
+												<Power size={14} />
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label="Delete {mb.address}"
+												onclick={() => panelStore.removeMailMailbox(mb.id)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
+									</td>
+								</tr>
+							{/each}
+						{/if}
+					</tbody>
+				</table>
+			</div>
+
+		<!-- TAB 2: ALIASES -->
+		{:else if activeTab === 'aliases'}
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+			<div tabindex="0" role="region" aria-label="Domain aliases" class="vp-table-wrapper">
+				<table class="vp-table">
+					<thead>
+						<tr>
+							<th>Alias</th>
+							<th>Forwards To</th>
+							<th>Status</th>
+							<th class="text-right">{t('common.actions')}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{#if aliases.length === 0}
+							<tr>
+								<td colspan="4" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+									No forwarding aliases for <span class="font-mono">{mailDomain.domain}</span>.
+								</td>
+							</tr>
+						{:else}
+							{#each aliases as al (al.id)}
+								<tr>
+									<th scope="row" class="font-mono text-xs">{al.source}</th>
+									<td class="font-mono text-xs" style="color: var(--text-secondary);">
+										{al.destination}
+									</td>
+									<td><Badge tone="ok" dot>Active</Badge></td>
+									<td>
+										<div class="flex justify-end">
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label="Delete alias {al.source}"
+												onclick={() => panelStore.removeMailAlias(al.id)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
+									</td>
+								</tr>
+							{/each}
+						{/if}
+					</tbody>
+				</table>
+			</div>
+
+		<!-- TAB 3: DNS & DKIM DELIVERABILITY -->
+		{:else if activeTab === 'dns'}
+			<div class="space-y-4">
+				<div class="vp-card p-4">
+					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+						<div>
+							<h4 class="text-sm font-semibold">DKIM Key Management</h4>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Selector <code class="font-mono font-semibold">{mailDomain.dkimSelector}</code> ·
+								RSA <code class="font-mono font-semibold">{mailDomain.dkimBits}-bit</code>. Rotate
+								periodically for enterprise compliance.
+							</p>
+						</div>
+						<div class="flex items-center gap-2">
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary"
+								onclick={() => panelStore.rotateMailDomainDkim(mailDomain.id, 2048)}
+							>
+								<RefreshCw size={13} />
+								Rotate 2048-bit
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary"
+								onclick={() => panelStore.rotateMailDomainDkim(mailDomain.id, 4096)}
+							>
+								<KeyRound size={13} />
+								Rotate 4096-bit
+							</button>
+						</div>
+					</div>
+				</div>
+
+				<div class="space-y-2.5 text-xs">
+					{#each [
+						{
+							type: 'MX',
+							host: '@',
+							value: `10 mail.${mailDomain.domain}`,
+							ok: mailDomain.dnsVerified.mx,
+							help: 'Routes incoming emails for your domain to this VPS.'
+						},
+						{
+							type: 'A',
+							host: 'mail',
+							value: panelStore.system.ipv4,
+							ok: mailDomain.dnsVerified.mx,
+							help: 'Points mail hostname to this server IPv4 address.'
+						},
+						{
+							type: 'TXT (SPF)',
+							host: '@',
+							value: `v=spf1 mx ip4:${panelStore.system.ipv4} -all`,
+							ok: mailDomain.dnsVerified.spf,
+							help: 'Authorizes only this server IP to send email for this domain.'
+						},
+						{
+							type: 'TXT (DKIM)',
+							host: `${mailDomain.dkimSelector}._domainkey`,
+							value: mailDomain.dkimPublicKey,
+							ok: mailDomain.dnsVerified.dkim,
+							help: 'Cryptographically signs every outgoing email to prevent spoofing.'
+						},
+						{
+							type: 'TXT (DMARC)',
+							host: '_dmarc',
+							value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${mailDomain.domain}`,
+							ok: mailDomain.dnsVerified.dmarc,
+							help: 'Tells Gmail/Outlook to quarantine spoofed emails failing SPF/DKIM.'
+						}
+					] as rec (rec.type)}
+						<div class="vp-card space-y-2 p-4">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<div class="flex items-center gap-2">
+									<span class="font-mono font-semibold">{rec.type}</span>
+									<span class="font-mono" style="color: var(--text-muted);">
+										Host: {rec.host}
+									</span>
+								</div>
+								<div class="flex items-center gap-1.5">
+									<Badge tone={rec.ok ? 'ok' : 'warn'}>{rec.ok ? 'Verified' : 'Pending'}</Badge>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+										onclick={() => void copyText(rec.value, rec.type)}
+									>
+										<Copy size={12} />
+										Copy
+									</button>
+								</div>
+							</div>
+							<code
+								class="block overflow-x-auto rounded-lg px-3 py-2 font-mono text-[11px]"
+								style="background: var(--bg-surface-subtle); color: var(--text-primary);"
+							>
+								{rec.value}
+							</code>
+							<p class="text-[11px]" style="color: var(--text-muted);">{rec.help}</p>
+						</div>
+					{/each}
+				</div>
+			</div>
+
+		<!-- TAB 4: DOMAIN POLICY & LIMITS -->
+		{:else}
+			<div class="space-y-5">
+				<form onsubmit={handleSavePolicy} class="vp-card space-y-4 p-5">
+					<div>
+						<h4 class="text-sm font-semibold">Domain Quota & Rate Limits</h4>
+						<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+							Protect IP reputation by capping outbound volume per domain.
+						</p>
+					</div>
+
+					<div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+						<label class="block space-y-1.5 text-xs font-medium">
+							<span>Default Quota (GB)</span>
+							<input
+								type="number"
+								min="1"
+								max="500"
+								bind:value={policyQuotaGb}
+								class="vp-input w-full font-mono"
+							/>
+						</label>
+						<label class="block space-y-1.5 text-xs font-medium">
+							<span>Max Mailboxes</span>
+							<input
+								type="number"
+								min="1"
+								max="1000"
+								bind:value={policyMaxMailboxes}
+								class="vp-input w-full font-mono"
+							/>
+						</label>
+						<label class="block space-y-1.5 text-xs font-medium">
+							<span>Outbound Limit / Hour</span>
+							<input
+								type="number"
+								min="10"
+								max="10000"
+								bind:value={policyRateLimit}
+								class="vp-input w-full font-mono"
+							/>
+						</label>
+					</div>
+
+					<label class="flex items-start gap-2.5 pt-1 text-xs">
+						<input
+							type="checkbox"
+							bind:checked={policyCatchAll}
+							class="mt-0.5 size-4 accent-indigo-500"
+						/>
+						<span>
+							<strong class="block font-medium">Enable Catch-All Routing</strong>
+							<span style="color: var(--text-secondary);">
+								Accept mail sent to unknown usernames on {mailDomain.domain}.
+							</span>
+						</span>
+					</label>
+
+					<div class="flex justify-end pt-2">
+						<button type="submit" class="vp-btn vp-btn-primary">
+							<Save size={14} />
+							Save Domain Policy
+						</button>
+					</div>
+				</form>
+
+				<section class="vp-card flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+					<div>
+						<h4 class="text-sm font-semibold">Remove Mail Domain</h4>
+						<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+							Deletes <code class="font-mono">{mailDomain.domain}</code> along with its {mailboxes.length}
+							mailboxes and {aliases.length} aliases.
+						</p>
+					</div>
+					<button
+						type="button"
+						class="vp-btn vp-btn-danger shrink-0 self-start sm:self-auto"
+						onclick={() => void handleDeleteDomain()}
+					>
+						<Trash2 size={14} />
+						Delete Domain
+					</button>
+				</section>
+			</div>
+		{/if}
+	</div>
+
+	<!-- MODAL: Add Mailbox (locked to this domain!) -->
+	<Modal
+		open={addMailboxOpen}
+		title="Add Mailbox — {mailDomain.domain}"
+		subtitle="Automatically scoped to @{mailDomain.domain}."
+		onclose={() => (addMailboxOpen = false)}
+	>
+		<form id="domain-add-mailbox-form" onsubmit={handleAddMailbox} class="space-y-4">
+			<div class="space-y-1.5">
+				<span class="block text-xs font-medium">Email Address</span>
+				<div class="flex items-center">
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						type="text"
+						required
+						autofocus
+						bind:value={mbLocalPart}
+						placeholder="sales"
+						aria-label="Mailbox username"
+						class="vp-input min-w-0 flex-1 rounded-r-none font-mono"
+					/>
+					<span
+						class="rounded-r-lg border border-l-0 px-3 py-2 font-mono text-xs"
+						style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--text-secondary);"
+					>
+						@{mailDomain.domain}
+					</span>
+				</div>
+			</div>
+
+			<div class="space-y-1.5">
+				<div class="flex items-center justify-between text-xs">
+					<span class="font-medium">Password</span>
+					<button
+						type="button"
+						class="font-medium hover:underline"
+						style="color: var(--accent);"
+						onclick={generateStrongPassword}
+					>
+						Generate strong password
+					</button>
+				</div>
+				<input
+					type="text"
+					required
+					bind:value={mbPassword}
+					placeholder="Click Generate or enter strong password"
+					aria-label="Initial Password"
+					class="vp-input w-full font-mono"
+				/>
+			</div>
+
+			<label class="block max-w-[12rem] space-y-1.5 text-xs font-medium">
+				<span>Storage Quota (GB)</span>
+				<input
+					type="number"
+					min="1"
+					max="500"
+					bind:value={mbQuotaGb}
+					class="vp-input w-full font-mono"
+				/>
+			</label>
+		</form>
+
+		{#snippet footer()}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => (addMailboxOpen = false)}
+			>
+				{t('common.cancel')}
+			</button>
+			<button type="submit" form="domain-add-mailbox-form" class="vp-btn vp-btn-primary">
+				<Plus size={14} />
+				Create Mailbox
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- MODAL: Add Alias -->
+	<Modal
+		open={addAliasOpen}
+		title="Add Alias — {mailDomain.domain}"
+		subtitle="Forward incoming mail to any internal or external address."
+		onclose={() => (addAliasOpen = false)}
+	>
+		<form id="domain-add-alias-form" onsubmit={handleAddAlias} class="space-y-4">
+			<div class="space-y-1.5">
+				<span class="block text-xs font-medium">Source Alias</span>
+				<div class="flex items-center">
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						type="text"
+						required
+						autofocus
+						bind:value={alLocalPart}
+						placeholder="support"
+						aria-label="Alias username"
+						class="vp-input min-w-0 flex-1 rounded-r-none font-mono"
+					/>
+					<span
+						class="rounded-r-lg border border-l-0 px-3 py-2 font-mono text-xs"
+						style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--text-secondary);"
+					>
+						@{mailDomain.domain}
+					</span>
+				</div>
+			</div>
+
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>Forward Destination</span>
+				<input
+					type="email"
+					required
+					bind:value={alDestination}
+					placeholder="admin@{mailDomain.domain}"
+					class="vp-input w-full font-mono"
+				/>
+			</label>
+		</form>
+
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addAliasOpen = false)}>
+				{t('common.cancel')}
+			</button>
+			<button type="submit" form="domain-add-alias-form" class="vp-btn vp-btn-primary">
+				<Plus size={14} />
+				Save Alias
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- MODAL: Beginner-Friendly Mail Client Setup (IMAP/SMTP) -->
+	<Modal
+		open={clientSetupEmail !== null}
+		title="Mail Client Setup (IMAP / SMTP)"
+		subtitle="Use these settings in Apple Mail, Outlook, Thunderbird, or Gmail."
+		onclose={() => (clientSetupEmail = null)}
+	>
+		{#if clientSetupEmail}
+			<div class="space-y-3 text-xs">
+				<div class="vp-card-subtle divide-y" style="border-color: var(--border-subtle);">
+					<div class="flex justify-between p-3">
+						<span style="color: var(--text-secondary);">Username</span>
+						<span class="font-mono font-semibold">{clientSetupEmail}</span>
+					</div>
+					<div class="flex justify-between p-3">
+						<span style="color: var(--text-secondary);">Incoming IMAP Server</span>
+						<span class="font-mono font-semibold">mail.{mailDomain.domain} : 993 (SSL/TLS)</span>
+					</div>
+					<div class="flex justify-between p-3">
+						<span style="color: var(--text-secondary);">Outgoing SMTP Server</span>
+						<span class="font-mono font-semibold">mail.{mailDomain.domain} : 587 (STARTTLS)</span>
+					</div>
+					<div class="flex justify-between p-3">
+						<span style="color: var(--text-secondary);">Alternative SMTPS</span>
+						<span class="font-mono font-semibold">mail.{mailDomain.domain} : 465 (SSL/TLS)</span>
+					</div>
+				</div>
+			</div>
+		{/if}
+
+		{#snippet footer()}
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary"
+				onclick={() => (clientSetupEmail = null)}
+			>
+				Done
+			</button>
+		{/snippet}
+	</Modal>
+{/if}

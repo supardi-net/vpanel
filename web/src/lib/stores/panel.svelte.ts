@@ -6,9 +6,11 @@ import type {
 	FirewallRule,
 	LiveMetrics,
 	MailAlias,
+	MailAntiSpamConfig,
 	MailDomain,
 	MailMailbox,
 	MailServerData,
+	MailSmtpConfig,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
@@ -21,7 +23,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v5';
+const STORAGE_KEY = 'vpanel:mock-state:v6';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -624,8 +626,10 @@ class PanelStore {
 			domain: clean,
 			defaultQuotaGb: Math.max(1, Number(input.defaultQuotaGb) || 5),
 			maxMailboxes: Math.max(1, Number(input.maxMailboxes) || 25),
+			rateLimitPerHour: 150,
 			catchAll: input.catchAll,
 			dkimSelector: 'vp2026',
+			dkimBits: 2048,
 			dkimPublicKey: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A${rand}...QIDAQAB`,
 			dnsVerified: { mx: false, spf: false, dkim: false, dmarc: false },
 			status: 'pending-dns',
@@ -763,6 +767,99 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('Alias removed', { tone: 'info' });
+	}
+
+	updateMailDomainPolicy(
+		domainId: string,
+		patch: Partial<Pick<MailDomain, 'defaultQuotaGb' | 'maxMailboxes' | 'rateLimitPerHour' | 'catchAll'>>
+	) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				domains: srv.mail.domains.map((d) => (d.id === domainId ? { ...d, ...patch } : d))
+			}
+		}));
+		this.persist();
+		toastStore.push('Domain policy saved', { tone: 'ok' });
+	}
+
+	rotateMailDomainDkim(domainId: string, bits: 2048 | 4096 = 2048) {
+		const target = this.mail.domains.find((d) => d.id === domainId);
+		if (!target) return;
+		const rand = btoa(`${target.domain}-${Date.now()}`).replace(/=/g, '').slice(0, 32);
+		const selector = `vp${new Date().getFullYear()}${String(Math.floor(Math.random() * 90) + 10)}`;
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				domains: srv.mail.domains.map((d) =>
+					d.id === domainId
+						? {
+								...d,
+								dkimBits: bits,
+								dkimSelector: selector,
+								dkimPublicKey: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A${rand}...QIDAQAB`,
+								dnsVerified: { ...d.dnsVerified, dkim: false }
+							}
+						: d
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`DKIM key rotated (${bits}-bit)`, {
+			description: `Update DNS TXT record for ${selector}._domainkey.${target.domain}`,
+			tone: 'warn'
+		});
+	}
+
+	flushMailQueue() {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				queue: [],
+				logs: [
+					{
+						id: `ml-${Date.now()}`,
+						timestamp: `${nowHHMM()}:00`,
+						service: 'postfix' as const,
+						level: 'info' as const,
+						message: 'Postfix queue flushed — all deferred messages delivered or cleared.'
+					},
+					...srv.mail.logs
+				].slice(0, 30)
+			}
+		}));
+		this.persist();
+		toastStore.push('Mail queue flushed', { tone: 'ok' });
+	}
+
+	deleteMailQueueItem(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, queue: srv.mail.queue.filter((q) => q.id !== id) }
+		}));
+		this.persist();
+		toastStore.push(`Removed queue item ${id}`, { tone: 'info' });
+	}
+
+	updateMailAntiSpam(patch: Partial<MailAntiSpamConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, antiSpam: { ...srv.mail.antiSpam, ...patch } }
+		}));
+		this.persist();
+		toastStore.push('Anti-spam policy updated', { tone: 'ok' });
+	}
+
+	updateMailSmtp(patch: Partial<MailSmtpConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, smtp: { ...srv.mail.smtp, ...patch } }
+		}));
+		this.persist();
+		toastStore.push('SMTP & security settings saved', { tone: 'ok' });
 	}
 
 	private syncPluginSideEffects(serverId: string, plugin: PluginManifest) {

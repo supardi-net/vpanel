@@ -113,30 +113,39 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByRole('button', { name: /^Restart$/i }).click();
 		await expect(page.getByRole('status').first()).toContainText(/restarted/i);
 
-		// Standard Mail Server UI Flow: 1. Add independent Mail Domain -> DNS Records -> 2. Create Mailbox under that domain
+		// Enterprise Mail Server Flow: 1. Add Mail Domain -> Auto drill-down into /domains/mailtest.id -> Verify DNS -> Add Mailbox
 		await page.getByRole('button', { name: /Add Mail Domain/i }).click();
 		const addDomainDialog = page.locator('dialog[open]');
 		await expect(addDomainDialog).toBeVisible();
 		await addDomainDialog.getByPlaceholder('company.com').fill('mailtest.id');
-		await addDomainDialog.getByRole('button', { name: /Add Mail Domain & Generate DKIM/i }).click();
+		await addDomainDialog.getByRole('button', { name: /Add Domain & Setup DNS/i }).click();
 
-		// DNS Records modal opens automatically for the new domain -> Verify DNS & close
-		const dnsDialog = page.locator('dialog[open]');
-		await expect(dnsDialog).toContainText('DNS Records — mailtest.id');
-		await dnsDialog.getByRole('button', { name: /Verify DNS Records/i }).click();
-		await dnsDialog.getByRole('button', { name: 'Close', exact: true }).click();
-		await expect(page.getByRole('rowheader', { name: 'mailtest.id' })).toBeVisible();
+		// Automatically navigated into per-domain drill-down page with DNS & DKIM tab
+		await expect(page).toHaveURL(/\/plugins\/mail-suite\/domains\/mailtest\.id/);
+		await expect(page.getByText('DKIM Key Management')).toBeVisible();
+		await page.getByRole('button', { name: /Verify DNS Records/i }).click();
+		await expect(page.getByText('DNS 4/4 Verified')).toBeVisible();
 
-		// Switch to Tab 2 (Mailboxes) and create a mailbox under mailtest.id
-		await page.getByRole('tab', { name: /2\. Mailboxes/i }).click();
+		// Switch to Mailboxes tab inside mailtest.id (auto-scoped to @mailtest.id!)
+		await page.getByRole('tab', { name: /Mailboxes/i }).click();
 		await page.getByRole('button', { name: /Add Mailbox/i }).click();
 		const addMailboxDialog = page.locator('dialog[open]');
 		await expect(addMailboxDialog).toBeVisible();
 		await addMailboxDialog.getByLabel('Mailbox username').fill('sales');
-		await addMailboxDialog.getByLabel('Mail domain').selectOption('mailtest.id');
 		await addMailboxDialog.getByLabel('Initial Password').fill('Sup3rSecr3t!');
 		await addMailboxDialog.getByRole('button', { name: /Create Mailbox/i }).click();
 		await expect(page.getByRole('rowheader', { name: 'sales@mailtest.id' })).toBeVisible();
+
+		// Verify left-side global Mail Server sub-routes load cleanly
+		const mailNav = page.getByRole('navigation', { name: 'Mail server navigation' });
+		await mailNav.getByRole('link', { name: /Anti-Spam/i }).click();
+		await expect(page.getByText('Rspamd Anti-Spam & Malware Protection')).toBeVisible();
+		await mailNav.getByRole('link', { name: /SMTP & Security/i }).click();
+		await expect(page.getByText('Transport Security & Protocol Limits')).toBeVisible();
+		await mailNav.getByRole('link', { name: /Mail Queue/i }).click();
+		await expect(page.getByText('Postfix Mail Queue')).toBeVisible();
+		await mailNav.getByRole('link', { name: /Mail Logs/i }).click();
+		await expect(page.getByText('Mail Server Logs')).toBeVisible();
 
 		await page.goto('/');
 		await expect(page.getByRole('link', { name: /Mail Server/i }).first()).toBeVisible();

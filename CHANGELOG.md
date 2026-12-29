@@ -11,7 +11,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 - **Multilingual i18n (`web/src/lib/i18n/`)**: Dukungan multibahasa type-safe dengan **English (`en`)** sebagai bahasa default utama dan **Bahasa Indonesia (`id`)**, tersinkron ke `<html lang>` & `localStorage`.
 - **Categorized Settings Routes**: Memisahkan pengaturan ke sub-route dengan navigasi kategori di kiri (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`) dan menjaga Topbar tetap minimalis (tanpa shortcut plugin update atau language switcher di navbar).
 - **UI Testing Suite**: Unit & component testing cepat menggunakan **Vitest + `@testing-library/svelte` + `happy-dom`** (`pnpm test`) serta E2E browser testing headless menggunakan **Playwright** (`pnpm test:e2e`).
-- **Mini Icon-Rail Sidebar & Loading Skeletons**: Toggle sidebar desktop kini menyusut menjadi mini icon-rail (`w-16`) lengkap dengan tooltip, serta menambahkan komponen shimmer `Skeleton` & `PageSkeleton` yang muncul saat berpindah VPS node.
+- **Enterprise Mail Server Suite (`/plugins/mail-suite/*`)**: Refactor penuh ke arsitektur sub-navigasi kiri (*Domains*, *Mail Queue*, *Anti-Spam / Rspamd*, *SMTP & Security / Relay*, *Mail Logs*) + halaman drill-down per-domain (`/plugins/mail-suite/domains/[domain]`) yang terpisah dari Nginx dengan *Mailboxes* + panduan *Client Setup (IMAP/SMTP)*, *Aliases*, *DNS & DKIM Key Rotation (2048/4096-bit)*, dan *Domain Rate Limits*.
+- **Plugin Workspace Modals & Restart**: Modal `<dialog>` berbasis schema untuk menambah resource di seluruh plugin serta tombol **Restart** service plugin di header workspace.
+- **Mini Icon-Rail Sidebar & Loading Skeletons**: Toggle sidebar desktop kini menyusut menjadi mini icon-rail (`w-16`) lengkap dengan floating hover tooltip, serta menambahkan komponen shimmer `Skeleton` & `PageSkeleton` yang muncul saat berpindah VPS node.
 - **All-In-One Showcase Node**: Menambahkan node demo ke-4 (`allinone-jkt-04.vpanel.dev`) dengan seluruh 8 plugin terpasang & aktif.
 
 ### Fixed

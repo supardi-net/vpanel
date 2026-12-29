@@ -242,8 +242,10 @@ export interface MailDomain {
 	domain: string;
 	defaultQuotaGb: number;
 	maxMailboxes: number;
+	rateLimitPerHour: number;
 	catchAll: boolean;
 	dkimSelector: string;
+	dkimBits: 2048 | 4096;
 	dkimPublicKey: string;
 	dnsVerified: {
 		mx: boolean;
@@ -274,11 +276,57 @@ export interface MailAlias {
 	enabled: boolean;
 }
 
+export interface MailQueueItem {
+	id: string;
+	sender: string;
+	recipient: string;
+	sizeKb: number;
+	status: 'deferred' | 'active' | 'hold';
+	reason: string;
+	queuedAt: string;
+}
+
+export interface MailAntiSpamConfig {
+	preset: 'standard' | 'strict' | 'custom';
+	rspamdEnabled: boolean;
+	greylisting: boolean;
+	clamavEnabled: boolean;
+	addHeaderScore: number;
+	rejectScore: number;
+	allowlist: string[];
+	blocklist: string[];
+}
+
+export interface MailSmtpConfig {
+	enforceTls13: boolean;
+	submissionPort587: boolean;
+	smtpsPort465: boolean;
+	imapsPort993: boolean;
+	mtaStsEnabled: boolean;
+	maxMessageSizeMb: number;
+	globalRateLimitPerHour: number;
+	relayEnabled: boolean;
+	relayHost: string;
+	relayPort: number;
+	relayUsername: string;
+}
+
+export interface MailLogEntry {
+	id: string;
+	timestamp: string;
+	service: 'postfix' | 'dovecot' | 'rspamd';
+	level: 'info' | 'warn' | 'error';
+	message: string;
+}
+
 export interface MailServerData {
 	domains: MailDomain[];
 	mailboxes: MailMailbox[];
 	aliases: MailAlias[];
-	queueCount: number;
+	queue: MailQueueItem[];
+	antiSpam: MailAntiSpamConfig;
+	smtp: MailSmtpConfig;
+	logs: MailLogEntry[];
 	spamBlockedPercent: number;
 	sent24h: number;
 }

@@ -1497,9 +1497,12 @@ export const INITIAL_MAIL_DATA: MailServerData = {
 			domain: 'vpanel.dev',
 			defaultQuotaGb: 5,
 			maxMailboxes: 50,
+			rateLimitPerHour: 200,
 			catchAll: false,
 			dkimSelector: 'vp2026',
-			dkimPublicKey: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7xK9mN2p...QIDAQAB',
+			dkimBits: 2048,
+			dkimPublicKey:
+				'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7xK9mN2p...QIDAQAB',
 			dnsVerified: { mx: true, spf: true, dkim: true, dmarc: true },
 			status: 'active',
 			createdAt: '2026-12-12'
@@ -1509,9 +1512,12 @@ export const INITIAL_MAIL_DATA: MailServerData = {
 			domain: 'acme.id',
 			defaultQuotaGb: 5,
 			maxMailboxes: 25,
+			rateLimitPerHour: 120,
 			catchAll: true,
 			dkimSelector: 'vp2026',
-			dkimPublicKey: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9pL4zR8v...QIDAQAB',
+			dkimBits: 2048,
+			dkimPublicKey:
+				'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9pL4zR8v...QIDAQAB',
 			dnsVerified: { mx: true, spf: true, dkim: true, dmarc: false },
 			status: 'active',
 			createdAt: '2026-12-19'
@@ -1565,7 +1571,70 @@ export const INITIAL_MAIL_DATA: MailServerData = {
 			enabled: true
 		}
 	],
-	queueCount: 0,
+	queue: [
+		{
+			id: 'Q9F42A1B',
+			sender: 'noreply@vpanel.dev',
+			recipient: 'webhook@legacy-client.example',
+			sizeKb: 42,
+			status: 'deferred',
+			reason: '451 4.7.1 Greylisted, please retry in 5 minutes',
+			queuedAt: '11:41'
+		}
+	],
+	antiSpam: {
+		preset: 'standard',
+		rspamdEnabled: true,
+		greylisting: true,
+		clamavEnabled: false,
+		addHeaderScore: 6.0,
+		rejectScore: 15.0,
+		allowlist: ['trusted-partner.com', '10.0.0.0/8'],
+		blocklist: ['spam-relay.bad', '185.220.101.0/24']
+	},
+	smtp: {
+		enforceTls13: true,
+		submissionPort587: true,
+		smtpsPort465: true,
+		imapsPort993: true,
+		mtaStsEnabled: true,
+		maxMessageSizeMb: 25,
+		globalRateLimitPerHour: 500,
+		relayEnabled: false,
+		relayHost: 'email-smtp.ap-southeast-1.amazonaws.com',
+		relayPort: 587,
+		relayUsername: ''
+	},
+	logs: [
+		{
+			id: 'ml-1',
+			timestamp: '11:46:12',
+			service: 'postfix',
+			level: 'info',
+			message: '250 2.0.0 Ok: queued as A83C12 (admin@vpanel.dev -> ops@client.io, TLSv1.3)'
+		},
+		{
+			id: 'ml-2',
+			timestamp: '11:44:50',
+			service: 'rspamd',
+			level: 'warn',
+			message: 'Rejected message from 193.142.146.35 (score 18.4 / 15.0, R_SPF_FAIL, BAYES_SPAM)'
+		},
+		{
+			id: 'ml-3',
+			timestamp: '11:43:09',
+			service: 'dovecot',
+			level: 'info',
+			message: 'imap-login: Login user=<admin@vpanel.dev>, method=PLAIN, TLSv1.3'
+		},
+		{
+			id: 'ml-4',
+			timestamp: '11:41:02',
+			service: 'postfix',
+			level: 'warn',
+			message: 'Q9F42A1B deferred: host mx.legacy-client.example said 451 4.7.1 Greylisted'
+		}
+	],
 	spamBlockedPercent: 98.4,
 	sent24h: 1284
 };
@@ -1647,11 +1716,11 @@ export function createBlankServerNode(input: {
 		},
 		plugins: buildPluginSet([]),
 		mail: {
+			...structuredClone(INITIAL_MAIL_DATA),
 			domains: [],
 			mailboxes: [],
 			aliases: [],
-			queueCount: 0,
-			spamBlockedPercent: 99.0,
+			queue: [],
 			sent24h: 0
 		},
 		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
