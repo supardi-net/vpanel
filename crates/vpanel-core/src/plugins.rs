@@ -1159,6 +1159,7 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
     let bin_name = match plugin_id {
         "nginx-proxy" => "vpanel-plugin-nginx",
         "docker-engine" => "vpanel-plugin-docker",
+        "postgres-db" => "vpanel-plugin-postgres",
         _ => return None,
     };
 

@@ -206,4 +206,39 @@ echo "$GOOD_SIG_RES" | grep -q '"httpStatus":200'
 curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/webhooks/deploy | grep -q 'deadbee'
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/webhooks/deploy/$WH_ID" >/dev/null
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER) + ENTERPRISE OPS TESTS PASSED!"
+echo ">>> 11. Verifying Phase 4 Official Sidecar Plugin #3 (vpanel-plugin-postgres via Unix Socket + Real PostgreSQL)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/postgres-db/install | grep -q '"verifiedEd25519":true'
+PG_HEALTH=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/health)
+echo "PostgreSQL Sidecar Health: $PG_HEALTH"
+echo "$PG_HEALTH" | grep -q '"pgConnected":true'
+
+# Self-Protection Guard must block dropping system database `postgres` and role `postgres` with HTTP 403
+PG_GUARD_DB=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/databases/postgres)
+PG_GUARD_ROLE=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/roles/postgres)
+echo "PostgreSQL Self-Protection Guard (drop postgres DB/role) -> HTTP $PG_GUARD_DB / $PG_GUARD_ROLE"
+test "$PG_GUARD_DB" = "403" && test "$PG_GUARD_ROLE" = "403"
+
+# Create real SCRAM-SHA-256 role + database with uuid-ossp & pg_trgm + real pg_dump + tuning conf
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"name":"vpanel_app","password":"sandbox_pg_pass_2026","createDb":false,"superuser":false,"connectionLimit":25}' \
+  http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/roles | grep -q '"name":"vpanel_app"'
+
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"name":"shop_sandbox","owner":"vpanel_app","encoding":"UTF8","extensions":["uuid-ossp","pg_trgm"]}' \
+  http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/databases | grep -q '"name":"shop_sandbox"'
+
+PG_DUMP=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"format":"custom"}' \
+  http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/databases/shop_sandbox/backup)
+echo "PostgreSQL Real pg_dump: $PG_DUMP"
+echo "$PG_DUMP" | grep -q 'shop_sandbox_'
+
+curl -sf -b "$COOKIE_JAR" -X PUT -H "Content-Type: application/json" \
+  -d '{"preset":"web-balanced","sharedBuffersMb":256,"listenAddress":"127.0.0.1","sslRequired":true}' \
+  http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/tuning | grep -q '"sharedBuffersMb":256'
+
+# Clean up test database & role
+curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/databases/shop_sandbox | grep -q '"ok":true'
+curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/postgres-db/proxy/roles/vpanel_app | grep -q '"ok":true'
+
+echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER + POSTGRES) + ENTERPRISE OPS TESTS PASSED!"

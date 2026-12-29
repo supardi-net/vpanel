@@ -40,6 +40,7 @@ services:
       VPANEL_NGINX_CONF_DIR: "/etc/nginx/conf.d"
       VPANEL_NGINX_SITES_ROOT: "/srv/vpanel-sandbox/sites"
       VPANEL_NGINX_CERTS_DIR: "/etc/vpanel/certs"
+      VPANEL_PG_BACKUPS_DIR: "/srv/vpanel-sandbox/backups/postgres"
       VPANEL_REQUIRE_AUTH: "true"
       VPANEL_ADMIN_USER: "supardi"
       VPANEL_ADMIN_PASSWORD: "vpanel-sandbox"

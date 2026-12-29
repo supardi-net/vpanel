@@ -23,7 +23,7 @@
 | **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + `rust-embed` opsional, headless `vpanel-agent` 0 KB UI) | Selesai (`v0.2.0`) |
 | **Real Linux & Ops APIs** | Auth Argon2id + 2FA TOTP + cookie `HttpOnly` bertanda tangan, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Aktif |
 | **Signed `.vpkg` Plugin Engine** | Verifikasi Ed25519 + SHA-256, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, Rollback 1-Klik, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Selesai (`v0.3.0`) |
-| **Plugin Sidecar Resmi** | `vpanel-plugin-nginx` (vhost nyata, TLS 1.3/HSTS, WAF, `nginx -t` + auto-revert) & `vpanel-plugin-docker` (`/var/run/docker.sock` langsung, Self-Protection Guard, CIS Image Audit) | Berjalan (`v0.4.0` — 2/6 Aktif) |
+| **Plugin Sidecar Resmi** | `vpanel-plugin-nginx` (vhost nyata, TLS 1.3/HSTS, WAF), `vpanel-plugin-docker` (`/var/run/docker.sock` langsung, CIS Image Audit), & `vpanel-plugin-postgres` (PostgreSQL nyata: DB/Roles/SCRAM-SHA-256/`pg_dump`/tuning) | Berjalan (`v0.4.0` — 3/6 Aktif) |
 
 ---
 
@@ -53,7 +53,8 @@ vpanel/
     ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite, Fleet Proxy, Alerts/Mailer/HMAC Webhooks
     ├── vpanel-agent/             # Headless Target VPS Agent (0 KB WebUI, Bearer auth di :9443)
     ├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx nyata, TLS 1.3/HSTS, WAF & reload
-    └── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
+    ├── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
+    └── vpanel-plugin-postgres/   # Sidecar Resmi #3: PostgreSQL Studio nyata (DB, SCRAM Roles, pg_dump, tuning)
 ```
 
 ---

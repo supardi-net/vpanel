@@ -11,6 +11,7 @@ paths = [
 ]
 regexes = [
   '''sandbox-(sg|eu|us)-token-2026''',
+  '''sandbox_pg_pass_2026''',
   '''vpanel-sandbox''',
   '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
   '''change-me-to-a-strong-password''',

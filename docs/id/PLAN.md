@@ -14,7 +14,7 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI SvelteKit mandiri
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, Dual-Port `vpaneld` + `rust-embed`, Headless 0 KB UI `vpanel-agent`) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
 | **Phase 2B** | Real Linux Core APIs (Argon2id/TOTP + Cookie `HttpOnly`, PTY Terminal, Systemd, SafeFs, Firewall, Cron, Multi-Node Fleet Proxy, SQLite Persistence) | `v0.2.0` | Selesai |
 | **Phase 3** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & Rollback 1-Klik, Immutable UI Asset Server | `v0.3.0` | Selesai |
-| **Phase 4** | Plugin Sidecar Resmi Nyata (`vpanel-plugin-nginx` & `vpanel-plugin-docker`) + Enterprise Ops (Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC Deploy Webhooks) | `v0.4.0` | Berjalan (2/6 Sidecar Resmi Aktif) |
+| **Phase 4** | Plugin Sidecar Resmi Nyata (`vpanel-plugin-nginx`, `vpanel-plugin-docker`, `vpanel-plugin-postgres`) + Enterprise Ops (Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC Deploy Webhooks) | `v0.4.0` | Berjalan (3/6 Sidecar Resmi Aktif) |
 | **Phase 5** | Sisa Sidecar Resmi, Hardening Keamanan, mTLS Auto-Enroll, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
 
 ---
@@ -68,10 +68,10 @@ Tujuan: Membangun 2 binary Rust ultra-ringan:
 - [x] **SQLite Alert Channels & System Outbound SMTP Mailer (`/api/v1/alerts/*`, `/api/v1/mailer*`)**: Kanal notifikasi persisten (Telegram, WhatsApp WAHA/Meta/Fonnte, Discord, Slack, Email, SIEM) dengan uji kirim HTTP nyata + probe TCP/SMTP `EHLO` handshake nyata.
 - [x] **Signed Inbound CI/CD Deploy Webhooks (`/api/v1/webhooks/deploy/*`)**: Verifikasi **HMAC-SHA256 `X-Hub-Signature-256`** constant-time, delivery logs di SQLite, rotasi secret kriptografis, dan eksekusi sidecar nyata (reload Nginx / restart Docker).
 
-### Plugin Sidecar Resmi (2/6 Aktif)
+### Plugin Sidecar Resmi (3/6 Aktif)
 1. [x] **`vpanel-plugin-nginx`** (`crates/vpanel-plugin-nginx`) — Vhost Nginx nyata (`static`, `reverse-proxy`, `load-balancer`), TLS 1.3 + HTTP/2 + HSTS + 301 Force HTTPS, blokir bad-bot WAF, `nginx -t` + auto-revert, dan zero-downtime `nginx -s reload`.
 2. [x] **`vpanel-plugin-docker`** (`crates/vpanel-plugin-docker`) — Klien HTTP/1.1 langsung ke `/var/run/docker.sock` (container, stacks, images, volumes, deploy hardened, Self-Protection Guard `403`, decoder multiplexed logs, prune, dan CIS Image Security Audit).
-3. [ ] **`vpanel-plugin-postgres`** — PostgreSQL Server, Database, Role SCRAM-SHA-256, `pg_hba.conf`, & SQL Dumps.
+3. [x] **`vpanel-plugin-postgres`** (`crates/vpanel-plugin-postgres`) — Manajemen PostgreSQL nyata via Unix Domain Socket (database, ekstensi `uuid-ossp`/`pg_trgm`, role SCRAM-SHA-256, Self-Protection Guard `403`, backup `pg_dump` nyata, `pg_hba.conf`, & `99-vpanel-tuning.conf` + `pg_reload_conf()`).
 4. [ ] **`vpanel-plugin-mail`** — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC, Webmail SSO).
 5. [ ] **`vpanel-plugin-backup`** — Incremental Backup terenkripsi client-side (Restic) ke S3 / Cloudflare R2 / Backblaze B2 / SFTP.
 6. [ ] **`vpanel-plugin-dns`** — Authoritative DNS (PowerDNS / Bind9), CRUD Zone, dan DNSSEC ECDSA P-256.

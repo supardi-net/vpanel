@@ -69,4 +69,13 @@ EOF
   fi
 fi
 
+# Start local PostgreSQL cluster inside the sandbox container (if installed)
+if command -v pg_ctlcluster >/dev/null 2>&1; then
+  PG_VER=$(pg_lsclusters -h 2>/dev/null | awk 'NR==1{print $1}')
+  PG_NAME=$(pg_lsclusters -h 2>/dev/null | awk 'NR==1{print $2}')
+  if [[ -n "${PG_VER:-}" && -n "${PG_NAME:-}" ]]; then
+    pg_ctlcluster "$PG_VER" "$PG_NAME" start >/dev/null 2>&1 || true
+  fi
+fi
+
 exec /usr/local/bin/vpaneld "$@"

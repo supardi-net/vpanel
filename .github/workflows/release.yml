@@ -84,7 +84,8 @@ jobs:
             -p vpaneld \
             -p vpanel-agent \
             -p vpanel-plugin-nginx \
-            -p vpanel-plugin-docker
+            -p vpanel-plugin-docker \
+            -p vpanel-plugin-postgres
 
       - name: Package release tarballs
         env:
@@ -96,6 +97,7 @@ jobs:
           cp target/release/vpaneld dist/control/
           cp target/release/vpanel-plugin-nginx dist/control/
           cp target/release/vpanel-plugin-docker dist/control/
+          cp target/release/vpanel-plugin-postgres dist/control/
           cp deploy/systemd/vpaneld.service dist/control/
           cp .env.example dist/control/
           tar -C dist/control -czf "dist/vpaneld-linux-${ARCH}.tar.gz" .

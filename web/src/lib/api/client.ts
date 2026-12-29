@@ -12,6 +12,12 @@ import type {
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
+	PgBackupSnapshot,
+	PgDatabase,
+	PgHbaRule,
+	PgRole,
+	PgTuningConfig,
+	PostgresData,
 	SystemMailerConfig,
 	SystemService,
 	SystemSummary,
@@ -1389,5 +1395,234 @@ export async function deleteLiveDeployWebhook(base: string, id: string): Promise
 		return res.ok;
 	} catch {
 		return false;
+	}
+}
+
+// ---------- Phase 4: Official Sidecar Plugin #3 (`vpanel-plugin-postgres`) ----------
+
+export async function fetchLivePostgresState(
+	base: string,
+	nodeId?: string
+): Promise<PostgresData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PostgresData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLivePgDatabase(
+	base: string,
+	payload: { name: string; owner: string; encoding: string; extensions: string[] },
+	nodeId?: string
+): Promise<{ ok: true; database: PgDatabase } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/databases`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<PgDatabase> & { message?: string };
+		if (res.ok && data.name) {
+			return { ok: true, database: data as PgDatabase };
+		}
+		return { ok: false, message: data.message ?? `PostgreSQL rejected database (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-postgres sidecar' };
+	}
+}
+
+export async function dropLivePgDatabase(
+	base: string,
+	name: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/databases/${encodeURIComponent(name)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Dropped database ${name}` : `Drop failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error dropping PostgreSQL database' };
+	}
+}
+
+export async function toggleLivePgExtension(
+	base: string,
+	dbName: string,
+	extension: string,
+	enabled: boolean,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/databases/${encodeURIComponent(dbName)}/extensions`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ extension, enabled })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Updated extension ${extension}` : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating PostgreSQL extension' };
+	}
+}
+
+export async function createLivePgBackup(
+	base: string,
+	dbName: string,
+	format: 'custom' | 'sql.gz',
+	nodeId?: string
+): Promise<{ ok: true; snapshot: PgBackupSnapshot } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/databases/${encodeURIComponent(dbName)}/backup`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ format })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<PgBackupSnapshot> & {
+			message?: string;
+		};
+		if (res.ok && data.filename) {
+			return { ok: true, snapshot: data as PgBackupSnapshot };
+		}
+		return { ok: false, message: data.message ?? `pg_dump failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error running pg_dump' };
+	}
+}
+
+export async function createLivePgRole(
+	base: string,
+	payload: {
+		name: string;
+		password?: string;
+		createDb: boolean;
+		superuser: boolean;
+		connectionLimit: number;
+	},
+	nodeId?: string
+): Promise<{ ok: true; role: PgRole } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/roles`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<PgRole> & { message?: string };
+		if (res.ok && data.name) {
+			return { ok: true, role: data as PgRole };
+		}
+		return { ok: false, message: data.message ?? `Create role failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-postgres sidecar' };
+	}
+}
+
+export async function dropLivePgRole(
+	base: string,
+	name: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/roles/${encodeURIComponent(name)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Dropped role ${name}` : `Drop failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error dropping PostgreSQL role' };
+	}
+}
+
+export async function addLivePgHbaRule(
+	base: string,
+	rule: Omit<PgHbaRule, 'id'>,
+	nodeId?: string
+): Promise<PgHbaRule | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/hba`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(rule)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PgHbaRule;
+	} catch {
+		return null;
+	}
+}
+
+export async function deleteLivePgHbaRule(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/hba/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function updateLivePgTuning(
+	base: string,
+	patch: Partial<PgTuningConfig>,
+	nodeId?: string
+): Promise<PgTuningConfig | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/postgres-db/proxy/tuning`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PgTuningConfig;
+	} catch {
+		return null;
 	}
 }

@@ -6,6 +6,7 @@ members = [
     "crates/vpanel-agent",
     "crates/vpanel-plugin-nginx",
     "crates/vpanel-plugin-docker",
+    "crates/vpanel-plugin-postgres",
 ]
 
 [workspace.package]

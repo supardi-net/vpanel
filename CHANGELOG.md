@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Phase 4 — Official Plugin Sidecar #3: `vpanel-plugin-postgres` (Real PostgreSQL Studio via Unix Socket)**:
+  - **`crates/vpanel-plugin-postgres`**: Sidecar Rust mandiri di balik Unix Domain Socket untuk mengelola PostgreSQL nyata (buat/hapus database, kelola ekstensi `uuid-ossp`/`pg_trgm`, buat/hapus role **SCRAM-SHA-256** dengan connection limit, eksekusi backup **`pg_dump`** asli ke disk, kelola aturan `pg_hba.conf`, dan tulis/reload `conf.d/99-vpanel-tuning.conf`), lengkap dengan validasi anti-SQL-injection ketat serta **Self-Protection Guard (`HTTP 403`)** yang melarang penghapusan database/role sistem `postgres`.
+  - **Bundling `.vpkg`, Docker Sandbox PostgreSQL 15 & WebUI Live**: Otomatis dikemas ke `vpanel-plugin-postgres` di `.vpkg` Engine, `release.yml`, `scripts/install.sh`, dan Docker Sandbox (PostgreSQL 15 + `postgresql-contrib`), tersambung langsung ke `/plugins/postgres-db/*`, serta terverifikasi di Step 11 `scripts/test-sandbox.sh`.
 - **GitHub Actions CI/CD, Automated Release Binaries (`amd64` + `arm64`), & One-Line VPS Installer (`systemd`)**:
   - **CI Workflow (`.github/workflows/ci.yml`)**: Otomatis menjalankan `pnpm check` + Vitest + Playwright E2E + `pnpm build`, `cargo test --workspace` + `--no-default-features` + `bash -n`, serta **10-tahap 3-Node Docker Sandbox E2E** di setiap push/PR ke `main`.
   - **Release Workflow (`.github/workflows/release.yml`)**: Membangun binary optimal (`opt-level="z"`, LTO, stripped) untuk **`linux-amd64` & `linux-arm64`**, mengemas `vpaneld` (+ sidecar Nginx/Docker + unit `systemd`) & `vpanel-agent` (0 KB WebUI), menghasilkan `SHA256SUMS.txt`, dan mempublikasikan otomatis ke **GitHub Releases** pada tag `v*.*.*`.

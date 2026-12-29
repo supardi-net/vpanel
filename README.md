@@ -23,7 +23,7 @@
 | **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + optional `rust-embed`, headless `vpanel-agent` 0 KB UI) | Complete (`v0.2.0`) |
 | **Real Linux & Ops APIs** | Argon2id + TOTP 2FA + signed `HttpOnly` cookie, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Active |
 | **Signed `.vpkg` Plugin Engine** | Ed25519 + SHA-256 verification, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, 1-Click Rollback, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Complete (`v0.3.0`) |
-| **Official Sidecar Plugins** | `vpanel-plugin-nginx` (real vhosts, TLS 1.3/HSTS, WAF, `nginx -t` + auto-revert) & `vpanel-plugin-docker` (direct `/var/run/docker.sock`, Self-Protection Guard, CIS Image Audit) | In Progress (`v0.4.0` — 2/6 Live) |
+| **Official Sidecar Plugins** | `vpanel-plugin-nginx` (real vhosts, TLS 1.3/HSTS, WAF), `vpanel-plugin-docker` (direct `/var/run/docker.sock`, CIS Image Audit), & `vpanel-plugin-postgres` (real PostgreSQL DB/Roles/SCRAM-SHA-256/`pg_dump`/tuning) | In Progress (`v0.4.0` — 3/6 Live) |
 
 ---
 
@@ -53,7 +53,8 @@ vpanel/
     ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite, Fleet Proxy, Alerts/Mailer/HMAC Webhooks
     ├── vpanel-agent/             # Headless Target VPS Agent (0 KB WebUI, Bearer auth on :9443)
     ├── vpanel-plugin-nginx/      # Official Sidecar #1: Real Nginx vhosts, TLS 1.3/HSTS, WAF & reload
-    └── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock + CIS Image Audit
+    ├── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock + CIS Image Audit
+    └── vpanel-plugin-postgres/   # Official Sidecar #3: Real PostgreSQL Studio (DBs, SCRAM Roles, pg_dump, tuning)
 ```
 
 ---

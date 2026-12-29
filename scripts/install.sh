@@ -97,7 +97,8 @@ do_uninstall() {
     systemctl daemon-reload || true
   fi
   rm -f /usr/local/bin/vpaneld /usr/local/bin/vpanel-agent \
-        /usr/local/bin/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-docker
+        /usr/local/bin/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-docker \
+        /usr/local/bin/vpanel-plugin-postgres
   if [[ "$PURGE" == "true" ]]; then
     warn "Purging /etc/vpanel and /var/lib/vpanel..."
     rm -rf /etc/vpanel /var/lib/vpanel
@@ -184,7 +185,7 @@ EOF
   fi
 else
   install -m 0755 "${TMP_DIR}/vpaneld" /usr/local/bin/vpaneld
-  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker; do
+  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres; do
     if [[ -f "${TMP_DIR}/${sidecar}" ]]; then
       install -m 0755 "${TMP_DIR}/${sidecar}" "/usr/local/bin/${sidecar}"
     fi

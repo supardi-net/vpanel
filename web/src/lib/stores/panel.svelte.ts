@@ -1,6 +1,7 @@
 import {
 	addLiveCronJob,
 	addLiveFirewallRule,
+	addLivePgHbaRule,
 	appendLiveAuditLog,
 	applyLiveSecurityBaseline,
 	connectLiveMetricsWs,
@@ -9,11 +10,17 @@ import {
 	createLiveDeployWebhook,
 	createLiveDockerContainer,
 	createLiveNginxSite,
+	createLivePgBackup,
+	createLivePgDatabase,
+	createLivePgRole,
 	deleteLiveAlertChannel,
 	deleteLiveCronJob,
 	deleteLiveDeployWebhook,
 	deleteLiveFirewallRule,
 	deleteLiveNginxSite,
+	deleteLivePgHbaRule,
+	dropLivePgDatabase,
+	dropLivePgRole,
 	fetchLiveAlertChannels,
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
@@ -24,6 +31,7 @@ import {
 	fetchLiveFleetNodes,
 	fetchLiveNginxState,
 	fetchLivePlugins,
+	fetchLivePostgresState,
 	fetchLiveSecurityAudit,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
@@ -48,11 +56,13 @@ import {
 	testLiveSystemMailer,
 	toggleLiveAlertChannel,
 	toggleLiveDeployWebhook,
+	toggleLivePgExtension,
 	toggleLivePlugin,
 	uninstallLivePlugin,
 	updateLiveDockerSecurity,
 	updateLiveNginxGlobalSecurity,
 	updateLiveNginxSite,
+	updateLivePgTuning,
 	updateLivePlugin,
 	updateLiveSecurityPolicy,
 	type LivePluginStatus
@@ -708,9 +718,13 @@ class PanelStore {
 			const localDockerActive = mergedLocalPlugins.some(
 				(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
 			);
-			const [liveNginx, liveDocker] = await Promise.all([
+			const localPostgresActive = mergedLocalPlugins.some(
+				(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
+			);
+			const [liveNginx, liveDocker, livePostgres] = await Promise.all([
 				localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
-				localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null)
+				localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
+				localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null)
 			]);
 
 			const localNode: ServerNodeState = {
@@ -724,6 +738,7 @@ class PanelStore {
 				plugins: mergedLocalPlugins,
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
+				...(livePostgres ? { postgres: livePostgres } : {}),
 				...(liveSecurity ? { security: liveSecurity } : {}),
 				...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 				...(liveMailer ? { mailer: liveMailer } : {}),
@@ -847,15 +862,20 @@ class PanelStore {
 		const dockerActive = (plugins ?? []).some(
 			(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
 		);
-		const [liveNginx, liveDocker] = await Promise.all([
+		const postgresActive = (plugins ?? []).some(
+			(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker, livePostgres] = await Promise.all([
 			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
-			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null)
+			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
+			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null)
 		]);
-		if (liveNginx || liveDocker) {
+		if (liveNginx || liveDocker || livePostgres) {
 			this.updateServer(serverId, (srv) => ({
 				...srv,
 				...(liveNginx ? { nginx: liveNginx } : {}),
-				...(liveDocker ? { docker: liveDocker } : {})
+				...(liveDocker ? { docker: liveDocker } : {}),
+				...(livePostgres ? { postgres: livePostgres } : {})
 			}));
 		}
 	}
@@ -1194,6 +1214,12 @@ class PanelStore {
 			const liveDocker = await fetchLiveDockerState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveDocker) {
 				this.updateServer(serverId, (srv) => ({ ...srv, docker: liveDocker }));
+			}
+		}
+		if (id === 'postgres-db' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const livePg = await fetchLivePostgresState(this.liveApiBase, this.liveNodeId(serverId));
+			if (livePg) {
+				this.updateServer(serverId, (srv) => ({ ...srv, postgres: livePg }));
 			}
 		}
 		this.logActivity(
@@ -2035,7 +2061,7 @@ class PanelStore {
 			return;
 		}
 		const db: PgDatabase = {
-			id: `pgd-${Date.now()}`,
+			id: `pgd-${clean}`,
 			name: clean,
 			owner: input.owner || 'postgres',
 			encoding: input.encoding || 'UTF8',
@@ -2050,11 +2076,38 @@ class PanelStore {
 		}));
 		this.logActivity(this.activeServerId, 'plugin', `PostgreSQL database "${clean}" created`, 'ok');
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void createLivePgDatabase(
+				base,
+				{
+					name: clean,
+					owner: db.owner,
+					encoding: db.encoding,
+					extensions: input.extensions
+				},
+				nodeId
+			).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `PostgreSQL database "${clean}" created` : `Failed to create database "${clean}"`,
+					{ description: res.ok ? undefined : res.message, tone: res.ok ? 'ok' : 'danger' }
+				);
+			});
+			return db;
+		}
 		toastStore.push(`Database ${clean} created`, { tone: 'ok' });
 		return db;
 	}
 
 	togglePgExtension(dbId: string, ext: string) {
+		const targetDb = this.postgres.databases.find((d) => d.id === dbId);
+		const nextEnabled = targetDb ? !targetDb.extensions.includes(ext) : true;
 		this.updateActive((srv) => ({
 			...srv,
 			postgres: {
@@ -2070,12 +2123,52 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null && targetDb) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void toggleLivePgExtension(base, targetDb.name, ext, nextEnabled, nodeId).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(res.ok ? `Extension ${ext} updated` : `Extension ${ext} failed`, {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
 		toastStore.push(`Extension ${ext} updated`, { tone: 'ok' });
 	}
 
 	createPgBackup(dbName: string, format: 'custom' | 'sql.gz' = 'custom') {
 		const db = this.postgres.databases.find((d) => d.name === dbName);
 		if (!db) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push(`Running pg_dump for ${dbName}...`, { tone: 'info' });
+			void createLivePgBackup(base, dbName, format, nodeId).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				if (res.ok) {
+					toastStore.push(`pg_dump created for ${dbName}`, {
+						description: `${res.snapshot.filename} (${res.snapshot.sizeMb} MB)`,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push(`Backup failed for ${dbName}`, {
+						description: res.message,
+						tone: 'danger'
+					});
+				}
+			});
+			return;
+		}
 		const snap: PgBackupSnapshot = {
 			id: `pgb-${Date.now()}`,
 			database: db.name,
@@ -2101,6 +2194,22 @@ class PanelStore {
 	removePgDatabase(dbId: string) {
 		const target = this.postgres.databases.find((d) => d.id === dbId);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void dropLivePgDatabase(base, target.name, nodeId).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(res.ok ? `Dropped database ${target.name}` : `Drop blocked`, {
+					description: res.message,
+					tone: res.ok ? 'warn' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			postgres: {
@@ -2112,9 +2221,41 @@ class PanelStore {
 		toastStore.push(`Dropped database ${target.name}`, { tone: 'warn' });
 	}
 
-	addPgRole(input: { name: string; createDb: boolean; superuser: boolean; connectionLimit: number }) {
+	addPgRole(input: {
+		name: string;
+		password?: string;
+		createDb: boolean;
+		superuser: boolean;
+		connectionLimit: number;
+	}) {
 		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
 		if (!clean) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void createLivePgRole(
+				base,
+				{
+					name: clean,
+					password: input.password,
+					createDb: input.createDb,
+					superuser: input.superuser,
+					connectionLimit: Number(input.connectionLimit) || 30
+				},
+				nodeId
+			).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `Role ${clean} created (SCRAM-SHA-256)` : `Failed creating role ${clean}`,
+					{ description: res.ok ? undefined : res.message, tone: res.ok ? 'ok' : 'danger' }
+				);
+			});
+			return;
+		}
 		const role: PgRole = {
 			id: `pgr-${Date.now()}`,
 			name: clean,
@@ -2133,6 +2274,23 @@ class PanelStore {
 	}
 
 	removePgRole(roleId: string) {
+		const target = this.postgres.roles.find((r) => r.id === roleId);
+		if (this.backendMode === 'live' && this.liveApiBase !== null && target) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void dropLivePgRole(base, target.name, nodeId).then(async (res) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(res.ok ? `PostgreSQL role ${target.name} dropped` : 'Drop role blocked', {
+					description: res.message,
+					tone: res.ok ? 'info' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			postgres: { ...srv.postgres, roles: srv.postgres.roles.filter((r) => r.id !== roleId) }
@@ -2142,6 +2300,21 @@ class PanelStore {
 	}
 
 	addPgHbaRule(rule: Omit<PgHbaRule, 'id'>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void addLivePgHbaRule(base, rule, nodeId).then(async (created) => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+				toastStore.push(created ? 'pg_hba.conf rule persisted' : 'Failed saving pg_hba rule', {
+					tone: created ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
 		const next: PgHbaRule = { ...rule, id: `hba-${Date.now()}` };
 		this.updateActive((srv) => ({
 			...srv,
@@ -2157,6 +2330,17 @@ class PanelStore {
 			postgres: { ...srv.postgres, hbaRules: srv.postgres.hbaRules.filter((r) => r.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void deleteLivePgHbaRule(base, id, nodeId).then(async () => {
+				const fresh = await fetchLivePostgresState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, postgres: fresh }));
+				}
+			});
+		}
 		toastStore.push('pg_hba.conf rule removed', { tone: 'info' });
 	}
 
@@ -2166,6 +2350,23 @@ class PanelStore {
 			postgres: { ...srv.postgres, tuning: { ...srv.postgres.tuning, ...patch } }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void updateLivePgTuning(base, patch, nodeId).then(async (saved) => {
+				if (saved) {
+					this.updateServer(serverId, (srv) => ({
+						...srv,
+						postgres: { ...srv.postgres, tuning: saved }
+					}));
+					toastStore.push('PostgreSQL tuning written & reloaded', { tone: 'ok' });
+				} else {
+					toastStore.push('Failed persisting PostgreSQL tuning', { tone: 'danger' });
+				}
+			});
+			return;
+		}
 		toastStore.push('PostgreSQL tuning applied', { tone: 'ok' });
 	}
 

@@ -20,7 +20,7 @@
 	function handleAdd(e: SubmitEvent) {
 		e.preventDefault();
 		if (!name.trim()) return;
-		panelStore.addPgRole({ name, createDb, superuser, connectionLimit });
+		panelStore.addPgRole({ name, password, createDb, superuser, connectionLimit });
 		name = '';
 		password = '';
 		createDb = false;
