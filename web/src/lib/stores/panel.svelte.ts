@@ -5,6 +5,10 @@ import type {
 	FileEntry,
 	FirewallRule,
 	LiveMetrics,
+	MailAlias,
+	MailDomain,
+	MailMailbox,
+	MailServerData,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
@@ -17,7 +21,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v4';
+const STORAGE_KEY = 'vpanel:mock-state:v5';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -73,6 +77,7 @@ class PanelStore {
 	servers = $state<ServerNodeState[]>(createInitialPersistedState().servers);
 	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
 	isLoadingNode = $state(false);
+	restartingPluginId = $state<string | null>(null);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
@@ -86,6 +91,7 @@ class PanelStore {
 	system = $derived<SystemSummary>(this.activeServer.system);
 	metrics = $derived<LiveMetrics>(this.activeServer.metrics);
 	plugins = $derived<PluginManifest[]>(this.activeServer.plugins);
+	mail = $derived<MailServerData>(this.activeServer.mail);
 	services = $derived<SystemService[]>(this.activeServer.services);
 	files = $derived<FileEntry[]>(this.activeServer.files);
 	cronJobs = $derived<CronJob[]>(this.activeServer.cronJobs);
@@ -448,6 +454,46 @@ class PanelStore {
 		});
 	}
 
+	async restartPlugin(id: string) {
+		const serverId = this.activeServerId;
+		const target = this.getPlugin(id);
+		if (!target || target.status !== 'installed' || !target.enabled) return;
+
+		this.restartingPluginId = id;
+		await new Promise((r) => setTimeout(r, 420));
+
+		this.updateServer(serverId, (srv) => ({
+			...srv,
+			services: srv.services.map((svc) =>
+				svc.managedByPlugin === id
+					? {
+							...svc,
+							status: 'active',
+							pid: 2000 + Math.floor(Math.random() * 5000),
+							uptime: 'just now',
+							logs: [
+								...svc.logs,
+								`${nowFull()} ${srv.system.hostname} systemd[1]: Restarted ${svc.name} via vPanel plugin action.`
+							]
+						}
+					: svc
+			)
+		}));
+
+		this.restartingPluginId = null;
+		this.logActivity(
+			serverId,
+			'plugin',
+			`Restarted ${target.name} (${target.permissions.systemdUnits.join(', ')})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`${target.shortName} restarted`, {
+			description: `Reloaded ${target.permissions.systemdUnits.join(', ')}.`,
+			tone: 'ok'
+		});
+	}
+
 	async uninstallPlugin(id: string) {
 		const serverId = this.activeServerId;
 		const target = this.getPlugin(id);
@@ -556,6 +602,167 @@ class PanelStore {
 		});
 		this.persist();
 		toastStore.push('Item removed', { tone: 'info' });
+	}
+
+	// ==================== MAIL SERVER (INDEPENDENT FROM NGINX) ====================
+
+	addMailDomain(input: {
+		domain: string;
+		defaultQuotaGb: number;
+		maxMailboxes: number;
+		catchAll: boolean;
+	}) {
+		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+		if (!clean) return;
+		if (this.mail.domains.some((d) => d.domain === clean)) {
+			toastStore.push('Mail domain already exists', { description: clean, tone: 'warn' });
+			return;
+		}
+		const rand = btoa(`${clean}-${Date.now()}`).replace(/=/g, '').slice(0, 32);
+		const next: MailDomain = {
+			id: `md-${Date.now()}`,
+			domain: clean,
+			defaultQuotaGb: Math.max(1, Number(input.defaultQuotaGb) || 5),
+			maxMailboxes: Math.max(1, Number(input.maxMailboxes) || 25),
+			catchAll: input.catchAll,
+			dkimSelector: 'vp2026',
+			dkimPublicKey: `v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A${rand}...QIDAQAB`,
+			dnsVerified: { mx: false, spf: false, dkim: false, dmarc: false },
+			status: 'pending-dns',
+			createdAt: nowFull().slice(0, 10)
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, domains: [next, ...srv.mail.domains] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Added mail domain ${clean} (DKIM key generated)`, 'ok');
+		this.persist();
+		toastStore.push(`Mail domain ${clean} added`, {
+			description: 'Configure MX, SPF, and DKIM records to start receiving email.',
+			tone: 'ok'
+		});
+		return next;
+	}
+
+	verifyMailDomainDns(domainId: string) {
+		const target = this.mail.domains.find((d) => d.id === domainId);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				domains: srv.mail.domains.map((d) =>
+					d.id === domainId
+						? {
+								...d,
+								status: 'active',
+								dnsVerified: { mx: true, spf: true, dkim: true, dmarc: true }
+							}
+						: d
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`DNS verified for ${target.domain}`, {
+			description: 'MX, SPF, DKIM, and DMARC checks passed.',
+			tone: 'ok'
+		});
+	}
+
+	removeMailDomain(domainId: string) {
+		const target = this.mail.domains.find((d) => d.id === domainId);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				domains: srv.mail.domains.filter((d) => d.id !== domainId),
+				mailboxes: srv.mail.mailboxes.filter((m) => m.domain !== target.domain),
+				aliases: srv.mail.aliases.filter((a) => a.domain !== target.domain)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Removed mail domain ${target.domain}`, { tone: 'warn' });
+	}
+
+	addMailMailbox(input: { localPart: string; domain: string; quotaGb: number }) {
+		const local = input.localPart.trim().toLowerCase().replace(/@.*$/, '');
+		const domain = input.domain.trim().toLowerCase();
+		if (!local || !domain) return;
+		const address = `${local}@${domain}`;
+		if (this.mail.mailboxes.some((m) => m.address === address)) {
+			toastStore.push('Mailbox already exists', { description: address, tone: 'warn' });
+			return;
+		}
+		const next: MailMailbox = {
+			id: `mb-${Date.now()}`,
+			localPart: local,
+			domain,
+			address,
+			usedMb: 0,
+			quotaGb: Math.max(1, Number(input.quotaGb) || 5),
+			status: 'active',
+			createdAt: nowFull().slice(0, 10)
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, mailboxes: [next, ...srv.mail.mailboxes] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Created mailbox ${address} (${next.quotaGb} GB)`, 'ok');
+		this.persist();
+		toastStore.push(`Mailbox ${address} created`, { tone: 'ok' });
+	}
+
+	toggleMailMailboxStatus(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: {
+				...srv.mail,
+				mailboxes: srv.mail.mailboxes.map((m) =>
+					m.id === id ? { ...m, status: m.status === 'active' ? 'suspended' : 'active' } : m
+				)
+			}
+		}));
+		this.persist();
+	}
+
+	removeMailMailbox(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, mailboxes: srv.mail.mailboxes.filter((m) => m.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Mailbox deleted', { tone: 'info' });
+	}
+
+	addMailAlias(input: { localPart: string; domain: string; destination: string }) {
+		const local = input.localPart.trim().toLowerCase().replace(/@.*$/, '');
+		const domain = input.domain.trim().toLowerCase();
+		const dest = input.destination.trim().toLowerCase();
+		if (!local || !domain || !dest) return;
+		const source = `${local}@${domain}`;
+		const next: MailAlias = {
+			id: `al-${Date.now()}`,
+			source,
+			destination: dest,
+			domain,
+			enabled: true
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, aliases: [next, ...srv.mail.aliases] }
+		}));
+		this.persist();
+		toastStore.push(`Alias ${source} → ${dest} added`, { tone: 'ok' });
+	}
+
+	removeMailAlias(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			mail: { ...srv.mail, aliases: srv.mail.aliases.filter((a) => a.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Alias removed', { tone: 'info' });
 	}
 
 	private syncPluginSideEffects(serverId: string, plugin: PluginManifest) {

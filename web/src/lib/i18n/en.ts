@@ -112,6 +112,8 @@ export const en = {
 	'plugins.updateNow': 'Update now',
 	'plugins.detailsPermissions': 'Details & Permissions',
 	'plugins.install': 'Install',
+	'plugins.restart': 'Restart',
+	'plugins.restarting': 'Restarting...',
 	'plugins.disable': 'Disable',
 	'plugins.enable': 'Enable',
 	'plugins.diskLabel': '{mb} MB disk',

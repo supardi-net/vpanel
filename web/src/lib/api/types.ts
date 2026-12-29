@@ -237,6 +237,52 @@ export interface ActivityEvent {
 
 export type ServerConnectionMode = 'local' | 'mtls-agent' | 'ssh-tunnel';
 
+export interface MailDomain {
+	id: string;
+	domain: string;
+	defaultQuotaGb: number;
+	maxMailboxes: number;
+	catchAll: boolean;
+	dkimSelector: string;
+	dkimPublicKey: string;
+	dnsVerified: {
+		mx: boolean;
+		spf: boolean;
+		dkim: boolean;
+		dmarc: boolean;
+	};
+	status: 'active' | 'pending-dns';
+	createdAt: string;
+}
+
+export interface MailMailbox {
+	id: string;
+	localPart: string;
+	domain: string;
+	address: string;
+	usedMb: number;
+	quotaGb: number;
+	status: 'active' | 'suspended';
+	createdAt: string;
+}
+
+export interface MailAlias {
+	id: string;
+	source: string;
+	destination: string;
+	domain: string;
+	enabled: boolean;
+}
+
+export interface MailServerData {
+	domains: MailDomain[];
+	mailboxes: MailMailbox[];
+	aliases: MailAlias[];
+	queueCount: number;
+	spamBlockedPercent: number;
+	sent24h: number;
+}
+
 export interface ServerNodeState {
 	id: string;
 	name: string;
@@ -247,6 +293,7 @@ export interface ServerNodeState {
 	system: SystemSummary;
 	metrics: LiveMetrics;
 	plugins: PluginManifest[];
+	mail: MailServerData;
 	services: SystemService[];
 	files: FileEntry[];
 	cronJobs: CronJob[];

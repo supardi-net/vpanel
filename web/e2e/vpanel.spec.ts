@@ -109,14 +109,34 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			page.getByRole('heading', { name: 'Mail Server Suite', level: 2 })
 		).toBeVisible();
 
-		// Open Add Mailbox modal (<dialog>), fill fields, and submit
+		// Restart plugin button inside workspace
+		await page.getByRole('button', { name: /^Restart$/i }).click();
+		await expect(page.getByRole('status').first()).toContainText(/restarted/i);
+
+		// Standard Mail Server UI Flow: 1. Add independent Mail Domain -> DNS Records -> 2. Create Mailbox under that domain
+		await page.getByRole('button', { name: /Add Mail Domain/i }).click();
+		const addDomainDialog = page.locator('dialog[open]');
+		await expect(addDomainDialog).toBeVisible();
+		await addDomainDialog.getByPlaceholder('company.com').fill('mailtest.id');
+		await addDomainDialog.getByRole('button', { name: /Add Mail Domain & Generate DKIM/i }).click();
+
+		// DNS Records modal opens automatically for the new domain -> Verify DNS & close
+		const dnsDialog = page.locator('dialog[open]');
+		await expect(dnsDialog).toContainText('DNS Records — mailtest.id');
+		await dnsDialog.getByRole('button', { name: /Verify DNS Records/i }).click();
+		await dnsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(page.getByRole('rowheader', { name: 'mailtest.id' })).toBeVisible();
+
+		// Switch to Tab 2 (Mailboxes) and create a mailbox under mailtest.id
+		await page.getByRole('tab', { name: /2\. Mailboxes/i }).click();
 		await page.getByRole('button', { name: /Add Mailbox/i }).click();
 		const addMailboxDialog = page.locator('dialog[open]');
 		await expect(addMailboxDialog).toBeVisible();
-		await addMailboxDialog.getByPlaceholder('support@vpanel.dev').fill('sales@vpanel.dev');
+		await addMailboxDialog.getByLabel('Mailbox username').fill('sales');
+		await addMailboxDialog.getByLabel('Mail domain').selectOption('mailtest.id');
 		await addMailboxDialog.getByLabel('Initial Password').fill('Sup3rSecr3t!');
-		await addMailboxDialog.getByRole('button', { name: /Add Mailbox/i }).click();
-		await expect(page.getByRole('rowheader', { name: 'sales@vpanel.dev' })).toBeVisible();
+		await addMailboxDialog.getByRole('button', { name: /Create Mailbox/i }).click();
+		await expect(page.getByRole('rowheader', { name: 'sales@mailtest.id' })).toBeVisible();
 
 		await page.goto('/');
 		await expect(page.getByRole('link', { name: /Mail Server/i }).first()).toBeVisible();

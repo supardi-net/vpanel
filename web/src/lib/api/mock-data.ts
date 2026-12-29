@@ -3,6 +3,7 @@ import type {
 	CronJob,
 	FileEntry,
 	FirewallRule,
+	MailServerData,
 	MetricSample,
 	PanelSettings,
 	PanelUser,
@@ -1489,6 +1490,86 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
 	}
 ];
 
+export const INITIAL_MAIL_DATA: MailServerData = {
+	domains: [
+		{
+			id: 'md-1',
+			domain: 'vpanel.dev',
+			defaultQuotaGb: 5,
+			maxMailboxes: 50,
+			catchAll: false,
+			dkimSelector: 'vp2026',
+			dkimPublicKey: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7xK9mN2p...QIDAQAB',
+			dnsVerified: { mx: true, spf: true, dkim: true, dmarc: true },
+			status: 'active',
+			createdAt: '2026-12-12'
+		},
+		{
+			id: 'md-2',
+			domain: 'acme.id',
+			defaultQuotaGb: 5,
+			maxMailboxes: 25,
+			catchAll: true,
+			dkimSelector: 'vp2026',
+			dkimPublicKey: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9pL4zR8v...QIDAQAB',
+			dnsVerified: { mx: true, spf: true, dkim: true, dmarc: false },
+			status: 'active',
+			createdAt: '2026-12-19'
+		}
+	],
+	mailboxes: [
+		{
+			id: 'mb-1',
+			localPart: 'admin',
+			domain: 'vpanel.dev',
+			address: 'admin@vpanel.dev',
+			usedMb: 1240,
+			quotaGb: 5,
+			status: 'active',
+			createdAt: '2026-12-12'
+		},
+		{
+			id: 'mb-2',
+			localPart: 'noreply',
+			domain: 'vpanel.dev',
+			address: 'noreply@vpanel.dev',
+			usedMb: 180,
+			quotaGb: 2,
+			status: 'active',
+			createdAt: '2026-12-14'
+		},
+		{
+			id: 'mb-3',
+			localPart: 'billing',
+			domain: 'acme.id',
+			address: 'billing@acme.id',
+			usedMb: 840,
+			quotaGb: 5,
+			status: 'active',
+			createdAt: '2026-12-19'
+		}
+	],
+	aliases: [
+		{
+			id: 'al-1',
+			source: 'postmaster@vpanel.dev',
+			destination: 'admin@vpanel.dev',
+			domain: 'vpanel.dev',
+			enabled: true
+		},
+		{
+			id: 'al-2',
+			source: 'finance@acme.id',
+			destination: 'billing@acme.id',
+			domain: 'acme.id',
+			enabled: true
+		}
+	],
+	queueCount: 0,
+	spamBlockedPercent: 98.4,
+	sent24h: 1284
+};
+
 function buildPluginSet(enabledIds: string[], installedDisabledIds: string[] = []): PluginManifest[] {
 	return structuredClone(INITIAL_PLUGINS).map((p) => {
 		if (enabledIds.includes(p.id)) {
@@ -1565,6 +1646,14 @@ export function createBlankServerNode(input: {
 			}))
 		},
 		plugins: buildPluginSet([]),
+		mail: {
+			domains: [],
+			mailboxes: [],
+			aliases: [],
+			queueCount: 0,
+			spamBlockedPercent: 99.0,
+			sent24h: 0
+		},
 		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
@@ -1609,6 +1698,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 			history: structuredClone(INITIAL_METRIC_HISTORY)
 		},
 		plugins: structuredClone(INITIAL_PLUGINS),
+		mail: structuredClone(INITIAL_MAIL_DATA),
 		services: structuredClone(INITIAL_SERVICES),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS),
@@ -1656,6 +1746,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 			}))
 		},
 		plugins: buildPluginSet(['mail-suite', 'powerdns']),
+		mail: structuredClone(INITIAL_MAIL_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -1774,6 +1865,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 			}))
 		},
 		plugins: buildPluginSet(['postgres-db', 's3-backup']),
+		mail: structuredClone(INITIAL_MAIL_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -1848,6 +1940,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 			}))
 		},
 		plugins: buildPluginSet(INITIAL_PLUGINS.map((p) => p.id)),
+		mail: structuredClone(INITIAL_MAIL_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			...INITIAL_PLUGINS.map((p, idx) => ({

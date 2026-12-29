@@ -114,6 +114,8 @@ export const id: Record<TranslationKey, string> = {
 	'plugins.updateNow': 'Update sekarang',
 	'plugins.detailsPermissions': 'Detail & Izin',
 	'plugins.install': 'Install',
+	'plugins.restart': 'Restart',
+	'plugins.restarting': 'Merestart...',
 	'plugins.disable': 'Matikan',
 	'plugins.enable': 'Aktifkan',
 	'plugins.diskLabel': '{mb} MB disk',

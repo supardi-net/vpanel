@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { PluginFormField } from '#lib/api/types';
+	import MailServerWorkspace from '#lib/components/plugins/MailServerWorkspace.svelte';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
@@ -12,6 +13,7 @@
 		Download,
 		Plus,
 		Power,
+		RotateCw,
 		ShieldCheck,
 		SlidersHorizontal,
 		Trash2
@@ -160,6 +162,20 @@
 					<button
 						type="button"
 						class="vp-btn vp-btn-secondary"
+						disabled={panelStore.restartingPluginId === plugin.id}
+						onclick={() => void panelStore.restartPlugin(plugin.id)}
+					>
+						<RotateCw
+							size={14}
+							class={panelStore.restartingPluginId === plugin.id ? 'animate-spin' : ''}
+						/>
+						{panelStore.restartingPluginId === plugin.id
+							? t('plugins.restarting')
+							: t('plugins.restart')}
+					</button>
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary"
 						onclick={() => panelStore.togglePluginEnabled(plugin.id)}
 					>
 						<Power size={14} />
@@ -173,118 +189,127 @@
 			</div>
 		</section>
 
-		<!-- Plugin Summary Metrics -->
-		<section class="grid grid-cols-2 gap-4 lg:grid-cols-4">
-			{#each plugin.workspace.summaryStats as stat (stat.label)}
-				<div class="vp-card p-4">
-					<p class="text-xs" style="color: var(--text-secondary);">{stat.label}</p>
-					<p class="mt-1 font-mono text-xl font-semibold">{stat.value}</p>
-					<p class="mt-1 text-[11px]" style="color: var(--text-muted);">{stat.hint}</p>
-				</div>
-			{/each}
-		</section>
-
-		<!-- Main Resource Workspace Table -->
-		<section class="space-y-3">
-			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-				<h3 class="text-sm font-semibold">{plugin.workspace.resourceTitle}</h3>
-				<button type="button" class="vp-btn vp-btn-primary self-start sm:self-auto" onclick={openAddModal}>
-					<Plus size={14} />
-					{plugin.workspace.addLabel}
-				</button>
-			</div>
-
-			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-			<div
-				tabindex="0"
-				role="region"
-				aria-label={plugin.workspace.resourceTitle}
-				class="vp-table-wrapper"
-			>
-				<table class="vp-table">
-					<thead>
-						<tr>
-							{#each plugin.workspace.columns as col (col.key)}
-								<th>{col.label}</th>
-							{/each}
-							<th>{t('common.status')}</th>
-							<th class="text-right">{t('common.actions')}</th>
-						</tr>
-					</thead>
-					<tbody>
-						{#each plugin.workspace.rows as row (row.id)}
-							<tr>
-								{#each plugin.workspace.columns as col, idx (col.key)}
-									{#if idx === 0}
-										<th scope="row" class={['text-xs', col.mono && 'font-mono']}>
-											{row.values[col.key] ?? '-'}
-										</th>
-									{:else}
-										<td
-											class={['text-xs', col.mono && 'font-mono']}
-											style="color: var(--text-secondary);"
-										>
-											{row.values[col.key] ?? '-'}
-										</td>
-									{/if}
-								{/each}
-								<td>
-									<Badge
-										tone={row.status === 'active'
-											? 'ok'
-											: row.status === 'warning'
-												? 'warn'
-												: 'neutral'}
-										dot
-									>
-										{row.status}
-									</Badge>
-								</td>
-								<td>
-									<div class="flex justify-end">
-										<button
-											type="button"
-											class="vp-btn vp-btn-ghost p-1.5"
-											style="color: var(--danger);"
-											aria-label={t('common.delete')}
-											onclick={() => panelStore.removePluginResourceRow(plugin.id, row.id)}
-										>
-											<Trash2 size={14} />
-										</button>
-									</div>
-								</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		</section>
-
-		<!-- Plugin Quick Config -->
-		<section class="vp-card p-5">
-			<div class="flex items-center gap-2">
-				<SlidersHorizontal size={15} style="color: var(--accent);" />
-				<h3 class="text-sm font-semibold">{t('workspace.configHeading', { id: plugin.id })}</h3>
-			</div>
-			<div class="mt-3 divide-y" style="border-color: var(--border-subtle);">
-				{#each plugin.workspace.quickConfig as cfg (cfg.key)}
-					<div
-						class="flex flex-col justify-between gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center"
-					>
-						<div>
-							<p class="text-sm font-medium">{cfg.label}</p>
-							<p class="text-xs" style="color: var(--text-secondary);">{cfg.description}</p>
-						</div>
-						<span
-							class="self-start rounded-md px-2.5 py-1 font-mono text-xs font-medium sm:self-auto"
-							style="background: var(--bg-surface-subtle); color: var(--text-primary);"
-						>
-							{cfg.value}
-						</span>
+		<!-- Dedicated Mail Server Workspace (Domains -> Mailboxes -> Aliases -> SMTP) vs Generic Plugin Workspace -->
+		{#if plugin.id === 'mail-suite'}
+			<MailServerWorkspace {plugin} />
+		{:else}
+			<!-- Plugin Summary Metrics -->
+			<section class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+				{#each plugin.workspace.summaryStats as stat (stat.label)}
+					<div class="vp-card p-4">
+						<p class="text-xs" style="color: var(--text-secondary);">{stat.label}</p>
+						<p class="mt-1 font-mono text-xl font-semibold">{stat.value}</p>
+						<p class="mt-1 text-[11px]" style="color: var(--text-muted);">{stat.hint}</p>
 					</div>
 				{/each}
-			</div>
-		</section>
+			</section>
+
+			<!-- Main Resource Workspace Table -->
+			<section class="space-y-3">
+				<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+					<h3 class="text-sm font-semibold">{plugin.workspace.resourceTitle}</h3>
+					<button
+						type="button"
+						class="vp-btn vp-btn-primary self-start sm:self-auto"
+						onclick={openAddModal}
+					>
+						<Plus size={14} />
+						{plugin.workspace.addLabel}
+					</button>
+				</div>
+
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<div
+					tabindex="0"
+					role="region"
+					aria-label={plugin.workspace.resourceTitle}
+					class="vp-table-wrapper"
+				>
+					<table class="vp-table">
+						<thead>
+							<tr>
+								{#each plugin.workspace.columns as col (col.key)}
+									<th>{col.label}</th>
+								{/each}
+								<th>{t('common.status')}</th>
+								<th class="text-right">{t('common.actions')}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{#each plugin.workspace.rows as row (row.id)}
+								<tr>
+									{#each plugin.workspace.columns as col, idx (col.key)}
+										{#if idx === 0}
+											<th scope="row" class={['text-xs', col.mono && 'font-mono']}>
+												{row.values[col.key] ?? '-'}
+											</th>
+										{:else}
+											<td
+												class={['text-xs', col.mono && 'font-mono']}
+												style="color: var(--text-secondary);"
+											>
+												{row.values[col.key] ?? '-'}
+											</td>
+										{/if}
+									{/each}
+									<td>
+										<Badge
+											tone={row.status === 'active'
+												? 'ok'
+												: row.status === 'warning'
+													? 'warn'
+													: 'neutral'}
+											dot
+										>
+											{row.status}
+										</Badge>
+									</td>
+									<td>
+										<div class="flex justify-end">
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label={t('common.delete')}
+												onclick={() => panelStore.removePluginResourceRow(plugin.id, row.id)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</section>
+
+			<!-- Plugin Quick Config -->
+			<section class="vp-card p-5">
+				<div class="flex items-center gap-2">
+					<SlidersHorizontal size={15} style="color: var(--accent);" />
+					<h3 class="text-sm font-semibold">{t('workspace.configHeading', { id: plugin.id })}</h3>
+				</div>
+				<div class="mt-3 divide-y" style="border-color: var(--border-subtle);">
+					{#each plugin.workspace.quickConfig as cfg (cfg.key)}
+						<div
+							class="flex flex-col justify-between gap-2 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center"
+						>
+							<div>
+								<p class="text-sm font-medium">{cfg.label}</p>
+								<p class="text-xs" style="color: var(--text-secondary);">{cfg.description}</p>
+							</div>
+							<span
+								class="self-start rounded-md px-2.5 py-1 font-mono text-xs font-medium sm:self-auto"
+								style="background: var(--bg-surface-subtle); color: var(--text-primary);"
+							>
+								{cfg.value}
+							</span>
+						</div>
+					{/each}
+				</div>
+			</section>
+		{/if}
 	</div>
 
 	<!-- Schema-Driven Native <dialog> Modal for Adding Plugin Resources -->
