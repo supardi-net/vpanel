@@ -3317,6 +3317,240 @@ export async function updateLiveMailSmtp(
 	}
 }
 
+export type WebmailFolder = 'inbox' | 'sent' | 'trash';
+
+export interface WebmailFolderCounts {
+	inbox: number;
+	inboxUnread: number;
+	sent: number;
+	trash: number;
+}
+
+export interface WebmailMessageSummary {
+	id: string;
+	folder: WebmailFolder;
+	from: string;
+	to: string;
+	cc: string;
+	subject: string;
+	date: string;
+	timestamp: number;
+	snippet: string;
+	unread: boolean;
+	hasDkim: boolean;
+	dkimDomain?: string | null;
+	dkimSelector?: string | null;
+	sizeBytes: number;
+}
+
+export interface WebmailHeader {
+	name: string;
+	value: string;
+}
+
+export interface WebmailMessageDetail {
+	id: string;
+	folder: WebmailFolder;
+	from: string;
+	to: string;
+	cc: string;
+	subject: string;
+	date: string;
+	timestamp: number;
+	messageId: string;
+	textBody: string;
+	htmlBody?: string | null;
+	unread: boolean;
+	hasDkim: boolean;
+	dkimSignature?: string | null;
+	dkimDomain?: string | null;
+	dkimSelector?: string | null;
+	headers: WebmailHeader[];
+	rawHeaders: string;
+	sizeBytes: number;
+}
+
+export async function fetchLiveWebmailMessages(
+	base: string,
+	mailbox: string,
+	folder: WebmailFolder,
+	query = '',
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	counts?: WebmailFolderCounts;
+	messages?: WebmailMessageSummary[];
+	message?: string;
+}> {
+	try {
+		const params = new URLSearchParams({ mailbox, folder });
+		if (query.trim()) params.set('q', query.trim());
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages?${params.toString()}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			messages?: WebmailMessageSummary[];
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			counts: data.counts,
+			messages: data.messages ?? [],
+			message: data.message
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-mail Webmail service' };
+	}
+}
+
+export async function fetchLiveWebmailMessage(
+	base: string,
+	id: string,
+	mailbox: string,
+	folder: WebmailFolder,
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	counts?: WebmailFolderCounts;
+	message?: WebmailMessageDetail;
+	error?: string;
+}> {
+	try {
+		const params = new URLSearchParams({ mailbox, folder });
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}?${params.toString()}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			message?: WebmailMessageDetail | string;
+		};
+		if (res.ok && data.ok === true && typeof data.message === 'object' && data.message !== null) {
+			return { ok: true, counts: data.counts, message: data.message };
+		}
+		return {
+			ok: false,
+			error: typeof data.message === 'string' ? data.message : `Failed to open message (HTTP ${res.status})`
+		};
+	} catch {
+		return { ok: false, error: 'Network error reading email message' };
+	}
+}
+
+export async function sendLiveWebmailMessage(
+	base: string,
+	payload: {
+		from: string;
+		to: string;
+		cc?: string;
+		subject: string;
+		body: string;
+		inReplyTo?: string;
+	},
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	deliveryMode?: string;
+	counts?: WebmailFolderCounts;
+	message: string;
+}> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/send`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			deliveryMode?: string;
+			counts?: WebmailFolderCounts;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			deliveryMode: data.deliveryMode,
+			counts: data.counts,
+			message: data.message ?? (res.ok ? 'Message sent' : `Send failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error sending email' };
+	}
+}
+
+export async function markLiveWebmailRead(
+	base: string,
+	id: string,
+	mailbox: string,
+	folder: WebmailFolder,
+	unread: boolean,
+	nodeId?: string
+): Promise<{ ok: boolean; counts?: WebmailFolderCounts }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}/read`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ mailbox, folder, unread })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+		};
+		return { ok: res.ok && data.ok === true, counts: data.counts };
+	} catch {
+		return { ok: false };
+	}
+}
+
+export async function deleteLiveWebmailMessage(
+	base: string,
+	id: string,
+	mailbox: string,
+	folder: WebmailFolder,
+	nodeId?: string
+): Promise<{ ok: boolean; counts?: WebmailFolderCounts; message: string }> {
+	try {
+		const params = new URLSearchParams({ mailbox, folder });
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}?${params.toString()}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			counts?: WebmailFolderCounts;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			counts: data.counts,
+			message: data.message ?? (res.ok ? 'Message deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting message' };
+	}
+}
+
 // ---------- Phase 4: Official Sidecar Plugin #6 (`vpanel-plugin-dns` / Authoritative DNS) ----------
 
 export async function fetchLiveDnsState(

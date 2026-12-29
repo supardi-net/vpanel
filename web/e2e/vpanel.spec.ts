@@ -665,11 +665,22 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByRole('button', { name: /Test CreateAccount/i }).click();
 		await expect(page.getByText(/WHMCS Invoice #4902 Paid/)).toBeVisible();
 
-		// 4. Webmail SSO inside Mail Server
+		// 4. Built-in Webmail inside Mail Server (inbox, DKIM header inspection, compose & send)
 		await page.goto('/plugins/mail-suite/domains/vpanel.dev');
-		await page.getByRole('button', { name: /^Webmail$/i }).first().click();
-		await expect(page.locator('dialog[open]')).toContainText('SnappyMail (Recommended)');
-		await page.locator('dialog[open]').getByRole('button', { name: /Launch Webmail/i }).click();
+		await page.getByRole('link', { name: /^Webmail$/i }).first().click();
+		await expect(page).toHaveURL(/\/plugins\/mail-suite\/webmail\?mailbox=/);
+		await expect(page.getByText('Welcome to vPanel Built-in Webmail (DKIM Ready)')).toBeVisible();
+		await page.getByText('Welcome to vPanel Built-in Webmail (DKIM Ready)').click();
+		await expect(page.getByText(/DKIM Signed/i)).toBeVisible();
+		await page.getByRole('button', { name: /^Headers$/i }).click();
+		await expect(page.getByText(/DKIM-Signature: v=1; a=rsa-sha256/)).toBeVisible();
+		await page.getByRole('button', { name: /^Compose$/i }).click();
+		const composeDialog = page.locator('dialog[open]');
+		await composeDialog.getByLabel(/^To$/i).fill('admin@vpanel.dev');
+		await composeDialog.getByLabel(/^Subject$/i).fill('E2E Built-in Webmail Test');
+		await composeDialog.getByLabel(/^Message$/i).fill('Testing real built-in Webmail compose flow.');
+		await composeDialog.getByRole('button', { name: /Send Email/i }).click();
+		await expect(page.getByRole('status').first()).toContainText(/Email sent/i);
 
 		// 5. Admin Username Menu -> Sign Out Confirmation Modal -> /login -> Customer Hosting Login -> Isolated Portal -> Customer Menu Sign Out Confirmation
 		await page.getByRole('button', { name: /Account menu \(supardi\)/i }).click();

@@ -11,6 +11,7 @@
 		FileText,
 		Globe,
 		Inbox,
+		Mail,
 		Power,
 		RotateCw,
 		Shield,
@@ -30,6 +31,12 @@
 
 	const mailNav = [
 		{ href: '/plugins/mail-suite', label: 'Domains', icon: Globe, match: 'domains' as const },
+		{
+			href: '/plugins/mail-suite/webmail',
+			label: 'Webmail',
+			icon: Mail,
+			match: 'webmail' as const
+		},
 		{ href: '/plugins/mail-suite/queue', label: 'Mail Queue', icon: Inbox, match: 'queue' as const },
 		{
 			href: '/plugins/mail-suite/antispam',
@@ -212,6 +219,13 @@
 								style="background: var(--bg-surface-subtle); color: var(--text-secondary);"
 							>
 								{panelStore.mail.domains.length}
+							</span>
+						{:else if item.match === 'webmail' && panelStore.mail.mailboxes.length > 0}
+							<span
+								class="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+								style="background: var(--bg-surface-subtle); color: var(--text-secondary);"
+							>
+								{panelStore.mail.mailboxes.length}
 							</span>
 						{:else if item.match === 'queue' && panelStore.mail.queue.length > 0}
 							<span

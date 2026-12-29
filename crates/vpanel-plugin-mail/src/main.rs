@@ -29,6 +29,8 @@ use serde_json::{json, Value};
 use tokio::net::UnixListener;
 use tracing::info;
 
+mod webmail;
+
 const PLUGIN_ID: &str = "mail-suite";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -1967,6 +1969,16 @@ fn build_router(state: AppState) -> Router {
         .route("/queue/{id}", delete(delete_queue_item_handler))
         .route("/antispam", put(update_antispam_handler))
         .route("/smtp", put(update_smtp_handler))
+        .route("/webmail/messages", get(webmail::list_messages_handler))
+        .route(
+            "/webmail/messages/{id}",
+            get(webmail::get_message_handler).delete(webmail::delete_message_handler),
+        )
+        .route(
+            "/webmail/messages/{id}/read",
+            post(webmail::mark_message_read_handler),
+        )
+        .route("/webmail/send", post(webmail::send_message_handler))
         .with_state(state)
 }
 
@@ -2153,6 +2165,201 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rot_res.status(), StatusCode::OK);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn webmail_send_read_unread_trash_and_security_guards() {
+        let dir = std::env::temp_dir().join(format!("vpanel-webmail-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let app = build_router(AppState::new(dir.clone()));
+
+        // Create domain + 2 mailboxes (alice & bob)
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/domains")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"domain":"webmail.test","defaultQuotaGb":5,"maxMailboxes":10,"catchAll":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+
+        for user in ["alice", "bob"] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/mailboxes")
+                        .header("content-type", "application/json")
+                        .body(Body::from(format!(
+                            r#"{{"localPart":"{user}","domain":"webmail.test","quotaGb":5}}"#
+                        )))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::CREATED);
+        }
+
+        // Security guard: CRLF header injection in subject MUST be rejected (HTTP 400)
+        let bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/send")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"from":"alice@webmail.test","to":"bob@webmail.test","subject":"Hello\r\nBcc: evil@attacker.test","body":"test"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // Send email alice -> bob
+        let send_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/send")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"from":"alice@webmail.test","to":"bob@webmail.test","subject":"Welcome to vPanel Webmail","body":"Halo Bob,\nIni email uji coba dari Webmail bawaan."}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(send_res.status(), StatusCode::OK);
+
+        // Bob's inbox should have 1 unread message
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/webmail/messages?mailbox=bob@webmail.test&folder=inbox")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(list_res.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_body["counts"]["inboxUnread"].as_u64(), Some(1));
+        let msg_id = list_body["messages"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            list_body["messages"][0]["subject"].as_str(),
+            Some("Welcome to vPanel Webmail")
+        );
+
+        // Opening message auto-marks it as read (unread == 0)
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=inbox"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let get_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(get_res.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(get_body["counts"]["inboxUnread"].as_u64(), Some(0));
+        assert!(get_body["message"]["textBody"]
+            .as_str()
+            .unwrap()
+            .contains("Ini email uji coba"));
+
+        // Alice's Sent folder has 1 copy
+        let sent_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/webmail/messages?mailbox=alice@webmail.test&folder=sent")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sent_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(sent_res.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sent_body["counts"]["sent"].as_u64(), Some(1));
+
+        // Soft delete moves to Trash, second delete permanently removes
+        let del1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!(
+                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=inbox"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del1.status(), StatusCode::OK);
+        let del1_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(del1.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del1_body["counts"]["inbox"].as_u64(), Some(0));
+        assert_eq!(del1_body["counts"]["trash"].as_u64(), Some(1));
+
+        let del2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!(
+                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=trash"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del2.status(), StatusCode::OK);
+        let del2_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(del2.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(del2_body["counts"]["trash"].as_u64(), Some(0));
 
         let _ = fs::remove_dir_all(&dir);
     }
