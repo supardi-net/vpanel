@@ -238,4 +238,57 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page).toHaveURL(/\/plugins$/);
 		await expect(page.locator('header h1')).toHaveText('Plugin Store');
 	});
+
+	test('enterprise plugin workspaces: Nginx, PostgreSQL, and Docker drill-down & sub-routes', async ({
+		page
+	}) => {
+		await page.goto('/');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		// Switch to All-In-One Showcase node where Nginx, PostgreSQL, and Docker are active
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
+
+		// 1. Nginx & Auto-SSL
+		await page.goto('/plugins/nginx-proxy');
+		await page.getByRole('button', { name: /Add Site/i }).click();
+		const nginxDialog = page.locator('dialog[open]');
+		await nginxDialog.getByPlaceholder('shop.example.com').fill('shop.example.com');
+		await nginxDialog.getByRole('button', { name: /Deploy Site/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/nginx-proxy\/sites\/shop\.example\.com$/);
+		await page.getByRole('button', { name: /Test Config/i }).click();
+		await page
+			.getByRole('navigation', { name: 'Nginx proxy navigation' })
+			.getByRole('link', { name: /SSL Certificates/i })
+			.click();
+		await expect(page.getByText('SSL / TLS Certificates (ACME)')).toBeVisible();
+
+		// 2. PostgreSQL Studio
+		await page.goto('/plugins/postgres-db');
+		await page.getByRole('button', { name: /Create Database/i }).click();
+		const pgDialog = page.locator('dialog[open]');
+		await pgDialog.getByPlaceholder('analytics_prod').fill('analytics_db');
+		await pgDialog.getByRole('button', { name: /Create Database/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/postgres-db\/databases\/analytics_db$/);
+		await page.getByRole('button', { name: /Create Backup Dump/i }).click();
+		await page
+			.getByRole('navigation', { name: 'PostgreSQL navigation' })
+			.getByRole('link', { name: /Auto-Tuning/i })
+			.click();
+		await expect(page.getByText(/Auto-Performance Tuning/i)).toBeVisible();
+
+		// 3. Docker & Compose
+		await page.goto('/plugins/docker-engine');
+		await page.getByRole('button', { name: /Deploy Container/i }).click();
+		const dockerDialog = page.locator('dialog[open]');
+		await dockerDialog.getByPlaceholder('my-web-app').fill('demo-api');
+		await dockerDialog.getByRole('button', { name: /Deploy Container/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/docker-engine\/containers\/demo-api$/);
+		const dockerNav = page.getByRole('navigation', { name: 'Docker navigation' });
+		await dockerNav.getByRole('link', { name: /Compose Stacks/i }).click();
+		await expect(page.getByText('Docker Compose Stacks')).toBeVisible();
+		await dockerNav.getByRole('link', { name: /Daemon Hardening/i }).click();
+		await expect(page.getByText(/Docker Daemon Hardening/i)).toBeVisible();
+	});
 });

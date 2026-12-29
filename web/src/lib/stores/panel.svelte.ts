@@ -2,6 +2,10 @@ import { createBlankServerNode, createInitialPersistedState } from '#lib/api/moc
 import type {
 	ActivityEvent,
 	CronJob,
+	DockerContainer,
+	DockerData,
+	DockerSecurityConfig,
+	DockerStack,
 	FileEntry,
 	FirewallRule,
 	LiveMetrics,
@@ -11,10 +15,19 @@ import type {
 	MailMailbox,
 	MailServerData,
 	MailSmtpConfig,
+	NginxData,
+	NginxGlobalSecurity,
+	NginxSite,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
+	PgBackupSnapshot,
+	PgDatabase,
+	PgHbaRule,
+	PgRole,
+	PgTuningConfig,
 	PluginManifest,
+	PostgresData,
 	ServerConnectionMode,
 	ServerNodeState,
 	SshKey,
@@ -23,7 +36,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v6';
+const STORAGE_KEY = 'vpanel:mock-state:v7';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -94,6 +107,9 @@ class PanelStore {
 	metrics = $derived<LiveMetrics>(this.activeServer.metrics);
 	plugins = $derived<PluginManifest[]>(this.activeServer.plugins);
 	mail = $derived<MailServerData>(this.activeServer.mail);
+	nginx = $derived<NginxData>(this.activeServer.nginx);
+	postgres = $derived<PostgresData>(this.activeServer.postgres);
+	docker = $derived<DockerData>(this.activeServer.docker);
 	services = $derived<SystemService[]>(this.activeServer.services);
 	files = $derived<FileEntry[]>(this.activeServer.files);
 	cronJobs = $derived<CronJob[]>(this.activeServer.cronJobs);
@@ -860,6 +876,395 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('SMTP & security settings saved', { tone: 'ok' });
+	}
+
+	// ==================== NGINX & AUTO-SSL ====================
+
+	addNginxSite(input: {
+		domain: string;
+		type: NginxSite['type'];
+		upstream: string;
+		autoSsl: boolean;
+		wafEnabled: boolean;
+	}) {
+		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+		if (!clean) return;
+		if (this.nginx.sites.some((s) => s.domain === clean)) {
+			toastStore.push('Site domain already exists', { description: clean, tone: 'warn' });
+			return;
+		}
+		const site: NginxSite = {
+			id: `nx-${Date.now()}`,
+			domain: clean,
+			type: input.type,
+			upstream: input.upstream.trim() || (input.type === 'static' ? `/var/www/${clean}` : '127.0.0.1:3000'),
+			ssl: {
+				enabled: input.autoSsl,
+				provider: input.autoSsl ? 'letsencrypt' : 'none',
+				expiresDays: input.autoSsl ? 90 : 0,
+				forceHttps: input.autoSsl,
+				hsts: input.autoSsl,
+				http3: input.autoSsl
+			},
+			security: {
+				wafEnabled: input.wafEnabled,
+				rateLimitRps: this.nginx.globalSecurity.defaultRateLimitRps,
+				securityHeaders: true,
+				blockBadBots: true
+			},
+			status: 'active',
+			traffic24h: '0 B',
+			customDirectives: ''
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			nginx: { ...srv.nginx, sites: [site, ...srv.nginx.sites] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Nginx site ${clean} deployed (${input.type})`, 'ok');
+		this.persist();
+		toastStore.push(`Site ${clean} added`, {
+			description: input.autoSsl ? "Let's Encrypt TLS certificate issued." : 'HTTP site ready.',
+			tone: 'ok'
+		});
+		return site;
+	}
+
+	updateNginxSite(siteId: string, patch: Partial<NginxSite>) {
+		this.updateActive((srv) => ({
+			...srv,
+			nginx: {
+				...srv.nginx,
+				sites: srv.nginx.sites.map((s) => (s.id === siteId ? { ...s, ...patch } : s))
+			}
+		}));
+		this.persist();
+		toastStore.push('Site configuration saved & reloaded', { tone: 'ok' });
+	}
+
+	removeNginxSite(siteId: string) {
+		const target = this.nginx.sites.find((s) => s.id === siteId);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			nginx: { ...srv.nginx, sites: srv.nginx.sites.filter((s) => s.id !== siteId) }
+		}));
+		this.persist();
+		toastStore.push(`Removed site ${target.domain}`, { tone: 'warn' });
+	}
+
+	renewNginxSsl(siteId?: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			nginx: {
+				...srv.nginx,
+				sites: srv.nginx.sites.map((s) =>
+					(!siteId || s.id === siteId) && s.ssl.enabled
+						? { ...s, ssl: { ...s.ssl, expiresDays: 90 } }
+						: s
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(siteId ? 'TLS certificate renewed (90 days)' : 'All TLS certificates renewed', {
+			tone: 'ok'
+		});
+	}
+
+	updateNginxGlobalSecurity(patch: Partial<NginxGlobalSecurity>) {
+		this.updateActive((srv) => ({
+			...srv,
+			nginx: {
+				...srv.nginx,
+				globalSecurity: { ...srv.nginx.globalSecurity, ...patch }
+			}
+		}));
+		this.persist();
+		toastStore.push('Nginx global security & performance updated', { tone: 'ok' });
+	}
+
+	// ==================== POSTGRESQL STUDIO ====================
+
+	addPgDatabase(input: { name: string; owner: string; encoding: string; extensions: string[] }) {
+		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		if (!clean) return;
+		if (this.postgres.databases.some((d) => d.name === clean)) {
+			toastStore.push('Database already exists', { description: clean, tone: 'warn' });
+			return;
+		}
+		const db: PgDatabase = {
+			id: `pgd-${Date.now()}`,
+			name: clean,
+			owner: input.owner || 'postgres',
+			encoding: input.encoding || 'UTF8',
+			sizeMb: 8,
+			connections: 0,
+			extensions: input.extensions,
+			lastBackup: 'Never'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, databases: [db, ...srv.postgres.databases] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `PostgreSQL database "${clean}" created`, 'ok');
+		this.persist();
+		toastStore.push(`Database ${clean} created`, { tone: 'ok' });
+		return db;
+	}
+
+	togglePgExtension(dbId: string, ext: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: {
+				...srv.postgres,
+				databases: srv.postgres.databases.map((d) => {
+					if (d.id !== dbId) return d;
+					const exists = d.extensions.includes(ext);
+					return {
+						...d,
+						extensions: exists ? d.extensions.filter((x) => x !== ext) : [...d.extensions, ext]
+					};
+				})
+			}
+		}));
+		this.persist();
+		toastStore.push(`Extension ${ext} updated`, { tone: 'ok' });
+	}
+
+	createPgBackup(dbName: string, format: 'custom' | 'sql.gz' = 'custom') {
+		const db = this.postgres.databases.find((d) => d.name === dbName);
+		if (!db) return;
+		const snap: PgBackupSnapshot = {
+			id: `pgb-${Date.now()}`,
+			database: db.name,
+			filename: `${db.name}_${nowFull().replace(/[- :]/g, '').slice(0, 12)}.${format === 'custom' ? 'dump' : 'sql.gz'}`,
+			sizeMb: Math.max(2, Math.round(db.sizeMb * 0.24)),
+			format,
+			createdAt: `Today, ${nowHHMM()}`
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: {
+				...srv.postgres,
+				backups: [snap, ...srv.postgres.backups],
+				databases: srv.postgres.databases.map((d) =>
+					d.name === dbName ? { ...d, lastBackup: 'Just now' } : d
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Backup created for ${dbName}`, { description: snap.filename, tone: 'ok' });
+	}
+
+	removePgDatabase(dbId: string) {
+		const target = this.postgres.databases.find((d) => d.id === dbId);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: {
+				...srv.postgres,
+				databases: srv.postgres.databases.filter((d) => d.id !== dbId)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Dropped database ${target.name}`, { tone: 'warn' });
+	}
+
+	addPgRole(input: { name: string; createDb: boolean; superuser: boolean; connectionLimit: number }) {
+		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		if (!clean) return;
+		const role: PgRole = {
+			id: `pgr-${Date.now()}`,
+			name: clean,
+			canLogin: true,
+			superuser: input.superuser,
+			createDb: input.createDb,
+			connectionLimit: Number(input.connectionLimit) || 30,
+			authMethod: 'scram-sha-256'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, roles: [...srv.postgres.roles, role] }
+		}));
+		this.persist();
+		toastStore.push(`Role ${clean} created (SCRAM-SHA-256)`, { tone: 'ok' });
+	}
+
+	removePgRole(roleId: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, roles: srv.postgres.roles.filter((r) => r.id !== roleId) }
+		}));
+		this.persist();
+		toastStore.push('PostgreSQL role dropped', { tone: 'info' });
+	}
+
+	addPgHbaRule(rule: Omit<PgHbaRule, 'id'>) {
+		const next: PgHbaRule = { ...rule, id: `hba-${Date.now()}` };
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, hbaRules: [...srv.postgres.hbaRules, next] }
+		}));
+		this.persist();
+		toastStore.push('pg_hba.conf rule applied', { tone: 'ok' });
+	}
+
+	removePgHbaRule(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, hbaRules: srv.postgres.hbaRules.filter((r) => r.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('pg_hba.conf rule removed', { tone: 'info' });
+	}
+
+	updatePgTuning(patch: Partial<PgTuningConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			postgres: { ...srv.postgres, tuning: { ...srv.postgres.tuning, ...patch } }
+		}));
+		this.persist();
+		toastStore.push('PostgreSQL tuning applied', { tone: 'ok' });
+	}
+
+	// ==================== DOCKER & COMPOSE ====================
+
+	addDockerContainer(input: {
+		name: string;
+		image: string;
+		ports: string;
+		memoryLimitMb: number;
+		restartPolicy: DockerContainer['restartPolicy'];
+		readOnlyRootFs: boolean;
+		nonRootUser: boolean;
+	}) {
+		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+		if (!clean || !input.image.trim()) return;
+		const next: DockerContainer = {
+			id: `cnt-${Date.now()}`,
+			name: clean,
+			image: input.image.trim(),
+			status: 'running',
+			ports: input.ports.trim() || 'internal',
+			cpuPercent: 0.4,
+			memoryMb: 38,
+			memoryLimitMb: Math.max(64, Number(input.memoryLimitMb) || 256),
+			restartPolicy: input.restartPolicy,
+			readOnlyRootFs: input.readOnlyRootFs,
+			nonRootUser: input.nonRootUser,
+			envVars: [{ key: 'TZ', value: 'Asia/Jakarta' }],
+			logs: [`${nowFull()} INFO container ${clean} started from ${input.image.trim()}`]
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			docker: { ...srv.docker, containers: [next, ...srv.docker.containers] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Deployed Docker container "${clean}"`, 'ok');
+		this.persist();
+		toastStore.push(`Container ${clean} deployed`, { tone: 'ok' });
+		return next;
+	}
+
+	controlDockerContainer(id: string, action: 'start' | 'stop' | 'restart' | 'remove') {
+		if (action === 'remove') {
+			this.updateActive((srv) => ({
+				...srv,
+				docker: { ...srv.docker, containers: srv.docker.containers.filter((c) => c.id !== id) }
+			}));
+			this.persist();
+			toastStore.push('Container removed', { tone: 'warn' });
+			return;
+		}
+		this.updateActive((srv) => ({
+			...srv,
+			docker: {
+				...srv.docker,
+				containers: srv.docker.containers.map((c) =>
+					c.id === id
+						? {
+								...c,
+								status: action === 'stop' ? 'exited' : 'running',
+								cpuPercent: action === 'stop' ? 0 : 1.1,
+								memoryMb: action === 'stop' ? 0 : Math.max(42, c.memoryMb),
+								logs: [...c.logs, `${nowFull()} INFO container ${action}ed via vPanel`]
+							}
+						: c
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Container ${action}ed`, { tone: action === 'stop' ? 'warn' : 'ok' });
+	}
+
+	updateDockerContainer(id: string, patch: Partial<DockerContainer>) {
+		this.updateActive((srv) => ({
+			...srv,
+			docker: {
+				...srv.docker,
+				containers: srv.docker.containers.map((c) => (c.id === id ? { ...c, ...patch } : c))
+			}
+		}));
+		this.persist();
+		toastStore.push('Container policy updated', { tone: 'ok' });
+	}
+
+	deployDockerStack(input: { name: string; composeYaml: string }) {
+		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+		if (!clean || !input.composeYaml.trim()) return;
+		const stack: DockerStack = {
+			id: `stk-${Date.now()}`,
+			name: clean,
+			status: 'running',
+			servicesCount: Math.max(1, (input.composeYaml.match(/image:/g) ?? []).length),
+			updatedAt: nowFull(),
+			composeYaml: input.composeYaml
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			docker: { ...srv.docker, stacks: [stack, ...srv.docker.stacks] }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Deployed Compose stack "${clean}"`, 'ok');
+		this.persist();
+		toastStore.push(`Stack ${clean} deployed`, { tone: 'ok' });
+	}
+
+	removeDockerStack(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			docker: { ...srv.docker, stacks: srv.docker.stacks.filter((s) => s.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Compose stack removed', { tone: 'warn' });
+	}
+
+	pruneDockerUnused() {
+		const unusedImgMb = this.docker.images
+			.filter((i) => !i.inUse)
+			.reduce((s, i) => s + i.sizeMb, 0);
+		const unusedVolMb = this.docker.volumes
+			.filter((v) => !v.inUse)
+			.reduce((s, v) => s + v.sizeMb, 0);
+		this.updateActive((srv) => ({
+			...srv,
+			docker: {
+				...srv.docker,
+				images: srv.docker.images.filter((i) => i.inUse),
+				volumes: srv.docker.volumes.filter((v) => v.inUse)
+			}
+		}));
+		this.persist();
+		toastStore.push('Unused images & volumes pruned', {
+			description: `${unusedImgMb + unusedVolMb} MB reclaimed.`,
+			tone: 'ok'
+		});
+	}
+
+	updateDockerSecurity(patch: Partial<DockerSecurityConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			docker: { ...srv.docker, security: { ...srv.docker.security, ...patch } }
+		}));
+		this.persist();
+		toastStore.push('Docker daemon hardening saved', { tone: 'ok' });
 	}
 
 	private syncPluginSideEffects(serverId: string, plugin: PluginManifest) {

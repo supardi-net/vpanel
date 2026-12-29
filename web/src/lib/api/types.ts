@@ -331,6 +331,178 @@ export interface MailServerData {
 	sent24h: number;
 }
 
+export interface NginxSite {
+	id: string;
+	domain: string;
+	type: 'reverse-proxy' | 'static' | 'load-balancer';
+	upstream: string;
+	ssl: {
+		enabled: boolean;
+		provider: 'letsencrypt' | 'custom' | 'none';
+		expiresDays: number;
+		forceHttps: boolean;
+		hsts: boolean;
+		http3: boolean;
+	};
+	security: {
+		wafEnabled: boolean;
+		rateLimitRps: number;
+		securityHeaders: boolean;
+		blockBadBots: boolean;
+	};
+	status: 'active' | 'paused';
+	traffic24h: string;
+	customDirectives: string;
+}
+
+export interface NginxGlobalSecurity {
+	preset: 'recommended' | 'strict-waf' | 'custom';
+	http3Quic: boolean;
+	brotliLevel: number;
+	serverTokensOff: boolean;
+	tlsMinVersion: '1.2' | '1.3';
+	clientMaxBodyMb: number;
+	defaultRateLimitRps: number;
+}
+
+export interface NginxLogEntry {
+	id: string;
+	timestamp: string;
+	domain: string;
+	status: number;
+	method: string;
+	path: string;
+	ip: string;
+	category: 'access' | 'waf' | 'error';
+	note?: string;
+}
+
+export interface NginxData {
+	sites: NginxSite[];
+	globalSecurity: NginxGlobalSecurity;
+	logs: NginxLogEntry[];
+}
+
+export interface PgDatabase {
+	id: string;
+	name: string;
+	owner: string;
+	encoding: string;
+	sizeMb: number;
+	connections: number;
+	extensions: string[];
+	lastBackup: string;
+}
+
+export interface PgRole {
+	id: string;
+	name: string;
+	canLogin: boolean;
+	superuser: boolean;
+	createDb: boolean;
+	connectionLimit: number;
+	authMethod: 'scram-sha-256';
+}
+
+export interface PgHbaRule {
+	id: string;
+	type: 'local' | 'hostssl' | 'host';
+	database: string;
+	user: string;
+	address: string;
+	method: 'scram-sha-256' | 'reject';
+	comment: string;
+}
+
+export interface PgBackupSnapshot {
+	id: string;
+	database: string;
+	filename: string;
+	sizeMb: number;
+	format: 'custom' | 'sql.gz';
+	createdAt: string;
+}
+
+export interface PgTuningConfig {
+	preset: 'web-balanced' | 'oltp-high' | 'low-ram' | 'custom';
+	sharedBuffersMb: number;
+	effectiveCacheMb: number;
+	workMemMb: number;
+	maxConnections: number;
+	sslRequired: boolean;
+	listenAddress: '127.0.0.1' | '0.0.0.0';
+	logMinDurationMs: number;
+}
+
+export interface PostgresData {
+	version: string;
+	databases: PgDatabase[];
+	roles: PgRole[];
+	hbaRules: PgHbaRule[];
+	backups: PgBackupSnapshot[];
+	tuning: PgTuningConfig;
+}
+
+export interface DockerContainer {
+	id: string;
+	name: string;
+	image: string;
+	stackName?: string;
+	status: 'running' | 'exited' | 'restarting';
+	ports: string;
+	cpuPercent: number;
+	memoryMb: number;
+	memoryLimitMb: number;
+	restartPolicy: 'unless-stopped' | 'always' | 'no';
+	readOnlyRootFs: boolean;
+	nonRootUser: boolean;
+	envVars: Array<{ key: string; value: string; secret?: boolean }>;
+	logs: string[];
+}
+
+export interface DockerStack {
+	id: string;
+	name: string;
+	status: 'running' | 'partial' | 'stopped';
+	servicesCount: number;
+	updatedAt: string;
+	composeYaml: string;
+}
+
+export interface DockerImage {
+	id: string;
+	repository: string;
+	tag: string;
+	sizeMb: number;
+	inUse: boolean;
+	createdAt: string;
+}
+
+export interface DockerVolume {
+	name: string;
+	driver: string;
+	sizeMb: number;
+	inUse: boolean;
+}
+
+export interface DockerSecurityConfig {
+	liveRestore: boolean;
+	blockPrivileged: boolean;
+	iccDisabled: boolean;
+	noNewPrivilegesDefault: boolean;
+	logMaxSizeMb: number;
+	logMaxFiles: number;
+}
+
+export interface DockerData {
+	engineVersion: string;
+	containers: DockerContainer[];
+	stacks: DockerStack[];
+	images: DockerImage[];
+	volumes: DockerVolume[];
+	security: DockerSecurityConfig;
+}
+
 export interface ServerNodeState {
 	id: string;
 	name: string;
@@ -342,6 +514,9 @@ export interface ServerNodeState {
 	metrics: LiveMetrics;
 	plugins: PluginManifest[];
 	mail: MailServerData;
+	nginx: NginxData;
+	postgres: PostgresData;
+	docker: DockerData;
 	services: SystemService[];
 	files: FileEntry[];
 	cronJobs: CronJob[];

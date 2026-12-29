@@ -1,14 +1,17 @@
 import type {
 	ActivityEvent,
 	CronJob,
+	DockerData,
 	FileEntry,
 	FirewallRule,
 	MailServerData,
 	MetricSample,
+	NginxData,
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
 	PluginManifest,
+	PostgresData,
 	ServerNodeState,
 	SshKey,
 	SystemService,
@@ -1639,6 +1642,368 @@ export const INITIAL_MAIL_DATA: MailServerData = {
 	sent24h: 1284
 };
 
+export const INITIAL_NGINX_DATA: NginxData = {
+	sites: [
+		{
+			id: 'nx-1',
+			domain: 'app.vpanel.dev',
+			type: 'reverse-proxy',
+			upstream: '127.0.0.1:3000',
+			ssl: {
+				enabled: true,
+				provider: 'letsencrypt',
+				expiresDays: 62,
+				forceHttps: true,
+				hsts: true,
+				http3: true
+			},
+			security: {
+				wafEnabled: true,
+				rateLimitRps: 60,
+				securityHeaders: true,
+				blockBadBots: true
+			},
+			status: 'active',
+			traffic24h: '4.8 GB',
+			customDirectives: 'proxy_read_timeout 60s;\nproxy_buffering off;'
+		},
+		{
+			id: 'nx-2',
+			domain: 'api.vpanel.dev',
+			type: 'load-balancer',
+			upstream: '127.0.0.1:8080, 127.0.0.1:8081',
+			ssl: {
+				enabled: true,
+				provider: 'letsencrypt',
+				expiresDays: 62,
+				forceHttps: true,
+				hsts: true,
+				http3: true
+			},
+			security: {
+				wafEnabled: true,
+				rateLimitRps: 120,
+				securityHeaders: true,
+				blockBadBots: true
+			},
+			status: 'active',
+			traffic24h: '11.2 GB',
+			customDirectives: 'client_max_body_size 32m;'
+		},
+		{
+			id: 'nx-3',
+			domain: 'docs.vpanel.dev',
+			type: 'static',
+			upstream: '/var/www/docs',
+			ssl: {
+				enabled: true,
+				provider: 'letsencrypt',
+				expiresDays: 14,
+				forceHttps: true,
+				hsts: true,
+				http3: false
+			},
+			security: {
+				wafEnabled: false,
+				rateLimitRps: 200,
+				securityHeaders: true,
+				blockBadBots: true
+			},
+			status: 'active',
+			traffic24h: '890 MB',
+			customDirectives: 'expires 7d;\nadd_header Cache-Control "public, immutable";'
+		}
+	],
+	globalSecurity: {
+		preset: 'recommended',
+		http3Quic: true,
+		brotliLevel: 5,
+		serverTokensOff: true,
+		tlsMinVersion: '1.3',
+		clientMaxBodyMb: 32,
+		defaultRateLimitRps: 60
+	},
+	logs: [
+		{
+			id: 'nxl-1',
+			timestamp: '11:46:21',
+			domain: 'api.vpanel.dev',
+			status: 200,
+			method: 'POST',
+			path: '/v1/auth/session',
+			ip: '114.122.41.18',
+			category: 'access'
+		},
+		{
+			id: 'nxl-2',
+			timestamp: '11:45:03',
+			domain: 'app.vpanel.dev',
+			status: 403,
+			method: 'GET',
+			path: '/.env',
+			ip: '193.142.146.35',
+			category: 'waf',
+			note: 'Blocked by WAF rule: sensitive-file-probe'
+		},
+		{
+			id: 'nxl-3',
+			timestamp: '11:44:12',
+			domain: 'api.vpanel.dev',
+			status: 429,
+			method: 'POST',
+			path: '/v1/login',
+			ip: '45.155.205.91',
+			category: 'waf',
+			note: 'Rate limit exceeded (120 req/s)'
+		},
+		{
+			id: 'nxl-4',
+			timestamp: '11:41:50',
+			domain: 'docs.vpanel.dev',
+			status: 200,
+			method: 'GET',
+			path: '/getting-started',
+			ip: '103.28.11.4',
+			category: 'access'
+		}
+	]
+};
+
+export const INITIAL_POSTGRES_DATA: PostgresData = {
+	version: '17.2',
+	databases: [
+		{
+			id: 'pgd-1',
+			name: 'saas_production',
+			owner: 'saas_app',
+			encoding: 'UTF8',
+			sizeMb: 940,
+			connections: 14,
+			extensions: ['uuid-ossp', 'pg_trgm', 'pg_stat_statements'],
+			lastBackup: '2 hours ago'
+		},
+		{
+			id: 'pgd-2',
+			name: 'billing_ledger',
+			owner: 'billing_svc',
+			encoding: 'UTF8',
+			sizeMb: 380,
+			connections: 4,
+			extensions: ['uuid-ossp', 'pgcrypto'],
+			lastBackup: '2 hours ago'
+		}
+	],
+	roles: [
+		{
+			id: 'pgr-1',
+			name: 'saas_app',
+			canLogin: true,
+			superuser: false,
+			createDb: false,
+			connectionLimit: 60,
+			authMethod: 'scram-sha-256'
+		},
+		{
+			id: 'pgr-2',
+			name: 'billing_svc',
+			canLogin: true,
+			superuser: false,
+			createDb: false,
+			connectionLimit: 25,
+			authMethod: 'scram-sha-256'
+		},
+		{
+			id: 'pgr-3',
+			name: 'postgres',
+			canLogin: true,
+			superuser: true,
+			createDb: true,
+			connectionLimit: -1,
+			authMethod: 'scram-sha-256'
+		}
+	],
+	hbaRules: [
+		{
+			id: 'hba-1',
+			type: 'local',
+			database: 'all',
+			user: 'postgres',
+			address: 'unix-socket',
+			method: 'scram-sha-256',
+			comment: 'Local superuser maintenance'
+		},
+		{
+			id: 'hba-2',
+			type: 'hostssl',
+			database: 'saas_production',
+			user: 'saas_app',
+			address: '127.0.0.1/32',
+			method: 'scram-sha-256',
+			comment: 'Localhost TLS app pool'
+		},
+		{
+			id: 'hba-3',
+			type: 'hostssl',
+			database: 'all',
+			user: 'all',
+			address: '10.10.0.0/16',
+			method: 'scram-sha-256',
+			comment: 'Private VPC internal cluster'
+		}
+	],
+	backups: [
+		{
+			id: 'pgb-1',
+			database: 'saas_production',
+			filename: 'saas_production_20261229_1000.dump',
+			sizeMb: 218,
+			format: 'custom',
+			createdAt: 'Today, 10:00'
+		},
+		{
+			id: 'pgb-2',
+			database: 'billing_ledger',
+			filename: 'billing_ledger_20261229_1000.sql.gz',
+			sizeMb: 64,
+			format: 'sql.gz',
+			createdAt: 'Today, 10:00'
+		}
+	],
+	tuning: {
+		preset: 'web-balanced',
+		sharedBuffersMb: 2048,
+		effectiveCacheMb: 6144,
+		workMemMb: 16,
+		maxConnections: 100,
+		sslRequired: true,
+		listenAddress: '127.0.0.1',
+		logMinDurationMs: 500
+	}
+};
+
+export const INITIAL_DOCKER_DATA: DockerData = {
+	engineVersion: '27.4.1',
+	containers: [
+		{
+			id: 'cnt-1',
+			name: 'api-gateway',
+			image: 'ghcr.io/acme/api:2.4',
+			stackName: 'core-saas',
+			status: 'running',
+			ports: '127.0.0.1:8080->8080/tcp',
+			cpuPercent: 3.2,
+			memoryMb: 142,
+			memoryLimitMb: 512,
+			restartPolicy: 'unless-stopped',
+			readOnlyRootFs: true,
+			nonRootUser: true,
+			envVars: [
+				{ key: 'NODE_ENV', value: 'production' },
+				{ key: 'PORT', value: '8080' },
+				{ key: 'DATABASE_URL', value: 'postgres://saas_app:****@127.0.0.1:5432/saas_production', secret: true }
+			],
+			logs: [
+				'2026-12-29T11:44:01Z INFO listening on 0.0.0.0:8080 (non-root uid=1000)',
+				'2026-12-29T11:45:12Z INFO healthcheck /healthz 200 OK (1.8ms)'
+			]
+		},
+		{
+			id: 'cnt-2',
+			name: 'worker-queue',
+			image: 'ghcr.io/acme/worker:2.4',
+			stackName: 'core-saas',
+			status: 'running',
+			ports: 'internal',
+			cpuPercent: 1.8,
+			memoryMb: 96,
+			memoryLimitMb: 512,
+			restartPolicy: 'unless-stopped',
+			readOnlyRootFs: true,
+			nonRootUser: true,
+			envVars: [
+				{ key: 'CONCURRENCY', value: '8' },
+				{ key: 'REDIS_URL', value: 'redis://127.0.0.1:6379/0', secret: true }
+			],
+			logs: [
+				'2026-12-29T11:43:00Z INFO processed 142 background jobs in 1.2s',
+				'2026-12-29T11:45:00Z INFO worker heartbeat ok'
+			]
+		},
+		{
+			id: 'cnt-3',
+			name: 'uptime-kuma',
+			image: 'louislam/uptime-kuma:1',
+			stackName: 'observability',
+			status: 'running',
+			ports: '127.0.0.1:3001->3001/tcp',
+			cpuPercent: 0.6,
+			memoryMb: 118,
+			memoryLimitMb: 256,
+			restartPolicy: 'unless-stopped',
+			readOnlyRootFs: false,
+			nonRootUser: true,
+			envVars: [{ key: 'TZ', value: 'Asia/Jakarta' }],
+			logs: ['2026-12-29T11:40:10Z INFO all 6 monitors UP (100% 24h)']
+		}
+	],
+	stacks: [
+		{
+			id: 'stk-1',
+			name: 'core-saas',
+			status: 'running',
+			servicesCount: 2,
+			updatedAt: '2026-12-27 14:20',
+			composeYaml: `services:
+  api-gateway:
+    image: ghcr.io/acme/api:2.4
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+  worker-queue:
+    image: ghcr.io/acme/worker:2.4
+    restart: unless-stopped
+    read_only: true`
+		},
+		{
+			id: 'stk-2',
+			name: 'observability',
+			status: 'running',
+			servicesCount: 1,
+			updatedAt: '2026-12-22 09:00',
+			composeYaml: `services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - kuma-data:/app/data`
+		}
+	],
+	images: [
+		{ id: 'img-1', repository: 'ghcr.io/acme/api', tag: '2.4', sizeMb: 148, inUse: true, createdAt: '3d ago' },
+		{ id: 'img-2', repository: 'ghcr.io/acme/worker', tag: '2.4', sizeMb: 132, inUse: true, createdAt: '3d ago' },
+		{ id: 'img-3', repository: 'louislam/uptime-kuma', tag: '1', sizeMb: 412, inUse: true, createdAt: '12d ago' },
+		{ id: 'img-4', repository: 'ghcr.io/acme/api', tag: '2.3-old', sizeMb: 146, inUse: false, createdAt: '19d ago' }
+	],
+	volumes: [
+		{ name: 'kuma-data', driver: 'local', sizeMb: 84, inUse: true },
+		{ name: 'api-uploads', driver: 'local', sizeMb: 420, inUse: true },
+		{ name: 'staging-cache-old', driver: 'local', sizeMb: 215, inUse: false }
+	],
+	security: {
+		liveRestore: true,
+		blockPrivileged: true,
+		iccDisabled: true,
+		noNewPrivilegesDefault: true,
+		logMaxSizeMb: 10,
+		logMaxFiles: 3
+	}
+};
+
 function buildPluginSet(enabledIds: string[], installedDisabledIds: string[] = []): PluginManifest[] {
 	return structuredClone(INITIAL_PLUGINS).map((p) => {
 		if (enabledIds.includes(p.id)) {
@@ -1723,6 +2088,23 @@ export function createBlankServerNode(input: {
 			queue: [],
 			sent24h: 0
 		},
+		nginx: {
+			...structuredClone(INITIAL_NGINX_DATA),
+			sites: [],
+			logs: []
+		},
+		postgres: {
+			...structuredClone(INITIAL_POSTGRES_DATA),
+			databases: [],
+			backups: []
+		},
+		docker: {
+			...structuredClone(INITIAL_DOCKER_DATA),
+			containers: [],
+			stacks: [],
+			images: [],
+			volumes: []
+		},
 		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
@@ -1768,6 +2150,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		},
 		plugins: structuredClone(INITIAL_PLUGINS),
 		mail: structuredClone(INITIAL_MAIL_DATA),
+		nginx: structuredClone(INITIAL_NGINX_DATA),
+		postgres: structuredClone(INITIAL_POSTGRES_DATA),
+		docker: structuredClone(INITIAL_DOCKER_DATA),
 		services: structuredClone(INITIAL_SERVICES),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS),
@@ -1816,6 +2201,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		},
 		plugins: buildPluginSet(['mail-suite', 'powerdns']),
 		mail: structuredClone(INITIAL_MAIL_DATA),
+		nginx: structuredClone(INITIAL_NGINX_DATA),
+		postgres: structuredClone(INITIAL_POSTGRES_DATA),
+		docker: structuredClone(INITIAL_DOCKER_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -1935,6 +2323,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		},
 		plugins: buildPluginSet(['postgres-db', 's3-backup']),
 		mail: structuredClone(INITIAL_MAIL_DATA),
+		nginx: structuredClone(INITIAL_NGINX_DATA),
+		postgres: structuredClone(INITIAL_POSTGRES_DATA),
+		docker: structuredClone(INITIAL_DOCKER_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -2010,6 +2401,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		},
 		plugins: buildPluginSet(INITIAL_PLUGINS.map((p) => p.id)),
 		mail: structuredClone(INITIAL_MAIL_DATA),
+		nginx: structuredClone(INITIAL_NGINX_DATA),
+		postgres: structuredClone(INITIAL_POSTGRES_DATA),
+		docker: structuredClone(INITIAL_DOCKER_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			...INITIAL_PLUGINS.map((p, idx) => ({
