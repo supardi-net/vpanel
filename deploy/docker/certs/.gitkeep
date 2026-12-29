@@ -1,0 +1,3 @@
+# Local mkcert wildcard certs (wildcard.crt + wildcard.key) are generated here by:
+#   ./scripts/setup-local-tld.sh tls
+# Private keys are gitignored.

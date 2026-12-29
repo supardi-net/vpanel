@@ -22,18 +22,23 @@ DNSMASQ_IP="127.0.0.2"
 DNSMASQ_DROPIN="/etc/dnsmasq.d/vpanel-${TLD}.conf"
 SYSTEMD_UNIT="/etc/systemd/system/vpanel-local-tld.service"
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+CERTS_DIR="$ROOT_DIR/deploy/docker/certs"
+
 usage() {
   cat <<'EOF'
-vPanel Local Wildcard TLD Helper (Linux systemd-resolved + dnsmasq)
+vPanel Local Wildcard TLD & TLS Helper (Linux systemd-resolved + dnsmasq + mkcert)
 
 Penggunaan:
   sudo ./scripts/setup-local-tld.sh install [tld]     Pasang split-DNS *.tld -> 127.0.0.1 (persisten saat reboot)
-  ./scripts/setup-local-tld.sh status [tld]           Cek status dnsmasq, vpanel0, & uji resolve
+  ./scripts/setup-local-tld.sh tls [tld]              Buat sertifikat TLS wildcard terpercaya via mkcert untuk HTTPS lokal
+  ./scripts/setup-local-tld.sh status [tld]           Cek status dnsmasq, vpanel0, sertifikat TLS, & uji resolve
   sudo ./scripts/setup-local-tld.sh uninstall [tld]   Hapus bersih seluruh konfigurasi split-DNS lokal
 
 Contoh:
   sudo ./scripts/setup-local-tld.sh install           # Mengaktifkan *.test -> 127.0.0.1
-  sudo ./scripts/setup-local-tld.sh install vpanel    # Mengaktifkan *.vpanel -> 127.0.0.1
+  ./scripts/setup-local-tld.sh tls                    # Membuat wildcard TLS *.test & *.vpanel.test (gembok hijau!)
   ./scripts/setup-local-tld.sh status
 EOF
 }
@@ -126,12 +131,51 @@ EOF
   echo "  - Customer Portal     : http://portal.vpanel.${TLD}:2083"
 }
 
+cmd_tls() {
+  validate_tld
+  if ! command -v mkcert >/dev/null 2>&1; then
+    echo "Error: 'mkcert' belum terpasang. Pasang terlebih dahulu (pacman -S mkcert / apt install mkcert)." >&2
+    exit 1
+  fi
+
+  local caroot
+  caroot="$(mkcert -CAROOT)"
+  if [[ ! -f "${caroot}/rootCA.pem" ]]; then
+    echo ">>> Memasang root CA lokal mkcert ke trust store browser/sistem..."
+    mkcert -install
+  fi
+
+  mkdir -p "$CERTS_DIR"
+  echo ">>> Membuat sertifikat wildcard TLS terpercaya (*.vpanel.${TLD}, vpanel.${TLD}, tokobagus.${TLD}, kopikita.${TLD}, *.${TLD}, localhost)..."
+  mkcert \
+    -cert-file "${CERTS_DIR}/wildcard.crt" \
+    -key-file "${CERTS_DIR}/wildcard.key" \
+    "*.vpanel.${TLD}" "vpanel.${TLD}" "tokobagus.${TLD}" "kopikita.${TLD}" "*.${TLD}" "localhost" "127.0.0.1" "::1" "${@:3}"
+
+  # Pastikan container Docker Nginx bisa membaca sertifikat (bind mount :ro)
+  chmod 0644 "${CERTS_DIR}/wildcard.crt" "${CERTS_DIR}/wildcard.key"
+
+  echo
+  echo "SUKSES! Sertifikat TLS lokal siap di:"
+  echo "  - ${CERTS_DIR}/wildcard.crt"
+  echo "  - ${CERTS_DIR}/wildcard.key"
+  echo "Jalankan './scripts/demo-docker.sh up' untuk mengaktifkan HTTPS TLS 1.3 di:"
+  echo "  - https://panel.vpanel.${TLD}   (Admin Control Plane)"
+  echo "  - https://portal.vpanel.${TLD}  (Customer Hosting Portal)"
+  echo "  - https://tokobagus.${TLD}      (Situs dengan Auto-SSL di Nginx Plugin)"
+}
+
 cmd_status() {
   validate_tld
   echo "=== Service Status ==="
   printf "dnsmasq            : %s\n" "$(systemctl is-active dnsmasq 2>/dev/null || true)"
   printf "vpanel-local-tld   : %s\n" "$(systemctl is-active vpanel-local-tld.service 2>/dev/null || true)"
   printf "systemd-resolved   : %s\n" "$(systemctl is-active systemd-resolved 2>/dev/null || true)"
+  if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
+    printf "local-tls-cert     : ready (%s/wildcard.crt)\n" "$CERTS_DIR"
+  else
+    printf "local-tls-cert     : not generated (jalankan: ./scripts/setup-local-tld.sh tls %s)\n" "$TLD"
+  fi
   echo
   echo "=== Split-DNS Interface (${IFACE}) ==="
   resolvectl status "$IFACE" 2>&1 || echo "Interface ${IFACE} belum aktif."
@@ -163,6 +207,7 @@ cmd_uninstall() {
 
 case "$ACTION" in
   install) cmd_install ;;
+  tls) cmd_tls ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
   *) usage ;;

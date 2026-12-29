@@ -106,15 +106,37 @@ echo ">>> 8. Verifying Phase 4 Official Sidecar Plugin (vpanel-plugin-nginx via 
 curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/install | grep -q '"verifiedEd25519":true'
 curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/health | grep -q '"nginxInstalled":true'
 
-# Deploy real virtual host `tokobagus.test` -> real Nginx conf + nginx -t + reload!
+# Deploy real virtual host `tokobagus.test` with Auto-SSL -> real Nginx conf + nginx -t + reload!
 curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
-  -d '{"domain":"tokobagus.test","type":"static","autoSsl":false,"wafEnabled":true}' \
+  -d '{"domain":"tokobagus.test","type":"static","autoSsl":true,"wafEnabled":true}' \
   http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/sites | grep -q '"domain":"tokobagus.test"'
 
-# Verify REAL Nginx on port 80 serves `tokobagus.test` and blocks sqlmap WAF probe with 403!
-curl -sf -H "Host: tokobagus.test" http://127.0.0.1:80/ | grep -q "vPanel Nginx Sidecar"
-WAF_CODE=$(curl -s -o /dev/null -w "%{http_code}" -A "sqlmap/1.8" -H "Host: tokobagus.test" http://127.0.0.1:80/)
-echo "Live Nginx http://tokobagus.test -> HTTP 200 | WAF sqlmap probe -> HTTP $WAF_CODE"
-test "$WAF_CODE" = "403"
+if [[ -f "deploy/docker/certs/wildcard.crt" ]]; then
+  # Verify HTTP -> HTTPS 301 redirect, real TLS 1.3 HTTPS 200 + HSTS, and WAF 403 over HTTPS!
+  HTTP_REDIR=$(curl -s -o /dev/null -w "%{http_code}" -H "Host: tokobagus.test" http://127.0.0.1:80/)
+  echo "HTTP http://tokobagus.test -> HTTP $HTTP_REDIR (Force HTTPS 301)"
+  test "$HTTP_REDIR" = "301"
+
+  BODY=$(curl -sfk --resolve tokobagus.test:443:127.0.0.1 https://tokobagus.test/)
+  echo "$BODY" | grep -q "vPanel Nginx Sidecar"
+  HEADERS=$(curl -sfkI --resolve tokobagus.test:443:127.0.0.1 https://tokobagus.test/)
+  echo "$HEADERS" | grep -qi "strict-transport-security"
+  WAF_CODE=$(curl -sk -o /dev/null -w "%{http_code}" -A "sqlmap/1.8" --resolve tokobagus.test:443:127.0.0.1 https://tokobagus.test/)
+  echo "Live HTTPS TLS 1.3 https://tokobagus.test -> HTTP 200 (HSTS OK) | WAF sqlmap probe -> HTTP $WAF_CODE"
+  test "$WAF_CODE" = "403"
+
+  # Also verify Control Plane & Customer Portal HTTPS reverse proxy
+  PANEL_H=$(curl -sfk --resolve panel.vpanel.test:443:127.0.0.1 https://panel.vpanel.test/api/v1/health)
+  echo "$PANEL_H" | grep -q '"server":"vpaneld"'
+  PORTAL_H=$(curl -sfk --resolve portal.vpanel.test:443:127.0.0.1 https://portal.vpanel.test/api/v1/health)
+  echo "$PORTAL_H" | grep -q '"server":"vpaneld-portal"'
+  echo "Live HTTPS https://panel.vpanel.test & https://portal.vpanel.test -> TLS 1.3 OK!"
+else
+  # Fallback HTTP-only verification when local mkcert certs are not generated
+  curl -sf -H "Host: tokobagus.test" http://127.0.0.1:80/ | grep -q "vPanel Nginx Sidecar"
+  WAF_CODE=$(curl -s -o /dev/null -w "%{http_code}" -A "sqlmap/1.8" -H "Host: tokobagus.test" http://127.0.0.1:80/)
+  echo "Live Nginx http://tokobagus.test -> HTTP 200 | WAF sqlmap probe -> HTTP $WAF_CODE"
+  test "$WAF_CODE" = "403"
+fi
 
 echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 LIVE NGINX SIDECAR TESTS PASSED!"

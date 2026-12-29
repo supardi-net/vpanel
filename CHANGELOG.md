@@ -7,6 +7,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Local HTTPS / TLS 1.3 Testing (`mkcert` + Port `443` + Force HTTPS/HSTS di `vpanel-plugin-nginx`)**:
+  - Menambahkan subperintah `./scripts/setup-local-tld.sh tls` untuk membuat sertifikat wildcard lokal terpercaya (`*.test`, `*.vpanel.test`) via `mkcert` ke `deploy/docker/certs/` (di-gitignore agar private key tidak pernah masuk Git).
+  - Mengupgrade `vpanel-plugin-nginx` untuk otomatis menghasilkan blok `listen 443 ssl http2;`, `ssl_protocols TLSv1.3;`, header `Strict-Transport-Security` (HSTS), dan redirect `301 https://` saat Auto-SSL aktif dan sertifikat domain/wildcard tersedia.
+  - Menambahkan reverse proxy HTTPS TLS 1.3 otomatis di Docker Sandbox (`deploy/docker/entrypoint-control.sh` + port `127.0.0.1:443:443`) untuk `https://panel.vpanel.test`, `https://portal.vpanel.test`, dan semua situs `.test` buatan vPanel.
 - **Phase 4 — Official Plugin Sidecar #1: `vpanel-plugin-nginx` & Unix Domain Socket IPC (`v0.4.0`)**:
   - **Sidecar Supervisor & Unix Socket IPC Proxy (`crates/vpanel-core/src/plugins.rs`, `router.rs`)**: Menjalankan binary plugin sidecar secara terisolasi (`installed/<id>/current/<entrypoint>`) pada Unix Domain Socket `run/<id>.sock` dengan proxy HTTP/1.1 di `ANY /api/v1/plugins/{id}/proxy/{*rest}` (berfungsi baik lokal maupun lewat Multi-Node Fleet Proxy ke remote headless `vpanel-agent`) serta pembungkusan otomatis binary sidecar ke dalam `.vpkg` bertanda tangan Ed25519.
   - **`crates/vpanel-plugin-nginx`**: Binary sidecar Rust resmi pertama untuk manajemen **Nginx Virtual Hosts** (`static`, `reverse-proxy`, `load-balancer`), scaffold `index.html`, security headers & WAF bad-bot (`403`), global `server_tokens off`, validasi `nginx -t` + auto-revert saat gagal, dan zero-downtime `nginx -s reload`.

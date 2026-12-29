@@ -57,14 +57,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=control-builder /usr/local/bin/vpaneld /usr/local/bin/vpaneld
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
-RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+COPY deploy/docker/entrypoint-control.sh /usr/local/bin/entrypoint-control.sh
+RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
     && /usr/local/bin/seed-sandbox.sh control-plane
 
-EXPOSE 80 8443 2083
+EXPOSE 80 443 8443 2083
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
     CMD curl -sf http://127.0.0.1:8443/api/v1/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/vpaneld"]
+ENTRYPOINT ["/usr/local/bin/entrypoint-control.sh"]
 
 # ---------- Stage 3B: Headless Target VPS Agent Image (`vpanel-agent`, 0 KB WebUI) ----------
 FROM debian:bookworm-slim AS headless-agent

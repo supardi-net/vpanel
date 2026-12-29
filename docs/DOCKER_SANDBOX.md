@@ -115,15 +115,26 @@ Ingin mengakses sandbox & situs uji coba lewat domain realistis (`http://panel.v
 Gunakan skrip helper Linux (`dnsmasq` + `systemd-resolved` split-DNS pada interface dummy `vpanel0` sehingga DNS internet utama/DoT tidak terganggu):
 
 ```bash
-# Pasang split-DNS wildcard *.test -> 127.0.0.1 (persisten saat reboot)
+# 1. Pasang split-DNS wildcard *.test -> 127.0.0.1 (persisten saat reboot)
 sudo ./scripts/setup-local-tld.sh install
 
-# Cek status & uji resolusi (tanpa sudo)
+# 2. Buat sertifikat wildcard HTTPS terpercaya (mkcert) untuk *.test & *.vpanel.test
+./scripts/setup-local-tld.sh tls
+
+# 3. Nyalakan / reload Docker sandbox agar HTTPS TLS 1.3 (port 443) aktif
+./scripts/demo-docker.sh up
+
+# Cek status dnsmasq, vpanel0, sertifikat TLS, & uji resolve (tanpa sudo)
 ./scripts/setup-local-tld.sh status
 
-# Hapus bersih kapan saja
+# Hapus bersih split-DNS kapan saja
 sudo ./scripts/setup-local-tld.sh uninstall
 ```
+
+Setelah langkah 1–3 aktif, Anda bisa langsung membuka tanpa mengetik port dengan **HTTPS TLS 1.3 valid (gembok hijau)**:
+- `https://panel.vpanel.test` — Admin Control Plane (WebSocket + PTY Terminal)
+- `https://portal.vpanel.test` — Customer Hosting Portal (Terisolasi)
+- `https://tokobagus.test` — Virtual host dengan Auto-SSL + Force HTTPS 301 + HSTS dari `vpanel-plugin-nginx`
 
 ---
 

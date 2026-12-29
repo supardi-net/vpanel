@@ -166,12 +166,19 @@ struct AppState {
     data_dir: PathBuf,
     conf_dir: PathBuf,
     sites_root: PathBuf,
+    certs_dir: PathBuf,
     skip_nginx_exec: bool,
     inner: Arc<RwLock<NginxStateData>>,
 }
 
 impl AppState {
-    fn new(data_dir: PathBuf, conf_dir: PathBuf, sites_root: PathBuf, skip_nginx_exec: bool) -> Self {
+    fn new(
+        data_dir: PathBuf,
+        conf_dir: PathBuf,
+        sites_root: PathBuf,
+        certs_dir: PathBuf,
+        skip_nginx_exec: bool,
+    ) -> Self {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&conf_dir);
         let _ = fs::create_dir_all(&sites_root);
@@ -186,6 +193,7 @@ impl AppState {
             data_dir,
             conf_dir,
             sites_root,
+            certs_dir,
             skip_nginx_exec,
             inner: Arc::new(RwLock::new(loaded)),
         }
@@ -342,34 +350,21 @@ pub fn validate_upstream(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_string())
 }
 
-pub fn render_site_conf(site: &NginxSite, sites_root: &Path) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
-        "# Managed by vPanel Official Plugin (vpanel-plugin-nginx)\n# Site ID: {} | Type: {}\n",
-        site.id, site.site_type
-    ));
-
-    let slug: String = site
-        .domain
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-
-    if site.site_type == "load-balancer" {
-        out.push_str(&format!("upstream vp_{slug} {{\n"));
-        for target in site.upstream.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            let clean_addr = target
-                .trim_start_matches("http://")
-                .trim_start_matches("https://");
-            out.push_str(&format!("    server {clean_addr};\n"));
-        }
-        out.push_str("}\n\n");
+pub fn resolve_ssl_cert_pair(certs_dir: &Path, domain: &str) -> Option<(PathBuf, PathBuf)> {
+    let per_domain_crt = certs_dir.join(format!("{domain}.crt"));
+    let per_domain_key = certs_dir.join(format!("{domain}.key"));
+    if per_domain_crt.is_file() && per_domain_key.is_file() {
+        return Some((per_domain_crt, per_domain_key));
     }
+    let wildcard_crt = certs_dir.join("wildcard.crt");
+    let wildcard_key = certs_dir.join("wildcard.key");
+    if wildcard_crt.is_file() && wildcard_key.is_file() {
+        return Some((wildcard_crt, wildcard_key));
+    }
+    None
+}
 
-    out.push_str("server {\n");
-    out.push_str("    listen 80;\n");
-    out.push_str(&format!("    server_name {};\n\n", site.domain));
-
+fn push_site_locations(out: &mut String, site: &NginxSite, sites_root: &Path, slug: &str) {
     if site.security.security_headers {
         out.push_str("    add_header X-Frame-Options \"SAMEORIGIN\" always;\n");
         out.push_str("    add_header X-Content-Type-Options \"nosniff\" always;\n");
@@ -427,8 +422,83 @@ pub fn render_site_conf(site: &NginxSite, sites_root: &Path) -> String {
             }
         }
     }
+}
 
-    out.push_str("}\n");
+pub fn render_site_conf(
+    site: &NginxSite,
+    sites_root: &Path,
+    global_sec: &NginxGlobalSecurity,
+    certs_dir: &Path,
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# Managed by vPanel Official Plugin (vpanel-plugin-nginx)\n# Site ID: {} | Type: {}\n",
+        site.id, site.site_type
+    ));
+
+    let slug: String = site
+        .domain
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+
+    if site.site_type == "load-balancer" {
+        out.push_str(&format!("upstream vp_{slug} {{\n"));
+        for target in site.upstream.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let clean_addr = target
+                .trim_start_matches("http://")
+                .trim_start_matches("https://");
+            out.push_str(&format!("    server {clean_addr};\n"));
+        }
+        out.push_str("}\n\n");
+    }
+
+    let cert_pair = if site.ssl.enabled {
+        resolve_ssl_cert_pair(certs_dir, &site.domain)
+    } else {
+        None
+    };
+
+    if let Some((crt_path, key_path)) = cert_pair {
+        // Port 80 block: redirect to HTTPS when force_https is enabled, otherwise serve both HTTP & HTTPS
+        out.push_str("server {\n");
+        out.push_str("    listen 80;\n");
+        out.push_str(&format!("    server_name {};\n\n", site.domain));
+        if site.ssl.force_https {
+            out.push_str("    return 301 https://$host$request_uri;\n");
+        } else {
+            push_site_locations(&mut out, site, sites_root, &slug);
+        }
+        out.push_str("}\n\n");
+
+        // Port 443 TLS 1.3 / HTTP/2 block
+        let tls_protocols = if global_sec.tls_min_version == "1.3" {
+            "TLSv1.3"
+        } else {
+            "TLSv1.2 TLSv1.3"
+        };
+        out.push_str("server {\n");
+        out.push_str("    listen 443 ssl http2;\n");
+        out.push_str(&format!("    server_name {};\n\n", site.domain));
+        out.push_str(&format!("    ssl_certificate {};\n", crt_path.display()));
+        out.push_str(&format!("    ssl_certificate_key {};\n", key_path.display()));
+        out.push_str(&format!("    ssl_protocols {tls_protocols};\n"));
+        out.push_str("    ssl_prefer_server_ciphers on;\n");
+        out.push_str("    ssl_session_cache shared:SSL:10m;\n");
+        out.push_str("    ssl_session_timeout 10m;\n\n");
+        if site.ssl.hsts {
+            out.push_str("    add_header Strict-Transport-Security \"max-age=31536000; includeSubDomains\" always;\n");
+        }
+        push_site_locations(&mut out, site, sites_root, &slug);
+        out.push_str("}\n");
+    } else {
+        out.push_str("server {\n");
+        out.push_str("    listen 80;\n");
+        out.push_str(&format!("    server_name {};\n\n", site.domain));
+        push_site_locations(&mut out, site, sites_root, &slug);
+        out.push_str("}\n");
+    }
+
     out
 }
 
@@ -621,8 +691,13 @@ async fn create_site_handler(
         custom_directives: String::new(),
     };
 
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
     let conf_path = state.conf_file_for(&domain);
-    let conf_body = render_site_conf(&site, &state.sites_root);
+    let conf_body = render_site_conf(&site, &state.sites_root, &global_sec, &state.certs_dir);
     if let Err(err) = fs::write(&conf_path, &conf_body) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -708,9 +783,14 @@ async fn update_site_handler(
         updated.custom_directives = cd;
     }
 
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
     let conf_path = state.conf_file_for(&updated.domain);
     let backup = fs::read_to_string(&conf_path).ok();
-    let conf_body = render_site_conf(&updated, &state.sites_root);
+    let conf_body = render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir);
     if let Err(err) = fs::write(&conf_path, &conf_body) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -813,9 +893,14 @@ async fn site_config_handler(
             .into_response();
     };
 
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
     let conf_path = state.conf_file_for(&site.domain);
     let config = fs::read_to_string(&conf_path)
-        .unwrap_or_else(|_| render_site_conf(&site, &state.sites_root));
+        .unwrap_or_else(|_| render_site_conf(&site, &state.sites_root, &global_sec, &state.certs_dir));
     Json(serde_json::json!({
         "domain": site.domain,
         "path": conf_path.display().to_string(),
@@ -837,6 +922,15 @@ async fn update_security_handler(
             }),
         )
             .into_response();
+    }
+    let current_sites = state
+        .inner
+        .read()
+        .map(|g| g.sites.clone())
+        .unwrap_or_default();
+    for s in &current_sites {
+        let body = render_site_conf(s, &state.sites_root, &sec, &state.certs_dir);
+        let _ = fs::write(state.conf_file_for(&s.domain), body);
     }
     if let Err(err) = state.test_and_reload_nginx().await {
         return (
@@ -905,13 +999,18 @@ async fn main() {
             .or_else(|| std::env::var("VPANEL_NGINX_SITES_ROOT").ok())
             .unwrap_or_else(|| "/var/www".to_string()),
     );
+    let certs_dir = PathBuf::from(
+        parse_arg("--certs-dir")
+            .or_else(|| std::env::var("VPANEL_NGINX_CERTS_DIR").ok())
+            .unwrap_or_else(|| "/etc/vpanel/certs".to_string()),
+    );
 
     if let Some(parent) = socket_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::remove_file(&socket_path);
 
-    let state = AppState::new(data_dir, conf_dir, sites_root, false);
+    let state = AppState::new(data_dir, conf_dir, sites_root, certs_dir, false);
     if let Ok(guard) = state.inner.read() {
         let _ = state.write_global_conf(&guard.global_security);
     }
@@ -965,15 +1064,21 @@ mod tests {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!("vpanel-nginx-sidecar-test-{nanos}"));
+        let certs_dir = root.join("certs");
+        fs::create_dir_all(&certs_dir).unwrap();
+        fs::write(certs_dir.join("wildcard.crt"), "DUMMY CERT").unwrap();
+        fs::write(certs_dir.join("wildcard.key"), "DUMMY KEY").unwrap();
+
         let state = AppState::new(
             root.join("data"),
             root.join("conf.d"),
             root.join("sites"),
+            certs_dir,
             true,
         );
         let app = build_router(state.clone());
 
-        // Create static site tokobagus.test
+        // Create static site tokobagus.test with Auto-SSL enabled -> verifies real TLS 1.3 + HSTS + 301 redirect!
         let create_res = app
             .clone()
             .oneshot(
@@ -982,7 +1087,7 @@ mod tests {
                     .uri("/sites")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
-                        r#"{"domain":"tokobagus.test","type":"static","autoSsl":false,"wafEnabled":true}"#,
+                        r#"{"domain":"tokobagus.test","type":"static","autoSsl":true,"wafEnabled":true}"#,
                     ))
                     .unwrap(),
             )
@@ -990,10 +1095,14 @@ mod tests {
             .unwrap();
         assert_eq!(create_res.status(), StatusCode::CREATED);
 
-        // Verify generated Nginx .conf and scaffolded index.html exist on disk
+        // Verify generated Nginx .conf has HTTP->HTTPS 301, listen 443 ssl http2, TLSv1.3, HSTS, and scaffolded index.html
         let conf_file = root.join("conf.d/vpanel-tokobagus.test.conf");
         let conf_text = fs::read_to_string(&conf_file).expect("generated conf file");
         assert!(conf_text.contains("server_name tokobagus.test;"));
+        assert!(conf_text.contains("return 301 https://$host$request_uri;"));
+        assert!(conf_text.contains("listen 443 ssl http2;"));
+        assert!(conf_text.contains("ssl_protocols TLSv1.3;"));
+        assert!(conf_text.contains("Strict-Transport-Security"));
         assert!(conf_text.contains("X-Frame-Options"));
         assert!(root.join("sites/tokobagus.test/index.html").is_file());
 

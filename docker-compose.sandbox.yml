@@ -23,8 +23,11 @@ services:
     hostname: vps-jkt-01
     ports:
       - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
       - "127.0.0.1:8443:8443"
       - "127.0.0.1:2083:2083"
+    volumes:
+      - "./deploy/docker/certs:/etc/vpanel/certs:ro"
     environment:
       RUST_LOG: info
       VPANEL_ADMIN_ADDR: "0.0.0.0:8443"
@@ -35,6 +38,7 @@ services:
       VPANEL_DATA_DIR: "/srv/vpanel-sandbox/data"
       VPANEL_NGINX_CONF_DIR: "/etc/nginx/conf.d"
       VPANEL_NGINX_SITES_ROOT: "/srv/vpanel-sandbox/sites"
+      VPANEL_NGINX_CERTS_DIR: "/etc/vpanel/certs"
       VPANEL_REQUIRE_AUTH: "true"
       VPANEL_ADMIN_USER: "supardi"
       VPANEL_ADMIN_PASSWORD: "vpanel-sandbox"

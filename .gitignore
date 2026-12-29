@@ -19,3 +19,8 @@ target/
 !.env.example
 .DS_Store
 *.log
+
+# Local generated mkcert TLS certificates (never commit private keys)
+deploy/docker/certs/*.crt
+deploy/docker/certs/*.key
+deploy/docker/certs/*.pem
