@@ -108,7 +108,26 @@ Lalu daftarkan `http://vpanel-edge-us:9443` ke `vpaneld` lewat endpoint `POST /a
 
 ---
 
-## 7. Catatan Perbedaan Sandbox Docker vs VPS Produksi
+## 7. Wildcard Local TLD (`*.test` → `127.0.0.1`) untuk Developer
+
+Ingin mengakses sandbox & situs uji coba lewat domain realistis (`http://panel.vpanel.test:8443`, `http://portal.vpanel.test:2083`, `http://tokobagus.test`, dll.) tanpa edit `/etc/hosts` manual dan persisten lintas reboot?
+
+Gunakan skrip helper Linux (`dnsmasq` + `systemd-resolved` split-DNS pada interface dummy `vpanel0` sehingga DNS internet utama/DoT tidak terganggu):
+
+```bash
+# Pasang split-DNS wildcard *.test -> 127.0.0.1 (persisten saat reboot)
+sudo ./scripts/setup-local-tld.sh install
+
+# Cek status & uji resolusi (tanpa sudo)
+./scripts/setup-local-tld.sh status
+
+# Hapus bersih kapan saja
+sudo ./scripts/setup-local-tld.sh uninstall
+```
+
+---
+
+## 8. Catatan Perbedaan Sandbox Docker vs VPS Produksi
 
 - **Systemd PID 1**: Container `debian:bookworm-slim` standar menjalankan `vpaneld`/`vpanel-agent` langsung sebagai PID 1 (ringan, boot < 1 detik, RAM ~10 MB), sehingga `systemctl` di dalam container tidak aktif. Untuk uji `systemd` penuh nantinya (Phase 3/4), gunakan VM lokal (**Incus / LXD / Multipass**) atau container systemd khusus.
 - **TLS & Jaringan**: Di sandbox lokal komunikasi memakai HTTP pada `127.0.0.1` & jaringan bridge Docker. Di produksi nyata, selalu pasang reverse proxy TLS 1.3 (Caddy/Nginx) untuk `:8443`/`:2083` dan jalankan komunikasi `vpaneld ↔ vpanel-agent` melewati **WireGuard / Tailscale / SSH Tunnel / mTLS**.

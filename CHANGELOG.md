@@ -7,6 +7,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Local Wildcard TLD Helper (`scripts/setup-local-tld.sh`)**: Skrip CLI developer untuk memasang/mengecek/menghapus split-DNS lokal `*.test -> 127.0.0.1` (`dnsmasq` + `systemd-resolved` pada dummy interface `vpanel0` + unit `systemd` persisten saat reboot tanpa mengganggu DNS internet/DoT host).
 - **SQLite Persistence & Full Live Core WebUI Wiring**:
   - **SQLite State (`crates/vpaneld/src/db.rs`)**: Persistensi permanen berbasis `rusqlite` (bundled, 0 dependensi OS) di `VPANEL_DATA_DIR/vpanel.db` untuk daftar node Multi-Server Fleet (`fleet_nodes`) dan **Immutable Audit Logs** (`/api/v1/audit`).
   - **Full Live Core WebUI**: Menghubungkan halaman **Multi-Server Fleet (`/servers` + Server Switcher)** ke node headless `vpanel-agent` nyata (termasuk proxy metrik, plugin `.vpkg`, file, firewall, & cron lintas node), **File Manager (`/files`)** langsung ke `SafeFs` Rust (browse, edit/save, mkdir, upload, download, `chmod`, delete), **Firewall & Cron CRUD**, **Services `journalctl` Logs**, serta **SQLite Audit Logs (`/audit`)**.

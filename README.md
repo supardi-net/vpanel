@@ -71,6 +71,9 @@ Ingin menguji `vpaneld` + 2 VPS target headless `vpanel-agent` (0 KB WebUI) seca
 ./scripts/demo-docker.sh status
 ./scripts/demo-docker.sh test
 ./scripts/demo-docker.sh down
+
+# Opsional: aktifkan wildcard domain lokal *.test -> 127.0.0.1 (persisten saat reboot)
+sudo ./scripts/setup-local-tld.sh install
 ```
 
 Panduan lengkap tersedia di [docs/DOCKER_SANDBOX.md](docs/DOCKER_SANDBOX.md).
