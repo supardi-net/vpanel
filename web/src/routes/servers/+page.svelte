@@ -13,6 +13,8 @@
 	let name = $state('');
 	let hostname = $state('');
 	let ipv4 = $state('');
+	let agentEndpoint = $state('');
+	let agentToken = $state('');
 	let region = $state('Singapore (sg-sin-1)');
 	let os = $state('Ubuntu 24.04.2 LTS');
 	let connectionMode = $state<ServerConnectionMode>('mtls-agent');
@@ -29,7 +31,28 @@
 
 	function handleAddServer(e: SubmitEvent) {
 		e.preventDefault();
-		if (!name.trim() || !hostname.trim() || !ipv4.trim()) return;
+		if (!name.trim()) return;
+		if (panelStore.backendMode === 'live') {
+			if (!agentEndpoint.trim()) return;
+			panelStore.addServer({
+				name,
+				hostname: hostname.trim() || name.trim(),
+				ipv4: ipv4.trim() || agentEndpoint.trim(),
+				region,
+				os,
+				connectionMode,
+				endpoint: agentEndpoint.trim(),
+				bearerToken: agentToken.trim() || undefined
+			});
+			name = '';
+			hostname = '';
+			ipv4 = '';
+			agentEndpoint = '';
+			agentToken = '';
+			addOpen = false;
+			return;
+		}
+		if (!hostname.trim() || !ipv4.trim()) return;
 		panelStore.addServer({
 			name,
 			hostname,
@@ -250,47 +273,90 @@
 	onclose={() => (addOpen = false)}
 >
 	<form id="add-server-form" onsubmit={handleAddServer} class="space-y-4">
-		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-			<label class="block space-y-1 text-xs font-medium">
-				<span>{t('servers.fieldName')}</span>
-				<!-- svelte-ignore a11y_autofocus -->
-				<input
-					type="text"
-					required
-					autofocus
-					bind:value={name}
-					placeholder="Tokyo App Node"
-					class="vp-input w-full"
-				/>
-			</label>
-			<label class="block space-y-1 text-xs font-medium">
-				<span>{t('servers.fieldHostname')}</span>
-				<input
-					type="text"
-					required
-					bind:value={hostname}
-					placeholder="app-tyo-04.vpanel.dev"
-					class="vp-input w-full font-mono"
-				/>
-			</label>
-		</div>
+		{#if panelStore.backendMode === 'live'}
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldName')}</span>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						type="text"
+						required
+						autofocus
+						bind:value={name}
+						placeholder="US West Edge Node"
+						class="vp-input w-full"
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldRegion')}</span>
+					<input type="text" bind:value={region} class="vp-input w-full" />
+				</label>
+			</div>
 
-		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-			<label class="block space-y-1 text-xs font-medium">
-				<span>{t('servers.fieldIp')}</span>
-				<input
-					type="text"
-					required
-					bind:value={ipv4}
-					placeholder="139.162.88.24"
-					class="vp-input w-full font-mono"
-				/>
-			</label>
-			<label class="block space-y-1 text-xs font-medium">
-				<span>{t('servers.fieldRegion')}</span>
-				<input type="text" bind:value={region} class="vp-input w-full" />
-			</label>
-		</div>
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Headless Agent Endpoint URL</span>
+					<input
+						type="url"
+						required
+						bind:value={agentEndpoint}
+						placeholder="http://vpanel-edge-us:9443"
+						class="vp-input w-full font-mono"
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Agent Bearer Token</span>
+					<input
+						type="password"
+						bind:value={agentToken}
+						placeholder="VPANEL_AGENT_TOKEN"
+						class="vp-input w-full font-mono"
+					/>
+				</label>
+			</div>
+		{:else}
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldName')}</span>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input
+						type="text"
+						required
+						autofocus
+						bind:value={name}
+						placeholder="Tokyo App Node"
+						class="vp-input w-full"
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldHostname')}</span>
+					<input
+						type="text"
+						required
+						bind:value={hostname}
+						placeholder="app-tyo-04.vpanel.dev"
+						class="vp-input w-full font-mono"
+					/>
+				</label>
+			</div>
+
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldIp')}</span>
+					<input
+						type="text"
+						required
+						bind:value={ipv4}
+						placeholder="139.162.88.24"
+						class="vp-input w-full font-mono"
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>{t('servers.fieldRegion')}</span>
+					<input type="text" bind:value={region} class="vp-input w-full" />
+				</label>
+			</div>
+		{/if}
 
 		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 			<label class="block space-y-1 text-xs font-medium">

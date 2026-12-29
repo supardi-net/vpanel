@@ -1,4 +1,12 @@
 <script lang="ts">
+	import {
+		chmodLive,
+		deleteLiveFile,
+		fetchLiveFiles,
+		mkdirLive,
+		readLiveFile,
+		writeLiveFile
+	} from '#lib/api/client';
 	import type { FileEntry, FtpAccount } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -27,6 +35,9 @@
 
 	let activeSection = $state<'explorer' | 'sftp'>('explorer');
 	let currentPath = $state('/etc/vpanel');
+	let liveRoot = $state<string | null>(null);
+	let liveEntries = $state<FileEntry[]>([]);
+	let liveLoading = $state(false);
 	let searchQuery = $state('');
 	let editingFile = $state<FileEntry | null>(null);
 	let editorBuffer = $state('');
@@ -34,6 +45,38 @@
 	let chmodPerm = $state('-rw-r--r--');
 	let chmodOwner = $state('root:root');
 	let uploadInputEl = $state<HTMLInputElement | null>(null);
+
+	function toOctalMode(modeStr: string): string {
+		const trimmed = modeStr.trim();
+		if (/^0?[0-7]{3,4}$/.test(trimmed)) return trimmed.padStart(4, '0');
+		const s = trimmed.length === 10 ? trimmed.slice(1) : trimmed;
+		if (s.length === 9) {
+			const tri = (chunk: string) =>
+				(chunk[0] === 'r' ? 4 : 0) + (chunk[1] === 'w' ? 2 : 0) + (chunk[2] === 'x' ? 1 : 0);
+			return `0${tri(s.slice(0, 3))}${tri(s.slice(3, 6))}${tri(s.slice(6, 9))}`;
+		}
+		return '0644';
+	}
+
+	async function loadLiveDir(targetPath = '') {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		liveLoading = true;
+		const res = await fetchLiveFiles(panelStore.liveApiBase, targetPath, panelStore.liveNodeId());
+		liveLoading = false;
+		if (res) {
+			liveRoot = res.root;
+			currentPath = res.path;
+			liveEntries = res.entries;
+		}
+	}
+
+	$effect(() => {
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const activeSrv = panelStore.activeServerId;
+		if (isLive && activeSrv) {
+			void loadLiveDir('');
+		}
+	});
 
 	let addFtpOpen = $state(false);
 	let ftpUser = $state('');
@@ -84,16 +127,38 @@
 		chmodOwner = entry.owner;
 	}
 
-	function saveChmod(e: SubmitEvent) {
+	async function saveChmod(e: SubmitEvent) {
 		e.preventDefault();
 		if (!chmodEntry) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const octal = toOctalMode(chmodPerm);
+			const res = await chmodLive(
+				panelStore.liveApiBase,
+				chmodEntry.path,
+				octal,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('chmod failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(`Applied chmod ${octal}`, { description: chmodEntry.path, tone: 'ok' });
+			chmodEntry = null;
+			await loadLiveDir(currentPath);
+			return;
+		}
 		panelStore.updateFilePermissions(chmodEntry.path, chmodPerm, chmodOwner);
 		chmodEntry = null;
 	}
 
-	function downloadEntry(entry: FileEntry) {
+	async function downloadEntry(entry: FileEntry) {
+		let content = entry.content ?? '';
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await readLiveFile(panelStore.liveApiBase, entry.path, panelStore.liveNodeId());
+			if (res.ok) content = res.entry.content ?? '';
+		}
 		try {
-			const blob = new Blob([entry.content ?? ''], { type: 'text/plain' });
+			const blob = new Blob([content], { type: 'text/plain' });
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');
 			a.href = url;
@@ -110,6 +175,23 @@
 		const file = input.files?.[0];
 		if (!file) return;
 		const text = await file.text();
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const fullPath = `${currentPath.replace(/\/$/, '')}/${file.name}`;
+			const res = await writeLiveFile(
+				panelStore.liveApiBase,
+				fullPath,
+				text,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Upload failed', { description: res.message, tone: 'danger' });
+			} else {
+				toastStore.push(`Uploaded ${file.name}`, { description: fullPath, tone: 'ok' });
+				await loadLiveDir(currentPath);
+			}
+			input.value = '';
+			return;
+		}
 		panelStore.createFileOrDir(currentPath, file.name, 'file', text);
 		input.value = '';
 	}
@@ -127,8 +209,11 @@
 
 	const entries = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
-		return panelStore.files
-			.filter((f) => f.parent === currentPath)
+		const source =
+			panelStore.backendMode === 'live'
+				? liveEntries
+				: panelStore.files.filter((f) => f.parent === currentPath);
+		return source
 			.filter((f) => (!q ? true : f.name.toLowerCase().includes(q)))
 			.sort((a, b) => {
 				if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
@@ -143,27 +228,105 @@
 	}
 
 	function goUp() {
-		if (currentPath === '/') return;
+		if (currentPath === '/' || (liveRoot && currentPath === liveRoot)) return;
 		const parts = currentPath.split('/').filter(Boolean);
 		parts.pop();
-		currentPath = parts.length ? `/${parts.join('/')}` : '/';
-	}
-
-	function openEntry(entry: FileEntry) {
-		if (entry.type === 'dir') {
-			currentPath = entry.path;
+		const next = parts.length ? `/${parts.join('/')}` : '/';
+		if (panelStore.backendMode === 'live') {
+			void loadLiveDir(next);
 		} else {
-			editingFile = entry;
-			editorBuffer = entry.content ?? '';
+			currentPath = next;
 		}
 	}
 
-	function handleCreate(e: SubmitEvent) {
+	async function openEntry(entry: FileEntry) {
+		if (entry.type === 'dir') {
+			if (panelStore.backendMode === 'live') {
+				await loadLiveDir(entry.path);
+			} else {
+				currentPath = entry.path;
+			}
+			return;
+		}
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await readLiveFile(panelStore.liveApiBase, entry.path, panelStore.liveNodeId());
+			if (!res.ok) {
+				toastStore.push('Cannot open file', { description: res.message, tone: 'warn' });
+				return;
+			}
+			editingFile = res.entry;
+			editorBuffer = res.entry.content ?? '';
+			return;
+		}
+		editingFile = entry;
+		editorBuffer = entry.content ?? '';
+	}
+
+	async function handleCreate(e: SubmitEvent) {
 		e.preventDefault();
 		if (!createModalType || !newName.trim()) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const fullPath = `${currentPath.replace(/\/$/, '')}/${newName.trim()}`;
+			const res =
+				createModalType === 'dir'
+					? await mkdirLive(panelStore.liveApiBase, fullPath, panelStore.liveNodeId())
+					: await writeLiveFile(panelStore.liveApiBase, fullPath, '', panelStore.liveNodeId());
+			if (!res.ok) {
+				toastStore.push('Create failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(
+				createModalType === 'dir' ? 'Folder created' : 'File created',
+				{ description: fullPath, tone: 'ok' }
+			);
+			newName = '';
+			createModalType = null;
+			await loadLiveDir(currentPath);
+			return;
+		}
 		panelStore.createFileOrDir(currentPath, newName, createModalType);
 		newName = '';
 		createModalType = null;
+	}
+
+	async function handleSaveEditor() {
+		if (!editingFile) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await writeLiveFile(
+				panelStore.liveApiBase,
+				editingFile.path,
+				editorBuffer,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Save failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push('Saved to disk', { description: editingFile.path, tone: 'ok' });
+			editingFile = null;
+			await loadLiveDir(currentPath);
+			return;
+		}
+		panelStore.saveFileContent(editingFile.path, editorBuffer);
+		editingFile = null;
+	}
+
+	async function handleDeleteEntry(entry: FileEntry) {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await deleteLiveFile(
+				panelStore.liveApiBase,
+				entry.path,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Delete failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push('Deleted from disk', { description: entry.path, tone: 'info' });
+			await loadLiveDir(currentPath);
+			return;
+		}
+		panelStore.deleteFile(entry.path);
 	}
 </script>
 
@@ -204,9 +367,18 @@
 	{#if activeSection === 'explorer'}
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
-			<h2 class="text-lg font-semibold tracking-tight">{t('files.title')}</h2>
+			<div class="flex items-center gap-2">
+				<h2 class="text-lg font-semibold tracking-tight">{t('files.title')}</h2>
+				{#if panelStore.backendMode === 'live'}
+					<Badge tone="ok" dot>Live SafeFs</Badge>
+				{/if}
+			</div>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				{t('files.subtitle')}
+				{#if liveRoot}
+					Sandbox root: <span class="font-mono">{liveRoot}</span> · {liveLoading ? 'Loading…' : `${entries.length} entries`}
+				{:else}
+					{t('files.subtitle')}
+				{/if}
 			</p>
 		</div>
 
@@ -273,7 +445,13 @@
 					style={idx === breadcrumbs.length - 1
 						? 'color: var(--text-primary); font-weight: 600;'
 						: 'color: var(--text-secondary);'}
-					onclick={() => (currentPath = crumb.path)}
+					onclick={() => {
+						if (panelStore.backendMode === 'live') {
+							void loadLiveDir(crumb.path);
+						} else {
+							currentPath = crumb.path;
+						}
+					}}
 				>
 					{crumb.label}
 				</button>
@@ -382,7 +560,7 @@
 										class="vp-btn vp-btn-ghost p-1.5"
 										style="color: var(--danger);"
 										aria-label="{t('common.delete')} {entry.name}"
-										onclick={() => panelStore.deleteFile(entry.path)}
+										onclick={() => void handleDeleteEntry(entry)}
 									>
 										<Trash2 size={14} />
 									</button>
@@ -622,12 +800,7 @@
 		<button
 			type="button"
 			class="vp-btn vp-btn-primary"
-			onclick={() => {
-				if (editingFile) {
-					panelStore.saveFileContent(editingFile.path, editorBuffer);
-					editingFile = null;
-				}
-			}}
+			onclick={() => void handleSaveEditor()}
 		>
 			<Save size={14} />
 			{t('common.saveChanges')}

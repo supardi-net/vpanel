@@ -1,4 +1,5 @@
 import type {
+	AuditLogEntry,
 	CronJob,
 	FileEntry,
 	FirewallRule,
@@ -59,6 +60,43 @@ export interface LiveFleetNodeView {
 	lastChecked: string;
 }
 
+export interface LiveApiMessage {
+	ok: boolean;
+	message: string;
+}
+
+export interface LivePluginStatus {
+	id: string;
+	name: string;
+	author: string;
+	category: string;
+	description: string;
+	verified: boolean;
+	status: 'available' | 'installed';
+	enabled: boolean;
+	version: string;
+	latestVersion: string;
+	previousVersion?: string;
+	sdkApi: number;
+	downloadSizeMb: number;
+	installedSizeMb: number;
+	uiBundleKb: number;
+	sha256Short: string;
+	installedAt?: string;
+	updateAvailable: boolean;
+	uiEntryUrl?: string;
+}
+
+export interface LivePluginActionResponse {
+	ok: boolean;
+	pluginId: string;
+	action: string;
+	version?: string;
+	sha256Short?: string;
+	verifiedEd25519: boolean;
+	message: string;
+}
+
 /**
  * Resolves the Rust daemon API base URL.
  * - In production SPA builds (`web/build/` embedded inside `vpaneld`), uses same-origin (`""`).
@@ -74,6 +112,17 @@ export function resolveLiveApiBase(): string | null {
 		return '';
 	}
 	return null;
+}
+
+/**
+ * Builds the API prefix for either the local Control Plane (`nodeId` omitted or `'local'`)
+ * or a remote headless `vpanel-agent` proxied transparently through `vpaneld`.
+ */
+export function nodeApiPrefix(base: string, nodeId?: string): string {
+	if (!nodeId || nodeId === 'local') {
+		return `${base}/api/v1`;
+	}
+	return `${base}/api/v1/fleet/nodes/${encodeURIComponent(nodeId)}/proxy`;
 }
 
 function buildWsUrl(base: string, path: string): string {
@@ -99,14 +148,33 @@ export async function probeLiveBackend(base: string): Promise<BackendHealth | nu
 	}
 }
 
-export async function fetchLiveSystemSummary(base: string): Promise<SystemSummary | null> {
+export async function fetchLiveSystemSummary(
+	base: string,
+	nodeId?: string
+): Promise<SystemSummary | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/system/summary`, {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/summary`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
 		if (!res.ok) return null;
 		return (await res.json()) as SystemSummary;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveSystemMetrics(
+	base: string,
+	nodeId?: string
+): Promise<LiveMetrics | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/metrics`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveMetrics;
 	} catch {
 		return null;
 	}
@@ -137,7 +205,7 @@ export function connectLiveMetricsWs(
 	}
 }
 
-// ---------- Phase 2B: Real Auth (Argon2id + TOTP + HttpOnly Cookie) ----------
+// ---------- Auth (Argon2id + TOTP + HttpOnly Cookie) ----------
 
 export async function fetchLiveAuthMe(base: string): Promise<AuthMeResponse | null> {
 	try {
@@ -188,7 +256,7 @@ export async function logoutLive(base: string): Promise<void> {
 	}
 }
 
-// ---------- Phase 2B: Real Linux PTY WebSocket Terminal ----------
+// ---------- Live Linux PTY WebSocket Terminal ----------
 
 export function connectLiveTerminalWs(
 	base: string,
@@ -208,11 +276,15 @@ export function connectLiveTerminalWs(
 	}
 }
 
-// ---------- Phase 2B: Systemd, Files, Firewall, Cron, Fleet Proxy ----------
+// ---------- Systemd Services & Journalctl ----------
 
-export async function fetchLiveServices(base: string, limit = 50): Promise<SystemService[] | null> {
+export async function fetchLiveServices(
+	base: string,
+	limit = 50,
+	nodeId?: string
+): Promise<SystemService[] | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/services?limit=${limit}`, {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/services?limit=${limit}`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
@@ -226,11 +298,12 @@ export async function fetchLiveServices(base: string, limit = 50): Promise<Syste
 export async function runLiveServiceAction(
 	base: string,
 	unit: string,
-	action: 'start' | 'stop' | 'restart' | 'reload'
+	action: 'start' | 'stop' | 'restart' | 'reload',
+	nodeId?: string
 ): Promise<{ ok: boolean; message: string } | null> {
 	try {
 		const res = await fetch(
-			`${base}/api/v1/services/${encodeURIComponent(unit)}/${encodeURIComponent(action)}`,
+			`${nodeApiPrefix(base, nodeId)}/services/${encodeURIComponent(unit)}/${encodeURIComponent(action)}`,
 			{
 				method: 'POST',
 				headers: { Accept: 'application/json' },
@@ -246,11 +319,12 @@ export async function runLiveServiceAction(
 export async function fetchLiveServiceLogs(
 	base: string,
 	unit: string,
-	lines = 80
+	lines = 80,
+	nodeId?: string
 ): Promise<string[] | null> {
 	try {
 		const res = await fetch(
-			`${base}/api/v1/services/${encodeURIComponent(unit)}/logs?lines=${lines}`,
+			`${nodeApiPrefix(base, nodeId)}/services/${encodeURIComponent(unit)}/logs?lines=${lines}`,
 			{
 				headers: { Accept: 'application/json' },
 				credentials: 'include'
@@ -263,13 +337,16 @@ export async function fetchLiveServiceLogs(
 	}
 }
 
+// ---------- Safe Filesystem CRUD + chmod ----------
+
 export async function fetchLiveFiles(
 	base: string,
-	path = ''
+	path = '',
+	nodeId?: string
 ): Promise<LiveFileListResponse | null> {
 	try {
 		const query = path ? `?path=${encodeURIComponent(path)}` : '';
-		const res = await fetch(`${base}/api/v1/files${query}`, {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files${query}`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
@@ -280,9 +357,129 @@ export async function fetchLiveFiles(
 	}
 }
 
-export async function fetchLiveFirewall(base: string): Promise<LiveFirewallStatus | null> {
+export async function readLiveFile(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
 	try {
-		const res = await fetch(`${base}/api/v1/firewall`, {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/files/content?path=${encodeURIComponent(path)}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `Failed to read file (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error reading file' };
+	}
+}
+
+export async function writeLiveFile(
+	base: string,
+	path: string,
+	content: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/content`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path, content })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `Failed to save file (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error writing file' };
+	}
+}
+
+export async function mkdirLive(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/mkdir`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `Failed to create folder (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error creating folder' };
+	}
+}
+
+export async function chmodLive(
+	base: string,
+	path: string,
+	mode: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/chmod`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path, mode })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `chmod failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error applying chmod' };
+	}
+}
+
+export async function deleteLiveFile(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/files?path=${encodeURIComponent(path)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting entry' };
+	}
+}
+
+// ---------- Firewall CRUD ----------
+
+export async function fetchLiveFirewall(
+	base: string,
+	nodeId?: string
+): Promise<LiveFirewallStatus | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/firewall`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
@@ -293,9 +490,60 @@ export async function fetchLiveFirewall(base: string): Promise<LiveFirewallStatu
 	}
 }
 
-export async function fetchLiveCronJobs(base: string): Promise<CronJob[] | null> {
+export async function addLiveFirewallRule(
+	base: string,
+	rule: { port: string; protocol: string; action: string; source?: string; comment?: string },
+	nodeId?: string
+): Promise<LiveApiMessage> {
 	try {
-		const res = await fetch(`${base}/api/v1/cron`, {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/firewall/rules`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(rule)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Rule applied' : `Firewall rejected (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error applying firewall rule' };
+	}
+}
+
+export async function deleteLiveFirewallRule(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/firewall/rules/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Rule deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting firewall rule' };
+	}
+}
+
+// ---------- Cron CRUD ----------
+
+export async function fetchLiveCronJobs(
+	base: string,
+	nodeId?: string
+): Promise<CronJob[] | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/cron`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
@@ -305,6 +553,51 @@ export async function fetchLiveCronJobs(base: string): Promise<CronJob[] | null>
 		return null;
 	}
 }
+
+export async function addLiveCronJob(
+	base: string,
+	job: { name: string; schedule: string; command: string },
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/cron`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(job)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Cron job added' : `Cron failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving cron job' };
+	}
+}
+
+export async function deleteLiveCronJob(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/cron/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Cron job removed' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting cron job' };
+	}
+}
+
+// ---------- Multi-Node Fleet Registry & SQLite Audit Logs ----------
 
 export async function fetchLiveFleetNodes(base: string): Promise<LiveFleetNodeView[] | null> {
 	try {
@@ -344,43 +637,59 @@ export async function registerLiveFleetNode(
 	}
 }
 
-// ---------- Phase 3: Real Signed .vpkg Plugin Engine ----------
-
-export interface LivePluginStatus {
-	id: string;
-	name: string;
-	author: string;
-	category: string;
-	description: string;
-	verified: boolean;
-	status: 'available' | 'installed';
-	enabled: boolean;
-	version: string;
-	latestVersion: string;
-	previousVersion?: string;
-	sdkApi: number;
-	downloadSizeMb: number;
-	installedSizeMb: number;
-	uiBundleKb: number;
-	sha256Short: string;
-	installedAt?: string;
-	updateAvailable: boolean;
-	uiEntryUrl?: string;
-}
-
-export interface LivePluginActionResponse {
-	ok: boolean;
-	pluginId: string;
-	action: string;
-	version?: string;
-	sha256Short?: string;
-	verifiedEd25519: boolean;
-	message: string;
-}
-
-export async function fetchLivePlugins(base: string): Promise<LivePluginStatus[] | null> {
+export async function removeLiveFleetNode(base: string, id: string): Promise<boolean> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins`, {
+		const res = await fetch(`${base}/api/v1/fleet/nodes/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function fetchLiveAuditLogs(
+	base: string,
+	limit = 100
+): Promise<AuditLogEntry[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/audit?limit=${limit}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as AuditLogEntry[];
+	} catch {
+		return null;
+	}
+}
+
+export async function appendLiveAuditLog(
+	base: string,
+	entry: { category: string; action: string; target: string; status?: string }
+): Promise<void> {
+	try {
+		await fetch(`${base}/api/v1/audit`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(entry)
+		});
+	} catch {
+		// best-effort background sync
+	}
+}
+
+// ---------- Phase 3: Real Signed .vpkg Plugin Engine (Local + Remote Agent Proxy) ----------
+
+export async function fetchLivePlugins(
+	base: string,
+	nodeId?: string
+): Promise<LivePluginStatus[] | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins`, {
 			headers: { Accept: 'application/json' },
 			credentials: 'include'
 		});
@@ -394,15 +703,19 @@ export async function fetchLivePlugins(base: string): Promise<LivePluginStatus[]
 export async function installLivePlugin(
 	base: string,
 	id: string,
-	version?: string
+	version?: string,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/install`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-			credentials: 'include',
-			body: JSON.stringify(version ? { version } : {})
-		});
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}/install`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(version ? { version } : {})
+			}
+		);
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
@@ -412,15 +725,19 @@ export async function installLivePlugin(
 export async function updateLivePlugin(
 	base: string,
 	id: string,
-	approvePermissionDiff = true
+	approvePermissionDiff = true,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/update`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-			credentials: 'include',
-			body: JSON.stringify({ approvePermissionDiff })
-		});
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}/update`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ approvePermissionDiff })
+			}
+		);
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
@@ -429,14 +746,18 @@ export async function updateLivePlugin(
 
 export async function rollbackLivePlugin(
 	base: string,
-	id: string
+	id: string,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/rollback`, {
-			method: 'POST',
-			headers: { Accept: 'application/json' },
-			credentials: 'include'
-		});
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}/rollback`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
@@ -446,15 +767,19 @@ export async function rollbackLivePlugin(
 export async function toggleLivePlugin(
 	base: string,
 	id: string,
-	enabled: boolean
+	enabled: boolean,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/toggle`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-			credentials: 'include',
-			body: JSON.stringify({ enabled })
-		});
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}/toggle`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ enabled })
+			}
+		);
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
@@ -463,14 +788,18 @@ export async function toggleLivePlugin(
 
 export async function restartLivePlugin(
 	base: string,
-	id: string
+	id: string,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}/restart`, {
-			method: 'POST',
-			headers: { Accept: 'application/json' },
-			credentials: 'include'
-		});
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}/restart`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
@@ -479,10 +808,11 @@ export async function restartLivePlugin(
 
 export async function uninstallLivePlugin(
 	base: string,
-	id: string
+	id: string,
+	nodeId?: string
 ): Promise<LivePluginActionResponse | null> {
 	try {
-		const res = await fetch(`${base}/api/v1/plugins/${encodeURIComponent(id)}`, {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(id)}`, {
 			method: 'DELETE',
 			headers: { Accept: 'application/json' },
 			credentials: 'include'

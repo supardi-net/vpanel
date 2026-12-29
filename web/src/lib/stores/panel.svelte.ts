@@ -1,21 +1,33 @@
 import {
+	addLiveCronJob,
+	addLiveFirewallRule,
+	appendLiveAuditLog,
 	connectLiveMetricsWs,
+	deleteLiveCronJob,
+	deleteLiveFirewallRule,
+	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveCronJobs,
 	fetchLiveFirewall,
+	fetchLiveFleetNodes,
 	fetchLivePlugins,
+	fetchLiveServiceLogs,
 	fetchLiveServices,
+	fetchLiveSystemMetrics,
 	fetchLiveSystemSummary,
 	installLivePlugin,
 	logoutLive,
 	probeLiveBackend,
+	registerLiveFleetNode,
+	removeLiveFleetNode,
 	resolveLiveApiBase,
 	restartLivePlugin,
 	rollbackLivePlugin,
 	runLiveServiceAction,
 	toggleLivePlugin,
 	uninstallLivePlugin,
-	updateLivePlugin
+	updateLivePlugin,
+	type LivePluginStatus
 } from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
 import type {
@@ -603,50 +615,104 @@ class PanelStore {
 		}
 	}
 
+	liveNodeId(serverId = this.activeServerId): string | undefined {
+		const srv = this.servers.find((s) => s.id === serverId);
+		if (!srv || srv.connectionMode === 'local') return undefined;
+		return srv.id;
+	}
+
+	private mergeLivePlugins(
+		basePlugins: PluginManifest[],
+		livePlugins: LivePluginStatus[] | null
+	): PluginManifest[] {
+		if (!livePlugins || livePlugins.length === 0) return basePlugins;
+		const map = new Map(livePlugins.map((p) => [p.id, p]));
+		return basePlugins.map((p) => {
+			const lp = map.get(p.id);
+			if (!lp) return p;
+			return {
+				...p,
+				status: lp.status,
+				enabled: lp.enabled,
+				version: lp.version,
+				latestVersion: lp.latestVersion,
+				previousVersion: lp.previousVersion,
+				installedAt: lp.installedAt,
+				progress: lp.status === 'installed' ? 100 : 0,
+				verified: lp.verified
+			};
+		});
+	}
+
 	private async hydrateLiveDaemon(base: string, version: string) {
-		const [summary, liveServices, liveFirewall, liveCron, livePlugins] = await Promise.all([
-			fetchLiveSystemSummary(base),
-			fetchLiveServices(base, 40),
-			fetchLiveFirewall(base),
-			fetchLiveCronJobs(base),
-			fetchLivePlugins(base)
-		]);
+		const [summary, liveServices, liveFirewall, liveCron, livePlugins, fleetNodes, auditLogs] =
+			await Promise.all([
+				fetchLiveSystemSummary(base),
+				fetchLiveServices(base, 40),
+				fetchLiveFirewall(base),
+				fetchLiveCronJobs(base),
+				fetchLivePlugins(base),
+				fetchLiveFleetNodes(base),
+				fetchLiveAuditLogs(base, 100)
+			]);
 
 		if (summary) {
-			this.updateServer('srv-jkt-01', (srv) => {
-				const livePluginMap = new Map((livePlugins ?? []).map((p) => [p.id, p]));
-				const syncedPlugins =
-					livePlugins && livePlugins.length > 0
-						? srv.plugins.map((p) => {
-								const lp = livePluginMap.get(p.id);
-								if (!lp) return p;
-								return {
-									...p,
-									status: lp.status,
-									enabled: lp.enabled,
-									version: lp.version,
-									latestVersion: lp.latestVersion,
-									previousVersion: lp.previousVersion,
-									installedAt: lp.installedAt,
-									progress: lp.status === 'installed' ? 100 : 0,
-									verified: lp.verified
-								};
-							})
-						: srv.plugins;
+			const template = this.servers[0] ?? createInitialPersistedState().servers[0];
+			const localNode: ServerNodeState = {
+				...template,
+				id: 'srv-jkt-01',
+				name: summary.region || 'Control Plane',
+				status: 'online',
+				connectionMode: 'local',
+				agentVersion: version,
+				system: summary,
+				plugins: this.mergeLivePlugins(template.plugins, livePlugins),
+				settings: {
+					...template.settings,
+					hostname: summary.hostname,
+					firewallEnabled: liveFirewall ? liveFirewall.active : template.settings.firewallEnabled
+				},
+				...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
+				...(liveFirewall ? { firewallRules: liveFirewall.rules } : {}),
+				...(liveCron ? { cronJobs: liveCron } : {}),
+				...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
+			};
 
-				return {
-					...srv,
-					agentVersion: version,
-					system: summary,
-					plugins: syncedPlugins,
-					settings: { ...srv.settings, hostname: summary.hostname },
-					...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
-					...(liveFirewall && liveFirewall.rules.length > 0
-						? { firewallRules: liveFirewall.rules }
-						: {}),
-					...(liveCron && liveCron.length > 0 ? { cronJobs: liveCron } : {})
-				};
-			});
+			// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
+			const remoteList = await Promise.all(
+				(fleetNodes ?? []).map(async (fn) => {
+					const [rSum, rMet, rPlug] = await Promise.all([
+						fetchLiveSystemSummary(base, fn.id),
+						fetchLiveSystemMetrics(base, fn.id),
+						fetchLivePlugins(base, fn.id)
+					]);
+					const baseRemote = createBlankServerNode({
+						id: fn.id,
+						name: fn.name,
+						hostname: rSum?.hostname ?? fn.hostname ?? fn.id,
+						ipv4: rSum?.ipv4 ?? fn.endpoint.replace(/^https?:\/\//, ''),
+						region: fn.region,
+						os: rSum?.os ?? 'Linux (Headless Agent)',
+						connectionMode:
+							fn.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'mtls-agent'
+					});
+					return {
+						...baseRemote,
+						status: fn.status === 'online' ? ('online' as const) : ('offline' as const),
+						agentVersion: fn.version ?? version,
+						...(rSum ? { system: rSum } : {}),
+						...(rMet ? { metrics: rMet } : {}),
+						plugins: this.mergeLivePlugins(baseRemote.plugins, rPlug),
+						auditLogs: auditLogs ?? []
+					};
+				})
+			);
+
+			const nextServers = [localNode, ...remoteList];
+			this.servers = nextServers;
+			if (!nextServers.some((s) => s.id === this.activeServerId)) {
+				this.activeServerId = localNode.id;
+			}
 		}
 
 		this.liveWs?.close();
@@ -662,6 +728,32 @@ class PanelStore {
 				this.liveWs = null;
 			}
 		);
+	}
+
+	async refreshLiveServer(serverId: string) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const base = this.liveApiBase;
+		const nodeId = this.liveNodeId(serverId);
+		const [summary, metrics, services, firewall, cron, plugins, auditLogs] = await Promise.all([
+			fetchLiveSystemSummary(base, nodeId),
+			fetchLiveSystemMetrics(base, nodeId),
+			fetchLiveServices(base, 40, nodeId),
+			fetchLiveFirewall(base, nodeId),
+			fetchLiveCronJobs(base, nodeId),
+			fetchLivePlugins(base, nodeId),
+			fetchLiveAuditLogs(base, 100)
+		]);
+
+		this.updateServer(serverId, (srv) => ({
+			...srv,
+			...(summary ? { system: summary, status: 'online' as const } : {}),
+			...(metrics ? { metrics } : {}),
+			...(services && services.length > 0 ? { services } : {}),
+			...(firewall ? { firewallRules: firewall.rules } : {}),
+			...(cron ? { cronJobs: cron } : {}),
+			plugins: this.mergeLivePlugins(srv.plugins, plugins),
+			...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
+		}));
 	}
 
 	private persist() {
@@ -718,11 +810,32 @@ class PanelStore {
 			activities: [entry, ...s.activities].slice(0, 20),
 			auditLogs: [auditEntry, ...s.auditLogs].slice(0, 100)
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null && this.authenticated) {
+			void appendLiveAuditLog(this.liveApiBase, {
+				category,
+				action: message,
+				target: auditEntry.target,
+				status: auditEntry.status
+			});
+		}
 	}
 
 	private startMetricsTicker() {
 		if (this.metricTimer || typeof window === 'undefined') return;
 		this.metricTimer = setInterval(() => {
+			// In Live Rust Daemon mode, never inject synthetic jitter; poll active remote agent instead
+			if (this.backendMode === 'live' && this.liveApiBase !== null) {
+				const remoteNodeId = this.liveNodeId(this.activeServerId);
+				if (remoteNodeId) {
+					const targetServerId = this.activeServerId;
+					void fetchLiveSystemMetrics(this.liveApiBase, remoteNodeId).then((m) => {
+						if (m) {
+							this.updateServer(targetServerId, (srv) => ({ ...srv, metrics: m }));
+						}
+					});
+				}
+				return;
+			}
 			const time = nowHHMM();
 			this.servers = this.servers.map((srv) => {
 				if (srv.status === 'offline') return srv;
@@ -789,10 +902,16 @@ class PanelStore {
 		// Brief skeleton transition to reflect remote node fetch (Phase 2 Rust mTLS/WS)
 		if (this.switchTimer) clearTimeout(this.switchTimer);
 		this.isLoadingNode = true;
-		this.switchTimer = setTimeout(() => {
-			this.isLoadingNode = false;
-			this.switchTimer = null;
-		}, 220);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void this.refreshLiveServer(target.id).finally(() => {
+				this.isLoadingNode = false;
+			});
+		} else {
+			this.switchTimer = setTimeout(() => {
+				this.isLoadingNode = false;
+				this.switchTimer = null;
+			}, 220);
+		}
 
 		toastStore.push(`Switched to ${target.name}`, {
 			description: `${target.system.hostname} (${target.system.region})`,
@@ -807,6 +926,8 @@ class PanelStore {
 		region: string;
 		os: string;
 		connectionMode: ServerConnectionMode;
+		endpoint?: string;
+		bearerToken?: string;
 	}) {
 		const id = `srv-${Date.now().toString(36)}`;
 		const node = createBlankServerNode({
@@ -818,6 +939,34 @@ class PanelStore {
 			os: input.os.trim() || 'Ubuntu 24.04.2 LTS',
 			connectionMode: input.connectionMode
 		});
+
+		if (this.backendMode === 'live' && this.liveApiBase !== null && input.endpoint?.trim()) {
+			const base = this.liveApiBase;
+			const ep = input.endpoint.trim();
+			void registerLiveFleetNode(base, {
+				name: input.name.trim(),
+				endpoint: ep,
+				bearerToken: input.bearerToken?.trim() || undefined,
+				region: input.region.trim() || 'Remote Node',
+				connectionMode: input.connectionMode
+			}).then(async (registered) => {
+				if (!registered) {
+					toastStore.push('Failed to register remote agent', {
+						description: `Could not register ${ep} on vpaneld.`,
+						tone: 'danger'
+					});
+					return;
+				}
+				await this.hydrateLiveDaemon(base, this.liveBackendVersion ?? '0.3.0');
+				this.activeServerId = registered.id;
+				toastStore.push(`Connected ${registered.name}`, {
+					description: `${registered.endpoint} (${registered.status}) saved to SQLite.`,
+					tone: registered.status === 'online' ? 'ok' : 'warn'
+				});
+			});
+			return node;
+		}
+
 		this.servers = [...this.servers, node];
 		this.activeServerId = node.id;
 		this.persist();
@@ -831,6 +980,9 @@ class PanelStore {
 	removeServer(id: string) {
 		const target = this.servers.find((s) => s.id === id);
 		if (!target || target.connectionMode === 'local' || this.servers.length <= 1) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void removeLiveFleetNode(this.liveApiBase, id);
+		}
 		this.servers = this.servers.filter((s) => s.id !== id);
 		if (this.activeServerId === id) {
 			this.activeServerId = this.servers[0].id;
@@ -885,13 +1037,14 @@ class PanelStore {
 		let installedVersion = target.latestVersion;
 		let verifiedNote = 'Now available in the Sidebar & Dashboard widgets.';
 
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const nodeId = this.liveNodeId(serverId);
 			this.patchPlugin(serverId, id, {
 				status: 'downloading',
 				progress: 45,
 				statusText: 'Verifying Ed25519 signature & SHA-256 on vpaneld...'
 			});
-			const liveRes = await installLivePlugin(this.liveApiBase, id);
+			const liveRes = await installLivePlugin(this.liveApiBase, id, undefined, nodeId);
 			if (!liveRes || !liveRes.ok) {
 				this.patchPlugin(serverId, id, {
 					status: 'available',
@@ -977,13 +1130,14 @@ class PanelStore {
 			}
 		];
 
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const nodeId = this.liveNodeId(serverId);
 			this.patchPlugin(serverId, id, {
 				status: 'updating',
 				progress: 55,
 				statusText: `Verifying Ed25519 signature & atomic symlink switch to v${nextVersion}...`
 			});
-			const liveRes = await updateLivePlugin(this.liveApiBase, id, true);
+			const liveRes = await updateLivePlugin(this.liveApiBase, id, true, nodeId);
 			if (!liveRes || !liveRes.ok) {
 				this.patchPlugin(serverId, id, {
 					status: 'installed',
@@ -1054,13 +1208,14 @@ class PanelStore {
 		const rolledBackFrom = target.version;
 		const restoreVersion = target.previousVersion;
 
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const nodeId = this.liveNodeId(serverId);
 			this.patchPlugin(serverId, id, {
 				status: 'updating',
 				progress: 60,
 				statusText: `Atomically reverting current symlink → releases/${restoreVersion}...`
 			});
-			const liveRes = await rollbackLivePlugin(this.liveApiBase, id);
+			const liveRes = await rollbackLivePlugin(this.liveApiBase, id, nodeId);
 			if (!liveRes || !liveRes.ok) {
 				this.patchPlugin(serverId, id, {
 					status: 'installed',
@@ -1115,8 +1270,8 @@ class PanelStore {
 		if (!target || target.status !== 'installed') return;
 
 		const nextEnabled = !target.enabled;
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
-			void toggleLivePlugin(this.liveApiBase, id, nextEnabled);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void toggleLivePlugin(this.liveApiBase, id, nextEnabled, this.liveNodeId(serverId));
 		}
 		this.patchPlugin(serverId, id, { enabled: nextEnabled });
 
@@ -1154,8 +1309,8 @@ class PanelStore {
 		if (!target || target.status !== 'installed' || !target.enabled) return;
 
 		this.restartingPluginId = id;
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
-			await restartLivePlugin(this.liveApiBase, id);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			await restartLivePlugin(this.liveApiBase, id, this.liveNodeId(serverId));
 		} else {
 			await new Promise((r) => setTimeout(r, 420));
 		}
@@ -1202,8 +1357,8 @@ class PanelStore {
 			progress: 50,
 			statusText: 'Stopping services & removing package files...'
 		});
-		if (this.backendMode === 'live' && this.liveApiBase !== null && serverId === 'srv-jkt-01') {
-			const liveRes = await uninstallLivePlugin(this.liveApiBase, id);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveRes = await uninstallLivePlugin(this.liveApiBase, id, this.liveNodeId(serverId));
 			if (!liveRes || !liveRes.ok) {
 				this.patchPlugin(serverId, id, {
 					status: 'installed',
@@ -2490,14 +2645,10 @@ class PanelStore {
 	// ==================== SERVICES ====================
 
 	controlService(name: string, action: 'start' | 'stop' | 'restart' | 'toggleBoot') {
-		if (
-			this.backendMode === 'live' &&
-			this.liveApiBase !== null &&
-			this.activeServerId === 'srv-jkt-01' &&
-			action !== 'toggleBoot'
-		) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null && action !== 'toggleBoot') {
 			const base = this.liveApiBase;
-			void runLiveServiceAction(base, name, action).then((res) => {
+			const nodeId = this.liveNodeId();
+			void runLiveServiceAction(base, name, action, nodeId).then((res) => {
 				if (res && !res.ok) {
 					toastStore.push(`systemctl ${action} ${name}`, {
 						description: res.message,
@@ -2626,9 +2777,41 @@ class PanelStore {
 		toastStore.push('Deleted successfully', { description: path, tone: 'info' });
 	}
 
+	async loadLiveServiceLogs(unit: string) {
+		if (this.backendMode !== 'live' || this.liveApiBase === null) return;
+		const logs = await fetchLiveServiceLogs(this.liveApiBase, unit, 100, this.liveNodeId());
+		if (logs) {
+			this.updateActive((srv) => ({
+				...srv,
+				services: srv.services.map((s) => (s.name === unit ? { ...s, logs } : s))
+			}));
+		}
+	}
+
 	// ==================== CRON JOBS ====================
 
 	addCronJob(job: Omit<CronJob, 'id' | 'lastRun' | 'lastStatus' | 'nextRun'>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void addLiveCronJob(
+				base,
+				{ name: job.name, schedule: job.schedule, command: job.command },
+				nodeId
+			).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Cron rejected by daemon', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const refreshed = await fetchLiveCronJobs(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, cronJobs: refreshed }));
+				}
+				this.logActivity(this.activeServerId, 'system', `Added cron job "${job.name}"`, 'ok');
+				toastStore.push('Cron job persisted to crontab', { description: job.name, tone: 'ok' });
+			});
+			return;
+		}
 		const next: CronJob = {
 			...job,
 			id: `cron-${Date.now()}`,
@@ -2685,6 +2868,22 @@ class PanelStore {
 	}
 
 	deleteCronJob(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void deleteLiveCronJob(base, id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Failed to delete cron job', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const refreshed = await fetchLiveCronJobs(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, cronJobs: refreshed }));
+				}
+				toastStore.push('Cron job removed from crontab', { tone: 'info' });
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			cronJobs: srv.cronJobs.filter((c) => c.id !== id)
@@ -2782,6 +2981,38 @@ class PanelStore {
 	}
 
 	addFirewallRule(rule: Omit<FirewallRule, 'id' | 'enabled'>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void addLiveFirewallRule(
+				base,
+				{
+					port: rule.port,
+					protocol: rule.protocol,
+					action: rule.action,
+					source: rule.source,
+					comment: rule.comment
+				},
+				nodeId
+			).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Firewall rule rejected', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const fw = await fetchLiveFirewall(base, nodeId);
+				if (fw) {
+					this.updateActive((srv) => ({ ...srv, firewallRules: fw.rules }));
+				}
+				this.logActivity(
+					this.activeServerId,
+					'security',
+					`Applied firewall rule ${rule.action.toUpperCase()} ${rule.port}/${rule.protocol}`,
+					'info'
+				);
+				toastStore.push('Firewall rule applied', { description: res.message, tone: 'ok' });
+			});
+			return;
+		}
 		const next: FirewallRule = {
 			...rule,
 			id: `fw-${Date.now()}`,
@@ -2812,6 +3043,22 @@ class PanelStore {
 	}
 
 	deleteFirewallRule(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void deleteLiveFirewallRule(base, id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Firewall delete failed', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const fw = await fetchLiveFirewall(base, nodeId);
+				if (fw) {
+					this.updateActive((srv) => ({ ...srv, firewallRules: fw.rules }));
+				}
+				toastStore.push('Firewall rule removed', { description: res.message, tone: 'info' });
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			firewallRules: srv.firewallRules.filter((r) => r.id !== id)

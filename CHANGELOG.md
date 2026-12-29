@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **SQLite Persistence & Full Live Core WebUI Wiring**:
+  - **SQLite State (`crates/vpaneld/src/db.rs`)**: Persistensi permanen berbasis `rusqlite` (bundled, 0 dependensi OS) di `VPANEL_DATA_DIR/vpanel.db` untuk daftar node Multi-Server Fleet (`fleet_nodes`) dan **Immutable Audit Logs** (`/api/v1/audit`).
+  - **Full Live Core WebUI**: Menghubungkan halaman **Multi-Server Fleet (`/servers` + Server Switcher)** ke node headless `vpanel-agent` nyata (termasuk proxy metrik, plugin `.vpkg`, file, firewall, & cron lintas node), **File Manager (`/files`)** langsung ke `SafeFs` Rust (browse, edit/save, mkdir, upload, download, `chmod`, delete), **Firewall & Cron CRUD**, **Services `journalctl` Logs**, serta **SQLite Audit Logs (`/audit`)**.
 - **Phase 3 — Real Signed `.vpkg` Plugin Engine & Versioned UI Asset Server (`v0.3.0`)**:
   - **`crates/vpanel-core/src/plugins.rs`**: Engine plugin lengkap untuk Control Plane (`vpaneld`) dan Headless Agent (`vpanel-agent`) yang mengemas & memverifikasi arsip `.vpkg` (`tar.gz` berisi `plugin.toml`, `ui/entry.js`, `bin/`) dengan **SHA-256** + tanda tangan kriptografi **Ed25519 (`ed25519-dalek`)** serta proteksi anti-zip-slip / path-traversal.
   - **Atomic Releases & 1-Click Rollback**: Layout direktori `installed/<id>/releases/<version>/` dengan perpindahan symlink `current` secara atomic dan penyimpanan rilis sebelumnya untuk rollback 1-klik.

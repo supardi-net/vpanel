@@ -1,3 +1,4 @@
+mod db;
 mod embed;
 mod fleet;
 mod routes;
@@ -7,6 +8,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 use vpanel_core::{AuthManager, ControlPlaneConfig, MetricsCollector};
 
+use crate::db::ControlPlaneDb;
 use crate::embed::ui_is_compiled;
 use crate::routes::{build_admin_router, build_customer_portal_router};
 
@@ -29,10 +31,22 @@ async fn main() {
         cfg.require_auth,
     );
 
+    let db = ControlPlaneDb::open(&cfg.data_dir)
+        .unwrap_or_else(|e| panic!("failed to initialize SQLite state DB: {e}"));
+    db.append_audit(
+        "system",
+        "localhost",
+        "system",
+        &format!("vpaneld v{} started", env!("CARGO_PKG_VERSION")),
+        "vpaneld",
+        "ok",
+    );
+
     let admin_app = build_admin_router(
         collector.clone(),
         cfg.files_root.clone(),
         cfg.plugins_dir.clone(),
+        db,
         auth,
         cfg.headless,
     );
@@ -48,6 +62,7 @@ async fn main() {
         totp_enabled = cfg.totp_secret.is_some(),
         files_root = %cfg.files_root.display(),
         plugins_dir = %cfg.plugins_dir.display(),
+        data_dir = %cfg.data_dir.display(),
         version = env!("CARGO_PKG_VERSION"),
         "vpaneld Admin Control Plane listening"
     );

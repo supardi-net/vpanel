@@ -7,6 +7,7 @@ use vpanel_core::{
     PluginEngine, SafeFs,
 };
 
+use crate::db::ControlPlaneDb;
 use crate::embed::{admin_spa_fallback, customer_portal_fallback, ui_is_compiled};
 use crate::fleet::{build_fleet_router, FleetState};
 
@@ -14,6 +15,7 @@ pub fn build_admin_router(
     collector: MetricsCollector,
     files_root: PathBuf,
     plugins_dir: PathBuf,
+    db: ControlPlaneDb,
     auth: AuthManager,
     headless: bool,
 ) -> Router {
@@ -34,7 +36,7 @@ pub fn build_admin_router(
         bearer_token: None,
     };
 
-    let fleet_router = build_fleet_router(FleetState::new(auth.clone()));
+    let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db));
 
     let mut router = build_core_api_router(state).merge(fleet_router);
     if ui_active {
@@ -95,7 +97,15 @@ mod tests {
         let collector = MetricsCollector::new("Test", "0.3.0-test");
         let auth = AuthManager::new("supardi", "test-pass", None, true);
         let plugins_dir = std::env::temp_dir().join("vpanel-routes-test-plugins");
-        let app = build_admin_router(collector, std::env::temp_dir(), plugins_dir.clone(), auth, false);
+        let db = ControlPlaneDb::open_in_memory().unwrap();
+        let app = build_admin_router(
+            collector,
+            std::env::temp_dir(),
+            plugins_dir.clone(),
+            db,
+            auth,
+            false,
+        );
 
         // Health stays accessible
         let health_res = app
@@ -173,6 +183,7 @@ mod tests {
             "/api/v1/cron",
             "/api/v1/plugins",
             "/api/v1/fleet/nodes",
+            "/api/v1/audit",
         ] {
             let res = app
                 .clone()

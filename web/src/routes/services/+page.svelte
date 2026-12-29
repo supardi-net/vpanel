@@ -225,7 +225,10 @@
 									class="vp-btn vp-btn-ghost p-1.5"
 									title="View journalctl logs"
 									aria-label="Logs {svc.name}"
-									onclick={() => (viewingServiceName = svc.name)}
+									onclick={() => {
+										viewingServiceName = svc.name;
+										void panelStore.loadLiveServiceLogs(svc.name);
+									}}
 								>
 									<FileText size={14} />
 								</button>
