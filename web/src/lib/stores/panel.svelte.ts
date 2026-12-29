@@ -220,6 +220,7 @@ class PanelStore {
 	servers = $state<ServerNodeState[]>(createInitialPersistedState().servers);
 	activeServerId = $state<string>(createInitialPersistedState().activeServerId);
 	isLoadingNode = $state(false);
+	isHydratingLive = $state(false);
 	restartingPluginId = $state<string | null>(null);
 	backendMode = $state<'mock' | 'live'>('mock');
 	liveBackendVersion = $state<string | null>(null);
@@ -230,6 +231,8 @@ class PanelStore {
 	authenticated = $state<boolean>(false);
 	currentAdminUser = $state<string>('supardi');
 	currentSessionId = $state<string | null>(null);
+
+	isLoadingPlugins = $derived(this.isLoadingNode || this.isHydratingLive);
 
 	private initialized = false;
 	private metricTimer: ReturnType<typeof setInterval> | null = null;
@@ -650,6 +653,7 @@ class PanelStore {
 		this.startMetricsTicker();
 		if (resolveLiveApiBase() !== null) {
 			this.authChecking = true;
+			this.isHydratingLive = true;
 		}
 		void this.connectLiveDaemonIfAvailable();
 	}
@@ -658,6 +662,7 @@ class PanelStore {
 		const base = resolveLiveApiBase();
 		if (base === null) {
 			this.authChecking = false;
+			this.isHydratingLive = false;
 			return;
 		}
 
@@ -665,6 +670,7 @@ class PanelStore {
 			const health = await probeLiveBackend(base);
 			if (!health) {
 				this.authChecking = false;
+				this.isHydratingLive = false;
 				return;
 			}
 
@@ -688,12 +694,14 @@ class PanelStore {
 			// If backend enforces authentication and user has no valid HttpOnly session cookie yet,
 			// stop before requesting protected endpoints or opening WebSockets.
 			if (this.authRequired && !this.authenticated) {
+				this.isHydratingLive = false;
 				return;
 			}
 
 			await this.hydrateLiveDaemon(base, health.version);
 		} catch {
 			this.authChecking = false;
+			this.isHydratingLive = false;
 		}
 	}
 
@@ -736,165 +744,167 @@ class PanelStore {
 	}
 
 	private async hydrateLiveDaemon(base: string, version: string) {
-		const [
-			summary,
-			liveServices,
-			liveFirewall,
-			liveCron,
-			livePlugins,
-			fleetNodes,
-			auditLogs,
-			liveSecurity,
-			liveAlerts,
-			liveMailer,
-			liveWebhooks,
-			liveSessions,
-			liveUsers,
-			liveApiTokens,
-			liveSshKeys,
-			liveOsUpdates
-		] = await Promise.all([
-			fetchLiveSystemSummary(base),
-			fetchLiveServices(base, 40),
-			fetchLiveFirewall(base),
-			fetchLiveCronJobs(base),
-			fetchLivePlugins(base),
-			fetchLiveFleetNodes(base),
-			fetchLiveAuditLogs(base, 100),
-			fetchLiveSecurityAudit(base),
-			fetchLiveAlertChannels(base),
-			fetchLiveSystemMailer(base),
-			fetchLiveDeployWebhooks(base),
-			fetchLiveAuthSessions(base),
-			fetchLiveUsers(base),
-			fetchLiveApiTokens(base),
-			fetchLiveSshKeys(base),
-			fetchLiveOsUpdates(base)
-		]);
-
-		const mappedSessions: PanelSession[] | null = liveSessions
-			? liveSessions.map((s) => ({
-					id: s.id,
-					username: s.username,
-					ip: 'Verified Session',
-					location: s.role,
-					device: `vPanel (${s.method})`,
-					createdAt: s.createdAt,
-					lastActive: s.lastActive,
-					current: s.id === this.currentSessionId
-				}))
-			: null;
-
-		if (summary) {
-			const template = this.servers[0] ?? createInitialPersistedState().servers[0];
-			const mergedLocalPlugins = this.mergeLivePlugins(template.plugins, livePlugins);
-			const localNginxActive = mergedLocalPlugins.some(
-				(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
-			);
-			const localDockerActive = mergedLocalPlugins.some(
-				(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
-			);
-			const localPostgresActive = mergedLocalPlugins.some(
-				(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
-			);
-			const localBackupActive = mergedLocalPlugins.some(
-				(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
-			);
-			const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
-				localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
-				localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
-				localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
-				localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null)
+		this.isHydratingLive = true;
+		try {
+			const [
+				summary,
+				liveServices,
+				liveFirewall,
+				liveCron,
+				livePlugins,
+				fleetNodes,
+				auditLogs,
+				liveSecurity,
+				liveAlerts,
+				liveMailer,
+				liveWebhooks,
+				liveSessions,
+				liveUsers,
+				liveApiTokens,
+				liveSshKeys,
+				liveOsUpdates
+			] = await Promise.all([
+				fetchLiveSystemSummary(base),
+				fetchLiveServices(base, 40),
+				fetchLiveFirewall(base),
+				fetchLiveCronJobs(base),
+				fetchLivePlugins(base),
+				fetchLiveFleetNodes(base),
+				fetchLiveAuditLogs(base, 100),
+				fetchLiveSecurityAudit(base),
+				fetchLiveAlertChannels(base),
+				fetchLiveSystemMailer(base),
+				fetchLiveDeployWebhooks(base),
+				fetchLiveAuthSessions(base),
+				fetchLiveUsers(base),
+				fetchLiveApiTokens(base),
+				fetchLiveSshKeys(base),
+				fetchLiveOsUpdates(base)
 			]);
 
-			const localNode: ServerNodeState = {
-				...template,
-				id: 'srv-jkt-01',
-				name: summary.region || 'Control Plane',
-				status: 'online',
-				connectionMode: 'local',
-				agentVersion: version,
-				system: summary,
-				plugins: mergedLocalPlugins,
-				...(liveNginx ? { nginx: liveNginx } : {}),
-				...(liveDocker ? { docker: liveDocker } : {}),
-				...(livePostgres ? { postgres: livePostgres } : {}),
-				...(liveBackup ? { backup: liveBackup } : {}),
-				...(liveSecurity ? { security: liveSecurity } : {}),
-				...(liveAlerts ? { alertChannels: liveAlerts } : {}),
-				...(liveMailer ? { mailer: liveMailer } : {}),
-				...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
-				...(mappedSessions ? { sessions: mappedSessions } : {}),
-				...(liveUsers ? { users: liveUsers } : {}),
-				...(liveApiTokens ? { apiTokens: liveApiTokens } : {}),
-				...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
-				...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
-				settings: {
-					...template.settings,
-					hostname: summary.hostname,
-					firewallEnabled: liveFirewall ? liveFirewall.active : template.settings.firewallEnabled
+			const mappedSessions: PanelSession[] | null = liveSessions
+				? liveSessions.map((s) => ({
+						id: s.id,
+						username: s.username,
+						ip: 'Verified Session',
+						location: s.role,
+						device: `vPanel (${s.method})`,
+						createdAt: s.createdAt,
+						lastActive: s.lastActive,
+						current: s.id === this.currentSessionId
+					}))
+				: null;
+
+			if (summary) {
+				const template = this.servers[0] ?? createInitialPersistedState().servers[0];
+				const mergedLocalPlugins = this.mergeLivePlugins(template.plugins, livePlugins);
+				const localNginxActive = mergedLocalPlugins.some(
+					(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
+				);
+				const localDockerActive = mergedLocalPlugins.some(
+					(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
+				);
+				const localPostgresActive = mergedLocalPlugins.some(
+					(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
+				);
+				const localBackupActive = mergedLocalPlugins.some(
+					(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
+				);
+				const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
+					localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
+					localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
+					localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
+					localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null)
+				]);
+
+				const localNode: ServerNodeState = {
+					...template,
+					id: 'srv-jkt-01',
+					name: summary.region || 'Control Plane',
+					status: 'online',
+					connectionMode: 'local',
+					agentVersion: version,
+					system: summary,
+					plugins: mergedLocalPlugins,
+					...(liveNginx ? { nginx: liveNginx } : {}),
+					...(liveDocker ? { docker: liveDocker } : {}),
+					...(livePostgres ? { postgres: livePostgres } : {}),
+					...(liveBackup ? { backup: liveBackup } : {}),
+					...(liveSecurity ? { security: liveSecurity } : {}),
+					...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+					...(liveMailer ? { mailer: liveMailer } : {}),
+					...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
+					...(mappedSessions ? { sessions: mappedSessions } : {}),
+					...(liveUsers ? { users: liveUsers } : {}),
+					...(liveApiTokens ? { apiTokens: liveApiTokens } : {}),
+					...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
+					...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
+					settings: {
+						...template.settings,
+						hostname: summary.hostname,
+						firewallEnabled: liveFirewall ? liveFirewall.active : template.settings.firewallEnabled
+					},
+					...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
+					...(liveFirewall ? { firewallRules: liveFirewall.rules } : {}),
+					...(liveCron ? { cronJobs: liveCron } : {}),
+					...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
+				};
+
+				// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
+				const remoteList = await Promise.all(
+					(fleetNodes ?? []).map(async (fn) => {
+						const [rSum, rMet, rPlug, rSec] = await Promise.all([
+							fetchLiveSystemSummary(base, fn.id),
+							fetchLiveSystemMetrics(base, fn.id),
+							fetchLivePlugins(base, fn.id),
+							fetchLiveSecurityAudit(base, fn.id)
+						]);
+						const baseRemote = createBlankServerNode({
+							id: fn.id,
+							name: fn.name,
+							hostname: rSum?.hostname ?? fn.hostname ?? fn.id,
+							ipv4: rSum?.ipv4 ?? fn.endpoint.replace(/^https?:\/\//, ''),
+							region: fn.region,
+							os: rSum?.os ?? 'Linux (Headless Agent)',
+							connectionMode:
+								fn.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'mtls-agent'
+						});
+						return {
+							...baseRemote,
+							status: fn.status === 'online' ? ('online' as const) : ('offline' as const),
+							agentVersion: fn.version ?? version,
+							...(rSum ? { system: rSum } : {}),
+							...(rMet ? { metrics: rMet } : {}),
+							...(rSec ? { security: rSec } : {}),
+							...(liveAlerts ? { alertChannels: liveAlerts } : {}),
+							...(liveMailer ? { mailer: liveMailer } : {}),
+							...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
+							plugins: this.mergeLivePlugins(baseRemote.plugins, rPlug),
+							auditLogs: auditLogs ?? []
+						};
+					})
+				);
+
+				const nextServers = [localNode, ...remoteList];
+				this.servers = nextServers;
+				if (!nextServers.some((s) => s.id === this.activeServerId)) {
+					this.activeServerId = localNode.id;
+				}
+			}
+
+			this.liveWs?.close();
+			this.liveWs = connectLiveMetricsWs(
+				base,
+				(liveMetrics) => {
+					this.patchServerMetrics('srv-jkt-01', liveMetrics);
 				},
-				...(liveServices && liveServices.length > 0 ? { services: liveServices } : {}),
-				...(liveFirewall ? { firewallRules: liveFirewall.rules } : {}),
-				...(liveCron ? { cronJobs: liveCron } : {}),
-				...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
-			};
-
-			// Build REAL remote headless vpanel-agent nodes registered in SQLite Fleet Registry
-			const remoteList = await Promise.all(
-				(fleetNodes ?? []).map(async (fn) => {
-					const [rSum, rMet, rPlug, rSec] = await Promise.all([
-						fetchLiveSystemSummary(base, fn.id),
-						fetchLiveSystemMetrics(base, fn.id),
-						fetchLivePlugins(base, fn.id),
-						fetchLiveSecurityAudit(base, fn.id)
-					]);
-					const baseRemote = createBlankServerNode({
-						id: fn.id,
-						name: fn.name,
-						hostname: rSum?.hostname ?? fn.hostname ?? fn.id,
-						ipv4: rSum?.ipv4 ?? fn.endpoint.replace(/^https?:\/\//, ''),
-						region: fn.region,
-						os: rSum?.os ?? 'Linux (Headless Agent)',
-						connectionMode:
-							fn.connectionMode === 'ssh-tunnel' ? 'ssh-tunnel' : 'mtls-agent'
-					});
-					return {
-						...baseRemote,
-						status: fn.status === 'online' ? ('online' as const) : ('offline' as const),
-						agentVersion: fn.version ?? version,
-						...(rSum ? { system: rSum } : {}),
-						...(rMet ? { metrics: rMet } : {}),
-						...(rSec ? { security: rSec } : {}),
-						...(liveAlerts ? { alertChannels: liveAlerts } : {}),
-						...(liveMailer ? { mailer: liveMailer } : {}),
-						...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
-						plugins: this.mergeLivePlugins(baseRemote.plugins, rPlug),
-						auditLogs: auditLogs ?? []
-					};
-				})
+				() => {
+					this.liveWs = null;
+				}
 			);
-
-			const nextServers = [localNode, ...remoteList];
-			this.servers = nextServers;
-			if (!nextServers.some((s) => s.id === this.activeServerId)) {
-				this.activeServerId = localNode.id;
-			}
+		} finally {
+			this.isHydratingLive = false;
 		}
-
-		this.liveWs?.close();
-		this.liveWs = connectLiveMetricsWs(
-			base,
-			(liveMetrics) => {
-				this.updateServer('srv-jkt-01', (srv) => ({
-					...srv,
-					metrics: liveMetrics
-				}));
-			},
-			() => {
-				this.liveWs = null;
-			}
-		);
 	}
 
 	async refreshLiveServer(serverId: string) {
@@ -990,6 +1000,13 @@ class PanelStore {
 		}
 	}
 
+	private patchServerMetrics(serverId: string, metrics: LiveMetrics) {
+		const target = this.servers.find((s) => s.id === serverId);
+		if (target) {
+			target.metrics = metrics;
+		}
+	}
+
 	private updateServer(
 		serverId: string,
 		updater: (srv: ServerNodeState) => ServerNodeState
@@ -1051,15 +1068,15 @@ class PanelStore {
 					const targetServerId = this.activeServerId;
 					void fetchLiveSystemMetrics(this.liveApiBase, remoteNodeId).then((m) => {
 						if (m) {
-							this.updateServer(targetServerId, (srv) => ({ ...srv, metrics: m }));
+							this.patchServerMetrics(targetServerId, m);
 						}
 					});
 				}
 				return;
 			}
 			const time = nowHHMM();
-			this.servers = this.servers.map((srv) => {
-				if (srv.status === 'offline') return srv;
+			for (const srv of this.servers) {
+				if (srv.status === 'offline') continue;
 				const pluginDiskGb =
 					srv.plugins
 						.filter((p) => p.status === 'installed')
@@ -1089,26 +1106,23 @@ class PanelStore {
 					netInMbps: nextNetIn,
 					netOutMbps: nextNetOut
 				};
-				return {
-					...srv,
-					system: { ...srv.system, uptimeSeconds: srv.system.uptimeSeconds + 2 },
-					metrics: {
-						cpuPercent: nextCpu,
-						ramPercent: nextRam,
-						ramUsedGb,
-						diskPercent: Number(((diskUsedGb / srv.system.totalDiskGb) * 100).toFixed(1)),
-						diskUsedGb,
-						netInMbps: nextNetIn,
-						netOutMbps: nextNetOut,
-						loadAvg: [
-							Number(clamp(nextCpu / 45, 0.08, 4.2).toFixed(2)),
-							Number(clamp(nextCpu / 52, 0.1, 3.6).toFixed(2)),
-							Number(clamp(nextCpu / 60, 0.12, 3.1).toFixed(2))
-						],
-						history: [...srv.metrics.history.slice(-15), point]
-					}
+				srv.system.uptimeSeconds += 2;
+				srv.metrics = {
+					cpuPercent: nextCpu,
+					ramPercent: nextRam,
+					ramUsedGb,
+					diskPercent: Number(((diskUsedGb / srv.system.totalDiskGb) * 100).toFixed(1)),
+					diskUsedGb,
+					netInMbps: nextNetIn,
+					netOutMbps: nextNetOut,
+					loadAvg: [
+						Number(clamp(nextCpu / 45, 0.08, 4.2).toFixed(2)),
+						Number(clamp(nextCpu / 52, 0.1, 3.6).toFixed(2)),
+						Number(clamp(nextCpu / 60, 0.12, 3.1).toFixed(2))
+					],
+					history: [...srv.metrics.history.slice(-15), point]
 				};
-			});
+			}
 		}, 2500);
 	}
 

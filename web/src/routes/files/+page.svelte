@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		chmodLive,
 		deleteLiveFile,
@@ -10,6 +11,7 @@
 	import type { FileEntry, FtpAccount } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -59,10 +61,17 @@
 		return '0644';
 	}
 
+	let liveLoadSeq = 0;
+	let lastLoadedLiveKey: string | null = null;
+
 	async function loadLiveDir(targetPath = '') {
 		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		const reqSeq = ++liveLoadSeq;
+		const apiBase = panelStore.liveApiBase;
+		const nodeId = untrack(() => panelStore.liveNodeId());
 		liveLoading = true;
-		const res = await fetchLiveFiles(panelStore.liveApiBase, targetPath, panelStore.liveNodeId());
+		const res = await fetchLiveFiles(apiBase, targetPath, nodeId);
+		if (reqSeq !== liveLoadSeq) return;
 		liveLoading = false;
 		if (res) {
 			liveRoot = res.root;
@@ -73,9 +82,18 @@
 
 	$effect(() => {
 		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const apiBase = panelStore.liveApiBase;
 		const activeSrv = panelStore.activeServerId;
-		if (isLive && activeSrv) {
-			void loadLiveDir('');
+		if (isLive && apiBase !== null && activeSrv) {
+			const nextKey = `${apiBase}::${activeSrv}`;
+			if (nextKey !== lastLoadedLiveKey) {
+				lastLoadedLiveKey = nextKey;
+				untrack(() => {
+					void loadLiveDir('');
+				});
+			}
+		} else {
+			lastLoadedLiveKey = null;
 		}
 	});
 
@@ -198,6 +216,22 @@
 	}
 
 	const breadcrumbs = $derived.by(() => {
+		if (panelStore.backendMode === 'live' && liveRoot && liveRoot !== '/') {
+			const normalizedRoot = liveRoot.replace(/\/+$/, '');
+			const crumbs: Array<{ label: string; path: string }> = [
+				{ label: normalizedRoot, path: normalizedRoot }
+			];
+			const rel = currentPath.startsWith(normalizedRoot)
+				? currentPath.slice(normalizedRoot.length)
+				: '';
+			const parts = rel.split('/').filter(Boolean);
+			let acc = normalizedRoot;
+			for (const part of parts) {
+				acc += `/${part}`;
+				crumbs.push({ label: part, path: acc });
+			}
+			return crumbs;
+		}
 		const parts = currentPath.split('/').filter(Boolean);
 		const crumbs: Array<{ label: string; path: string }> = [{ label: '/', path: '/' }];
 		let acc = '';
@@ -444,7 +478,7 @@
 			<button
 				type="button"
 				class="vp-btn vp-btn-ghost p-1.5"
-				disabled={currentPath === '/'}
+				disabled={currentPath === '/' || (liveRoot !== null && currentPath === liveRoot)}
 				aria-label="Up one directory"
 				onclick={goUp}
 			>
@@ -509,8 +543,29 @@
 					<th class="text-right">{t('common.actions')}</th>
 				</tr>
 			</thead>
-			<tbody>
-				{#if entries.length === 0}
+			<tbody aria-busy={liveLoading}>
+				{#if liveLoading && entries.length === 0}
+					{#each [1, 2, 3, 4, 5] as row (row)}
+						<tr aria-hidden="true">
+							<th scope="row">
+								<div class="flex items-center gap-2.5">
+									<Skeleton class="size-4 rounded" />
+									<Skeleton class="h-3.5 w-36" />
+								</div>
+							</th>
+							<td><Skeleton class="h-3.5 w-20" /></td>
+							<td><Skeleton class="h-3.5 w-16" /></td>
+							<td><Skeleton class="h-3.5 w-12" /></td>
+							<td><Skeleton class="h-3.5 w-28" /></td>
+							<td>
+								<div class="flex justify-end gap-1.5">
+									<Skeleton class="h-6 w-12 rounded-md" />
+									<Skeleton class="size-6 rounded-md" />
+								</div>
+							</td>
+						</tr>
+					{/each}
+				{:else if entries.length === 0}
 					<tr>
 						<td colspan="6" class="py-10 text-center text-xs" style="color: var(--text-muted);">
 							{t('files.emptyDir')}

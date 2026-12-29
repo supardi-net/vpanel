@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import Sparkline from '#lib/components/ui/Sparkline.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -296,6 +297,46 @@
 			</a>
 		</div>
 
+		<p class="sr-only-live" aria-live="polite" aria-atomic="true">
+			{panelStore.isLoadingPlugins ? 'Loading active plugin widgets…' : ''}
+		</p>
+		{#if panelStore.isLoadingPlugins}
+			<div
+				class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+				aria-busy="true"
+				aria-hidden="true"
+				inert
+				data-testid="dashboard-active-plugins-skeleton"
+			>
+				{#each [1, 2, 3] as item (item)}
+					<div class="vp-card flex min-h-[138px] flex-col justify-between p-4">
+						<div class="flex items-start justify-between gap-2">
+							<div class="flex items-center gap-2.5">
+								<Skeleton class="size-9 rounded-lg" />
+								<div class="space-y-1.5">
+									<Skeleton class="h-4 w-28" />
+									<Skeleton class="h-3 w-20" />
+								</div>
+							</div>
+							<Skeleton class="h-5 w-14 rounded-full" />
+						</div>
+						<div
+							class="mt-4 grid grid-cols-2 gap-3 border-t pt-3"
+							style="border-color: var(--border-subtle);"
+						>
+							<div class="space-y-1.5">
+								<Skeleton class="h-5 w-14" />
+								<Skeleton class="h-3 w-20" />
+							</div>
+							<div class="space-y-1.5">
+								<Skeleton class="h-5 w-16" />
+								<Skeleton class="h-3 w-20" />
+							</div>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{:else}
 		<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
 			{#each panelStore.activePlugins as plugin (plugin.id)}
 				<a
@@ -363,6 +404,7 @@
 				</div>
 			</a>
 		</div>
+		{/if}
 	</section>
 
 	<!-- Bottom 2-column Grid: Core Footprint & Activity Feed -->

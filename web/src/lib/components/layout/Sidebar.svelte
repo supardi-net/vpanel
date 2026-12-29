@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import {
@@ -308,14 +309,21 @@
 				class={compact ? 'border-t pt-3' : undefined}
 				style="border-color: var(--border-subtle);"
 			>
+				<p class="sr-only-live" aria-live="polite" aria-atomic="true" data-testid="sidebar-plugins-status">
+					{panelStore.isLoadingPlugins ? 'Loading active plugins…' : ''}
+				</p>
 				{#if !compact}
 					<div class="mb-1.5 flex items-center justify-between px-2.5">
-						<p
-							class="text-[11px] font-semibold tracking-wider uppercase"
-							style="color: var(--text-muted);"
-						>
-							{t('nav.activePlugins', { count: panelStore.activePlugins.length })}
-						</p>
+						{#if panelStore.isLoadingPlugins}
+							<Skeleton class="h-3.5 w-28" />
+						{:else}
+							<p
+								class="text-[11px] font-semibold tracking-wider uppercase"
+								style="color: var(--text-muted);"
+							>
+								{t('nav.activePlugins', { count: panelStore.activePlugins.length })}
+							</p>
+						{/if}
 						<a
 							href="/plugins"
 							onclick={handleNavClick}
@@ -329,7 +337,33 @@
 					</div>
 				{/if}
 
-				{#if panelStore.activePlugins.length === 0}
+				{#if panelStore.isLoadingPlugins}
+					<ul
+						class="space-y-1"
+						aria-busy="true"
+						aria-hidden="true"
+						inert
+						data-testid="sidebar-active-plugins-skeleton"
+					>
+						{#each ['w-24', 'w-28', 'w-20', 'w-24'] as barWidth, idx (idx)}
+							<li>
+								{#if compact}
+									<div class="flex items-center justify-center p-2">
+										<Skeleton class="size-5 rounded-md" />
+									</div>
+								{:else}
+									<div class="flex items-center justify-between gap-2 px-2.5 py-2">
+										<span class="flex items-center gap-2.5">
+											<Skeleton class="size-4 shrink-0 rounded" />
+											<Skeleton class="h-3.5 {barWidth}" />
+										</span>
+										<Skeleton class="size-1.5 shrink-0 rounded-full" />
+									</div>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{:else if panelStore.activePlugins.length === 0}
 					{#if compact}
 						<a
 							href="/plugins"
@@ -440,13 +474,22 @@
 			{:else}
 				<div class="flex items-center justify-between">
 					<span style="color: var(--text-secondary);">{t('nav.coreBinary')}</span>
-					<span class="font-mono font-medium">{panelStore.system.coreBinaryMb} MB</span>
+					{#if panelStore.isLoadingPlugins}
+						<Skeleton class="h-3.5 w-12" />
+					{:else}
+						<span class="font-mono font-medium">{panelStore.system.coreBinaryMb} MB</span>
+					{/if}
 				</div>
 				<div class="mt-1 flex items-center justify-between">
-					<span style="color: var(--text-secondary);">
-						{t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })}
-					</span>
-					<span class="font-mono font-medium">{panelStore.totalPluginDiskMb.toFixed(0)} MB</span>
+					{#if panelStore.isLoadingPlugins}
+						<Skeleton class="h-3.5 w-24" />
+						<Skeleton class="h-3.5 w-10" />
+					{:else}
+						<span style="color: var(--text-secondary);">
+							{t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })}
+						</span>
+						<span class="font-mono font-medium">{panelStore.totalPluginDiskMb.toFixed(0)} MB</span>
+					{/if}
 				</div>
 				<div
 					class="mt-2 h-1.5 w-full overflow-hidden rounded-full"

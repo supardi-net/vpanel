@@ -6,6 +6,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+### Fixed
+- **File Manager Folder Reset Bug & Active Plugins Skeleton Loaders (`web/`)**:
+  - Memperbaiki bug di File Manager (`/files`) yang otomatis kembali ke direktori root setiap ~2 detik di mode live — disebabkan oleh `$effect` yang memanggil `panelStore.liveNodeId()` secara sinkron dan terpicu ulang setiap WebSocket live metrics meng-clone `panelStore.servers`. Kini metrics di-update secara in-place (`patchServerMetrics`) dan `$effect` dibungkus `untrack` + pelacak request sequence, serta breadcrumb & tombol Up kini menghormati sandbox `liveRoot` dan menampilkan skeleton baris tabel saat memuat.
+  - Menambahkan skeleton loader pada **Active Plugins** di `Sidebar` (baik mode penuh maupun mini icon-rail), **Active Plugin Widgets** di Dashboard (`/`), serta status `isHydratingLive` selama hidrasi awal daemon live agar tidak ada flash data mock/lama, lengkap dengan `aria-busy`, `inert`, live region `role="status"`, warna `color-mix(in oklab, ...)`, dukungan `forced-colors`, dan `prefers-reduced-motion`.
+
 ### Added
 - **100% Live Core Non-Plugin APIs (Users/RBAC, Scoped API Tokens, Real `authorized_keys`, Cron Run/Toggle, Firewall Global Toggle, & Real `apt` OS Security Updates)**:
   - **Real Panel Users & Scoped API Tokens (`crates/vpanel-core/src/auth.rs`, `/api/v1/users`, `/api/v1/auth/tokens`)**: Persistensi akun multi-user Argon2id (`users.json` `0600`) dengan proteksi anti-lock `owner` (`HTTP 403`), generator rahasia 2FA TOTP Base32 per-user, serta **Scoped API Bearer Tokens (`vpk_live_...`)** yang hanya menyimpan hash **SHA-256** (`api-tokens.json` `0600`, nol plaintext di disk) dan langsung terautentikasi di `CoreApiState::authorize`.

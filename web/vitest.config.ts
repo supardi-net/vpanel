@@ -8,6 +8,7 @@ export default defineConfig({
 	resolve: {
 		alias: {
 			'#lib': resolve(import.meta.dirname, 'src/lib'),
+			'$app/state': resolve(import.meta.dirname, 'src/test/app-state-mock.ts'),
 			'@lucide/svelte': resolve(import.meta.dirname, 'src/test/lucide-mock.ts')
 		}
 	},
