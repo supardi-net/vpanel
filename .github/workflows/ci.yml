@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  webui:
+    name: WebUI (check, Vitest, Playwright E2E, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install WebUI dependencies
+        run: pnpm install
+
+      - name: Svelte & TypeScript check
+        run: pnpm check
+
+      - name: Unit & component tests (Vitest)
+        run: pnpm test
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: End-to-end browser tests (Playwright)
+        run: pnpm test:e2e
+
+      - name: Build static SPA
+        run: pnpm build
+
+  rust:
+    name: Rust Workspace (tests, headless check & scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Create minimal web/build placeholder for rust-embed
+        run: |
+          mkdir -p web/build
+          printf '<!doctype html><html><body>vPanel CI Stub</body></html>\n' > web/build/index.html
+
+      - name: Run workspace unit & router integration tests
+        run: cargo test --workspace
+
+      - name: Verify headless vpaneld build (0 KB WebUI)
+        run: cargo check --no-default-features -p vpaneld
+
+      - name: Lint shell scripts (bash -n)
+        run: |
+          bash -n scripts/demo-docker.sh
+          bash -n scripts/test-sandbox.sh
+          bash -n scripts/setup-local-tld.sh
+          bash -n scripts/install.sh
+
+  docker-sandbox:
+    name: 3-Node Docker Sandbox E2E
+    runs-on: ubuntu-latest
+    needs: [webui, rust]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run 10-step 3-node Docker Sandbox E2E suite
+        run: KEEP_SANDBOX_UP=false ./scripts/test-sandbox.sh

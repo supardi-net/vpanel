@@ -1,0 +1,22 @@
+[Unit]
+Description=vPanel Headless Target VPS Agent (0 KB WebUI, :9443)
+Documentation=https://github.com/supardi-net/vpanel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/vpanel/vpanel-agent.env
+ExecStart=/usr/local/bin/vpanel-agent
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+UMask=0027
+SyslogIdentifier=vpanel-agent
+
+# Security hardening
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

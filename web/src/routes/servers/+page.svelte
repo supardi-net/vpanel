@@ -20,7 +20,7 @@
 	let connectionMode = $state<ServerConnectionMode>('mtls-agent');
 
 	const agentInstallCmd = $derived(
-		`curl -fsSL https://get.vpanel.dev/agent | sudo sh -s -- --hub https://${panelStore.servers[0]?.system.hostname ?? 'panel.vpanel.dev'}:8443 --token vp_join_9f42a8c1`
+		`curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --token "${agentToken.trim() || 'replace-with-64-char-token'}"`
 	);
 
 	function connectionLabel(mode: ServerConnectionMode): string {

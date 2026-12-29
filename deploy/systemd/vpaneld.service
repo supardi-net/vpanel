@@ -1,0 +1,24 @@
+[Unit]
+Description=vPanel Control Plane Daemon (Admin :8443 + Isolated Customer Portal :2083)
+Documentation=https://github.com/supardi-net/vpanel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/vpanel/vpaneld.env
+ExecStart=/usr/local/bin/vpaneld
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+UMask=0027
+SyslogIdentifier=vpaneld
+
+# Security hardening (compatible with nginx, ufw, systemd & sidecar management)
+PrivateTmp=true
+ProtectKernelTunables=false
+ProtectControlGroups=false
+
+[Install]
+WantedBy=multi-user.target

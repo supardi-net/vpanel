@@ -7,6 +7,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **GitHub Actions CI/CD, Automated Release Binaries (`amd64` + `arm64`), & One-Line VPS Installer (`systemd`)**:
+  - **CI Workflow (`.github/workflows/ci.yml`)**: Otomatis menjalankan `pnpm check` + Vitest + Playwright E2E + `pnpm build`, `cargo test --workspace` + `--no-default-features` + `bash -n`, serta **10-tahap 3-Node Docker Sandbox E2E** di setiap push/PR ke `main`.
+  - **Release Workflow (`.github/workflows/release.yml`)**: Membangun binary optimal (`opt-level="z"`, LTO, stripped) untuk **`linux-amd64` & `linux-arm64`**, mengemas `vpaneld` (+ sidecar Nginx/Docker + unit `systemd`) & `vpanel-agent` (0 KB WebUI), menghasilkan `SHA256SUMS.txt`, dan mempublikasikan otomatis ke **GitHub Releases** pada tag `v*.*.*`.
+  - **One-Line Linux Installer (`scripts/install.sh`) & Hardened `systemd` Units (`deploy/systemd/`)**: Mendukung instalasi Control Plane, Headless Target Agent (`--agent`), verifikasi SHA-256, pembuatan password/token acak ke `/etc/vpanel/*.env` (`chmod 600`), serta `--uninstall` / `--purge`.
+  - **Open-Source Readiness**: Menambahkan `LICENSE` (MIT), dokumentasi bilingual English (default) & Bahasa Indonesia, serta badge status CI/Release di README.
 - **Enterprise Ops Nyata (Real Linux Security Audit, SQLite Alerts/SMTP Mailer, & Signed HMAC Deploy Webhooks)**:
   - **Live Linux Host Security Audit (`crates/vpanel-core/src/security.rs`, `/api/v1/security/*`)**: Inspeksi host Linux nyata (`/etc/ssh/sshd_config`, `/proc/sys/net/ipv4/*`, `/etc/apt/apt.conf.d/20auto-upgrades`, TOTP status), persistensi kebijakan `security-policy.json` (termasuk validasi IP/CIDR allowlist), dan tombol **1-Klik Apply Enterprise Baseline** di Control Plane (`vpaneld`) maupun remote headless `vpanel-agent`.
   - **SQLite-Persisted Alert Channels & System Outbound SMTP Mailer (`crates/vpaneld/src/db.rs`, `ops.rs`, `/api/v1/alerts/*`, `/api/v1/mailer*`)**: Persistensi permanen kanal notifikasi (Discord, Slack, Telegram, WhatsApp WAHA/Meta/Fonnte, Email, SIEM Webhook) + **real HTTP/SMTP test dispatch**, serta penyimpanan **System Outbound SMTP Mailer** lengkap dengan verifikasi **TCP + SMTP `EHLO` banner handshake** nyata.

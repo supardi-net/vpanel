@@ -1,5 +1,9 @@
 # vPanel
 
+[![CI](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml)
+[![Release](https://github.com/supardi-net/vpanel/actions/workflows/release.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 > [English](README.md) | **Bahasa Indonesia**
 
 **vPanel** adalah panel manajemen VPS modern dan ultra-ringan berbasis **Rust** + **SvelteKit SPA** dengan filosofi arsitektur **Micro-Core + Downloadable Signed Plugins**.
@@ -50,6 +54,25 @@ vpanel/
     ├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx nyata, TLS 1.3/HSTS, WAF & reload
     └── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
 ```
+
+---
+
+## Installer VPS Linux 1-Baris (`systemd`, `amd64` / `arm64`)
+
+Pasang binary rilis terverifikasi SHA-256 dari GitHub Releases di VPS Linux (Ubuntu/Debian/RHEL):
+
+```bash
+# 1. Control Plane (vpaneld + embedded WebUI + sidecar Nginx & Docker)
+curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh
+
+# 2. Headless Target VPS Agent (0 KB WebUI, Bearer Auth di :9443)
+curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent
+
+# Uninstall bersih (data /var/lib/vpanel dipertahankan kecuali ditambah --purge)
+curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --uninstall
+```
+
+> Binary rilis dibangun otomatis untuk `linux-amd64` dan `linux-arm64` setiap tag `v*.*.*` melalui [release.yml](.github/workflows/release.yml).
 
 ---
 
