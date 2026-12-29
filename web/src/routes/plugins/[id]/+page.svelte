@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import type { PluginFormField } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
@@ -17,13 +19,42 @@
 
 	const pluginId = $derived(page.params.id ?? '');
 	const plugin = $derived(panelStore.getPlugin(pluginId));
-	let newItemValue = $state('');
 
-	function handleAddItem(e: SubmitEvent) {
+	let addModalOpen = $state(false);
+	let formValues = $state<Record<string, string>>({});
+
+	const activeFields = $derived.by<PluginFormField[]>(() => {
+		if (!plugin) return [];
+		if (plugin.workspace.addFormFields && plugin.workspace.addFormFields.length > 0) {
+			return plugin.workspace.addFormFields;
+		}
+		return [
+			{
+				key: plugin.workspace.addFieldKey,
+				label: plugin.workspace.addLabel,
+				placeholder: plugin.workspace.addPlaceholder,
+				required: true,
+				mono: true
+			}
+		];
+	});
+
+	function openAddModal() {
+		const initial: Record<string, string> = {};
+		for (const field of activeFields) {
+			initial[field.key] = field.defaultValue ?? field.options?.[0] ?? '';
+		}
+		formValues = initial;
+		addModalOpen = true;
+	}
+
+	function handleAddSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!plugin || !newItemValue.trim()) return;
-		panelStore.addPluginResourceRow(plugin.id, newItemValue);
-		newItemValue = '';
+		if (!plugin) return;
+		const primary = (formValues[plugin.workspace.addFieldKey] ?? '').trim();
+		if (!primary) return;
+		panelStore.addPluginResourceRow(plugin.id, formValues);
+		addModalOpen = false;
 	}
 
 	async function handleUninstall() {
@@ -157,19 +188,10 @@
 		<section class="space-y-3">
 			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<h3 class="text-sm font-semibold">{plugin.workspace.resourceTitle}</h3>
-				<form onsubmit={handleAddItem} class="flex items-center gap-2">
-					<input
-						type="text"
-						bind:value={newItemValue}
-						placeholder={plugin.workspace.addPlaceholder}
-						aria-label={plugin.workspace.addLabel}
-						class="vp-input w-56 font-mono text-xs"
-					/>
-					<button type="submit" class="vp-btn vp-btn-primary">
-						<Plus size={14} />
-						{plugin.workspace.addLabel}
-					</button>
-				</form>
+				<button type="button" class="vp-btn vp-btn-primary self-start sm:self-auto" onclick={openAddModal}>
+					<Plus size={14} />
+					{plugin.workspace.addLabel}
+				</button>
 			</div>
 
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -264,4 +286,62 @@
 			</div>
 		</section>
 	</div>
+
+	<!-- Schema-Driven Native <dialog> Modal for Adding Plugin Resources -->
+	<Modal
+		open={addModalOpen}
+		title={plugin.workspace.addLabel}
+		subtitle="{plugin.name} · {panelStore.system.hostname}"
+		onclose={() => (addModalOpen = false)}
+	>
+		<form id="plugin-resource-form" onsubmit={handleAddSubmit} class="space-y-3.5">
+			{#each activeFields as field, idx (field.key)}
+				<label class="block space-y-1.5 text-xs font-medium">
+					<span>{field.label}</span>
+					{#if field.type === 'select' && field.options}
+						<select
+							bind:value={formValues[field.key]}
+							class={['vp-input w-full', field.mono && 'font-mono']}
+						>
+							{#each field.options as opt (opt)}
+								<option value={opt}>{opt}</option>
+							{/each}
+						</select>
+					{:else if idx === 0}
+						<!-- svelte-ignore a11y_autofocus -->
+						<input
+							type={field.type ?? 'text'}
+							required={field.required}
+							autofocus
+							bind:value={formValues[field.key]}
+							placeholder={field.placeholder}
+							class={['vp-input w-full', field.mono && 'font-mono']}
+						/>
+					{:else}
+						<input
+							type={field.type ?? 'text'}
+							required={field.required}
+							bind:value={formValues[field.key]}
+							placeholder={field.placeholder}
+							class={['vp-input w-full', field.mono && 'font-mono']}
+						/>
+					{/if}
+				</label>
+			{/each}
+		</form>
+
+		{#snippet footer()}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => (addModalOpen = false)}
+			>
+				{t('common.cancel')}
+			</button>
+			<button type="submit" form="plugin-resource-form" class="vp-btn vp-btn-primary">
+				<Plus size={14} />
+				{plugin.workspace.addLabel}
+			</button>
+		{/snippet}
+	</Modal>
 {/if}

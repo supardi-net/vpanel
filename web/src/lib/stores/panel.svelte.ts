@@ -17,7 +17,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v3';
+const STORAGE_KEY = 'vpanel:mock-state:v4';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -487,18 +487,24 @@ class PanelStore {
 		});
 	}
 
-	addPluginResourceRow(pluginId: string, primaryValue: string) {
-		const trimmed = primaryValue.trim();
-		if (!trimmed) return;
+	addPluginResourceRow(pluginId: string, input: string | Record<string, string>) {
 		const plugin = this.getPlugin(pluginId);
 		if (!plugin) return;
 
+		const rawValues =
+			typeof input === 'string' ? { [plugin.workspace.addFieldKey]: input } : input;
+		const primaryValue = (rawValues[plugin.workspace.addFieldKey] ?? '').trim();
+		if (!primaryValue) return;
+
 		const values: Record<string, string> = {};
 		for (const col of plugin.workspace.columns) {
-			if (col.key === plugin.workspace.addFieldKey) {
-				values[col.key] = trimmed;
+			const provided = rawValues[col.key]?.trim();
+			if (provided) {
+				values[col.key] = provided;
+			} else if (col.key === plugin.workspace.addFieldKey) {
+				values[col.key] = primaryValue;
 			} else if (col.key === 'domain') {
-				values[col.key] = trimmed.includes('@') ? trimmed.split('@')[1] : trimmed;
+				values[col.key] = primaryValue.includes('@') ? primaryValue.split('@')[1] : primaryValue;
 			} else if (col.key === 'quota' || col.key === 'size') {
 				values[col.key] = '0 MB / 5 GB';
 			} else if (col.key === 'ssl' || col.key === 'dkim' || col.key === 'dnssec') {
@@ -512,7 +518,7 @@ class PanelStore {
 			} else if (col.key === 'encoding') {
 				values[col.key] = 'UTF8';
 			} else if (col.key === 'image') {
-				values[col.key] = `ghcr.io/vpanel/${trimmed}:latest`;
+				values[col.key] = `ghcr.io/vpanel/${primaryValue}:latest`;
 			} else if (col.key === 'ports') {
 				values[col.key] = 'internal';
 			} else {
@@ -534,7 +540,7 @@ class PanelStore {
 		});
 		this.persist();
 		toastStore.push(`Added item in ${plugin.shortName}`, {
-			description: trimmed,
+			description: primaryValue,
 			tone: 'ok'
 		});
 	}

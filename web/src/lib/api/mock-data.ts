@@ -94,6 +94,45 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Add Mailbox',
 			addPlaceholder: 'support@vpanel.dev',
 			addFieldKey: 'address',
+			addFormFields: [
+				{
+					key: 'address',
+					label: 'Mailbox Address',
+					placeholder: 'support@vpanel.dev',
+					type: 'email',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'domain',
+					label: 'Domain',
+					type: 'select',
+					defaultValue: 'vpanel.dev',
+					options: ['vpanel.dev', 'acme.id'],
+					mono: true
+				},
+				{
+					key: 'quota',
+					label: 'Mailbox Quota',
+					type: 'select',
+					defaultValue: '0 MB / 5 GB',
+					options: ['0 MB / 2 GB', '0 MB / 5 GB', '0 MB / 10 GB', '0 MB / Unlimited']
+				},
+				{
+					key: 'password',
+					label: 'Initial Password',
+					type: 'password',
+					placeholder: '••••••••••••',
+					required: true
+				},
+				{
+					key: 'dkim',
+					label: 'DKIM & TLS Policy',
+					type: 'select',
+					defaultValue: '2048-bit Verified',
+					options: ['2048-bit Verified', '4096-bit Strict TLS']
+				}
+			],
 			columns: [
 				{ key: 'address', label: 'Mailbox', mono: true },
 				{ key: 'domain', label: 'Domain', mono: true },
@@ -194,6 +233,37 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Add Site',
 			addPlaceholder: 'api.example.com',
 			addFieldKey: 'domain',
+			addFormFields: [
+				{
+					key: 'domain',
+					label: 'Domain Name',
+					placeholder: 'api.example.com',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'upstream',
+					label: 'Upstream / Document Root',
+					placeholder: '127.0.0.1:3000 or /var/www/site',
+					defaultValue: '127.0.0.1:3000',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'ssl',
+					label: 'TLS / SSL Certificate',
+					type: 'select',
+					defaultValue: "Let's Encrypt (90d)",
+					options: ["Let's Encrypt (90d)", 'Self-Signed TLS', 'HTTP Only']
+				},
+				{
+					key: 'traffic',
+					label: 'Rate Limit Profile',
+					type: 'select',
+					defaultValue: '0 B (Standard)',
+					options: ['0 B (Standard)', '0 B (API Strict)', '0 B (Static CDN)']
+				}
+			],
 			columns: [
 				{ key: 'domain', label: 'Domain', mono: true },
 				{ key: 'upstream', label: 'Upstream Target', mono: true },
@@ -293,6 +363,37 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Create Database',
 			addPlaceholder: 'analytics_prod',
 			addFieldKey: 'database',
+			addFormFields: [
+				{
+					key: 'database',
+					label: 'Database Name',
+					placeholder: 'analytics_prod',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'owner',
+					label: 'Owner Role',
+					placeholder: 'app_user',
+					defaultValue: 'app_user',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'encoding',
+					label: 'Character Encoding',
+					type: 'select',
+					defaultValue: 'UTF8',
+					options: ['UTF8', 'SQL_ASCII']
+				},
+				{
+					key: 'size',
+					label: 'Initial Size',
+					type: 'select',
+					defaultValue: '8 MB',
+					options: ['8 MB']
+				}
+			],
 			columns: [
 				{ key: 'database', label: 'Database', mono: true },
 				{ key: 'owner', label: 'Owner Role', mono: true },
@@ -382,6 +483,37 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Deploy Container',
 			addPlaceholder: 'umami-analytics',
 			addFieldKey: 'container',
+			addFormFields: [
+				{
+					key: 'container',
+					label: 'Container Name',
+					placeholder: 'umami-analytics',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'image',
+					label: 'Docker Image',
+					placeholder: 'ghcr.io/umami-software/umami:latest',
+					defaultValue: 'ghcr.io/vpanel/app:latest',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'ports',
+					label: 'Port Mapping',
+					placeholder: '127.0.0.1:3001->3000',
+					defaultValue: 'internal',
+					mono: true
+				},
+				{
+					key: 'usage',
+					label: 'Memory Limit',
+					type: 'select',
+					defaultValue: '0.2% / 64 MB',
+					options: ['0.2% / 64 MB', '0.5% / 256 MB', '1.0% / 512 MB']
+				}
+			],
 			columns: [
 				{ key: 'container', label: 'Container', mono: true },
 				{ key: 'image', label: 'Image', mono: true },
@@ -465,6 +597,35 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Add Zone',
 			addPlaceholder: 'example.com',
 			addFieldKey: 'zone',
+			addFormFields: [
+				{
+					key: 'zone',
+					label: 'Zone Domain',
+					placeholder: 'example.com',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'dnssec',
+					label: 'DNSSEC Signing',
+					type: 'select',
+					defaultValue: 'Signed (ECDSA)',
+					options: ['Signed (ECDSA)', 'Unsigned']
+				},
+				{
+					key: 'records',
+					label: 'Initial Template',
+					type: 'select',
+					defaultValue: '4 records (NS/SOA/A)',
+					options: ['4 records (NS/SOA/A)', '8 records (Web + Mail)']
+				},
+				{
+					key: 'serial',
+					label: 'SOA Serial',
+					defaultValue: '2026122901',
+					mono: true
+				}
+			],
 			columns: [
 				{ key: 'zone', label: 'Zone Domain', mono: true },
 				{ key: 'records', label: 'Records' },
@@ -548,6 +709,38 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Add Policy',
 			addPlaceholder: 'daily-etc-config',
 			addFieldKey: 'policy',
+			addFormFields: [
+				{
+					key: 'policy',
+					label: 'Policy Name',
+					placeholder: 'daily-etc-config',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'target',
+					label: 'Source Paths / URI',
+					placeholder: '/etc/vpanel, /var/www',
+					defaultValue: '/etc/vpanel, /var/www',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'schedule',
+					label: 'Cron Schedule',
+					type: 'select',
+					defaultValue: '0 2 * * *',
+					options: ['0 * * * *', '0 2 * * *', '0 4 * * 0'],
+					mono: true
+				},
+				{
+					key: 'lastSize',
+					label: 'Initial Status',
+					type: 'select',
+					defaultValue: 'Pending first run',
+					options: ['Pending first run']
+				}
+			],
 			columns: [
 				{ key: 'policy', label: 'Policy Name', mono: true },
 				{ key: 'target', label: 'Source Paths', mono: true },
@@ -631,6 +824,38 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Add ACL User',
 			addPlaceholder: 'worker_readonly',
 			addFieldKey: 'aclUser',
+			addFormFields: [
+				{
+					key: 'aclUser',
+					label: 'ACL Username',
+					placeholder: 'worker_readonly',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'keyspace',
+					label: 'Allowed Key Prefix',
+					placeholder: 'cache:*',
+					defaultValue: 'cache:*',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'permissions',
+					label: 'Command Permissions',
+					type: 'select',
+					defaultValue: '+@read +@write',
+					options: ['+@read +@write', '+@read', '+@all -@dangerous'],
+					mono: true
+				},
+				{
+					key: 'clients',
+					label: 'Max Clients',
+					type: 'select',
+					defaultValue: '0 / 32',
+					options: ['0 / 16', '0 / 32', '0 / 128']
+				}
+			],
 			columns: [
 				{ key: 'aclUser', label: 'ACL User', mono: true },
 				{ key: 'keyspace', label: 'Key Prefix', mono: true },
@@ -715,6 +940,36 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 			addLabel: 'Ban IP Manually',
 			addPlaceholder: '185.220.101.45',
 			addFieldKey: 'jailOrIp',
+			addFormFields: [
+				{
+					key: 'jailOrIp',
+					label: 'IP Address / CIDR',
+					placeholder: '185.220.101.45',
+					required: true,
+					mono: true
+				},
+				{
+					key: 'reason',
+					label: 'Target Jail Rule',
+					type: 'select',
+					defaultValue: 'sshd brute-force',
+					options: ['sshd brute-force', 'nginx-botsearch', 'postfix-sasl', 'manual block']
+				},
+				{
+					key: 'expires',
+					label: 'Ban Duration',
+					type: 'select',
+					defaultValue: '1 hour',
+					options: ['1 hour', '24 hours', '7 days', 'Permanent']
+				},
+				{
+					key: 'hits',
+					label: 'Trigger',
+					type: 'select',
+					defaultValue: 'manual',
+					options: ['manual']
+				}
+			],
 			columns: [
 				{ key: 'jailOrIp', label: 'Jail / IP', mono: true },
 				{ key: 'reason', label: 'Rule' },

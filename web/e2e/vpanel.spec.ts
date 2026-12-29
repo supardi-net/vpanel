@@ -109,8 +109,13 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			page.getByRole('heading', { name: 'Mail Server Suite', level: 2 })
 		).toBeVisible();
 
-		await page.getByPlaceholder('support@vpanel.dev').fill('sales@vpanel.dev');
+		// Open Add Mailbox modal (<dialog>), fill fields, and submit
 		await page.getByRole('button', { name: /Add Mailbox/i }).click();
+		const addMailboxDialog = page.locator('dialog[open]');
+		await expect(addMailboxDialog).toBeVisible();
+		await addMailboxDialog.getByPlaceholder('support@vpanel.dev').fill('sales@vpanel.dev');
+		await addMailboxDialog.getByLabel('Initial Password').fill('Sup3rSecr3t!');
+		await addMailboxDialog.getByRole('button', { name: /Add Mailbox/i }).click();
 		await expect(page.getByRole('rowheader', { name: 'sales@vpanel.dev' })).toBeVisible();
 
 		await page.goto('/');

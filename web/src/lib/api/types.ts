@@ -54,12 +54,24 @@ export interface PluginResourceRow {
 	values: Record<string, string>;
 }
 
+export interface PluginFormField {
+	key: string;
+	label: string;
+	placeholder?: string;
+	type?: 'text' | 'email' | 'password' | 'select';
+	required?: boolean;
+	mono?: boolean;
+	defaultValue?: string;
+	options?: string[];
+}
+
 export interface PluginWorkspaceConfig {
 	summaryStats: Array<{ label: string; value: string; hint: string }>;
 	resourceTitle: string;
 	addLabel: string;
 	addPlaceholder: string;
 	addFieldKey: string;
+	addFormFields?: PluginFormField[];
 	columns: PluginResourceColumn[];
 	rows: PluginResourceRow[];
 	quickConfig: Array<{ key: string; label: string; value: string; description: string }>;
