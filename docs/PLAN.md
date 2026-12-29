@@ -1,0 +1,82 @@
+# Rencana Pengembangan (Roadmap & Plan) — vPanel
+
+Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI standalone hingga panel VPS Rust + Plugin yang siap produksi.
+
+---
+
+## Ringkasan Fase
+
+| Fase | Fokus Utama | Target Versi | Status |
+| --- | --- | --- | --- |
+| **Phase 1** | WebUI Lengkap (SvelteKit SPA) + Mock API + Simulasi Plugin | `v0.1.0` | Selesai |
+| **Phase 2** | Rust Core Daemon (`vpaneld`) + Real System APIs + Embedded UI | `v0.2.0` | Direncanakan |
+| **Phase 3** | Plugin Engine, Downloader, Registry & Sandbox/Permissions | `v0.3.0` | Direncanakan |
+| **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Direncanakan |
+| **Phase 5** | Hardening Keamanan, Multi-Node, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
+
+---
+
+## Phase 1: WebUI Core & Simulasi Arsitektur Plugin (`v0.1.0`)
+
+Tujuan: Menyelesaikan antarmuka pengguna modern, responsif, dan terstruktur penuh sebelum menulis baris Rust pertama, sehingga kontrak API dan pengalaman instalasi plugin sudah matang sejak awal.
+
+### Checklist Phase 1
+- [x] Setup monorepo & dokumentasi (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/*`)
+- [x] Inisialisasi `web/` dengan SvelteKit (Svelte 5), Tailwind CSS v4, `@sveltejs/adapter-static`
+- [x] Design system modern minimalis (ala Coolify/Linear/Vercel) dengan `light-dark()` + Dark/Light/System mode
+- [x] Kontrak TypeScript API & Reactive Mock Store (`web/src/lib/api/`, `web/src/lib/stores/`)
+- [x] App Shell: Sidebar dinamis (Core + Installed Plugins), Topbar + Quick Theme Toggle, Mobile Drawer, Toast Region
+- [x] **Dashboard & System Monitor**: Grafik sparkline real-time CPU, RAM, Disk, Network + Dynamic Plugin Widgets
+- [x] **Plugin Marketplace & Manager**: Katalog plugin resmi/komunitas, kategori, detail ukuran binary & permissions, progres install/download, enable/disable, update, uninstall
+- [x] **Dynamic Plugin Host (`/plugins/[id]`)**: Render workspace interaktif khusus untuk plugin yang dipasang (mis. Mail Domains/Mailboxes, Nginx Vhosts, Postgres DBs, Docker Containers)
+- [x] **Web Terminal**: Simulasi shell interaktif dengan command history & integrasi live state
+- [x] **Services Manager**: Manajemen unit `systemd`, filter status, aksi start/stop/restart, modal view logs
+- [x] **File Manager**: Breadcrumb navigasi path, tabel file responsif, preview/editor modal, buat folder/file baru
+- [x] **Cron Jobs**: Daftar cron schedule, preset ekspresi, modal tambah job, run now
+- [x] **Users & SSH Keys**: Manajemen user, role akses, tambah/hapus SSH public keys
+- [x] **Firewall**: Status firewall, aturan port/protokol/source, modal tambah rule, quick presets
+- [x] **Settings**: Info server, Appearance (System/Light/Dark), Plugin Registry URL, Reset Demo State
+- [x] Verifikasi `pnpm check` (0 errors, 0 warnings) & `pnpm build` (static SPA output di `web/build/`)
+
+---
+
+## Phase 2: Rust Core Daemon (`v0.2.0`)
+
+Tujuan: Membangun binary tunggal `vpaneld` (~8–15 MB) yang ringan, hemat RAM (< 20 MB idle), dan langsung menyajikan WebUI dari Phase 1.
+
+### Rencana Modul Rust (`crates/`)
+- `crates/vpaneld`: Binary utama dengan `axum` + `tokio` + `rust-embed` (embed `web/build`).
+- `crates/vpanel-core`:
+  - **Auth & Session**: JWT / Argon2id / Passkey/TOTP + PAM/OS user verification.
+  - **Metrics**: Pembacaan CPU/RAM/Disk/Net via `sysinfo` + streaming WebSocket/SSE ke Dashboard.
+  - **Terminal**: PTY (`portable-pty`) di-bridge ke WebSocket untuk Web Terminal asli.
+  - **Systemd**: Integrasi `zbus` (D-Bus) atau wrapper `systemctl` & `journalctl`.
+  - **Files**: Safe filesystem API dengan proteksi path traversal & permission checks.
+  - **Firewall**: Integrasi `nftables` / `ufw`.
+  - **Cron**: Pembacaan & penulisan crontab tervalidasi.
+- Penggantian adapter `web/src/lib/api/client.ts` dari Mock ke REST/WS Rust tanpa mengubah komponen UI.
+
+---
+
+## Phase 3: Plugin Engine & Registry (`v0.3.0`)
+
+Tujuan: Mengaktifkan ekosistem plugin dinamis yang benar-benar bisa diunduh dan dipasang tanpa memperbesar binary core.
+
+- Definisi & validasi manifest `plugin.toml` + verifikasi tanda tangan kriptografi (Ed25519 / SHA-256).
+- Downloader dengan progres real-time (SSE/WS) ke WebUI.
+- Plugin runtime host:
+  - **Service/Binary Plugins**: Sidecar process atau gRPC/Unix Domain Socket IPC dengan isolasi systemd unit + dedicated user.
+  - **WASM Plugins** *(opsional untuk ekstensi ringan)*: Wasmtime component model.
+- UI Extension Loader: Plugin menyertakan bundle UI (ES Module / Web Component / schema-driven UI) yang dimuat oleh `/plugins/[id]` dan slot Dashboard.
+
+---
+
+## Phase 4: Ekosistem Plugin Resmi (`v0.4.0`)
+
+Plugin prioritas pertama yang tersedia di registry resmi:
+1. `vpanel-plugin-nginx` — Reverse Proxy, Virtual Hosts, & Auto SSL (Let's Encrypt/ACME).
+2. `vpanel-plugin-mail` — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC helper, Webmail).
+3. `vpanel-plugin-postgres` — PostgreSQL Server, Database, Roles, & Backup dump.
+4. `vpanel-plugin-docker` — Manajemen Container, Compose Stack, Images, & Volumes.
+5. `vpanel-plugin-backup` — Incremental Backup (Restic/Borg) ke S3 / Cloudflare R2 / SFTP.
+6. `vpanel-plugin-dns` — Authoritative DNS (PowerDNS / Bind9) & manajemen zone records.

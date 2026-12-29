@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# SvelteKit / Vite build outputs
+web/.svelte-kit/
+web/build/
+web/dist/
+
+# Rust (Phase 2+)
+target/
+**/*.rs.bk
+
+# Env & local files
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log

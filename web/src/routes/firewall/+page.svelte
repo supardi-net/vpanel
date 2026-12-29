@@ -1,0 +1,234 @@
+<script lang="ts">
+	import type { FirewallRule } from '#lib/api/types';
+	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
+	import { panelStore } from '#lib/stores/panel.svelte';
+	import { Plus, Power, Shield, ShieldCheck, ShieldOff, Trash2 } from '@lucide/svelte';
+
+	let addOpen = $state(false);
+	let port = $state('');
+	let protocol = $state<FirewallRule['protocol']>('tcp');
+	let direction = $state<FirewallRule['direction']>('in');
+	let action = $state<FirewallRule['action']>('allow');
+	let source = $state('Anywhere');
+	let comment = $state('');
+
+	const quickPresets = [
+		{ label: 'Mail (25,465,587,993)', port: '25, 465, 587, 993', protocol: 'tcp' as const, comment: 'SMTP / IMAP Mail' },
+		{ label: 'WireGuard (51820/udp)', port: '51820', protocol: 'udp' as const, comment: 'WireGuard VPN' },
+		{ label: 'DNS (53)', port: '53', protocol: 'any' as const, comment: 'Authoritative DNS' }
+	];
+
+	function handleAdd(e: SubmitEvent) {
+		e.preventDefault();
+		if (!port.trim()) return;
+		panelStore.addFirewallRule({
+			port: port.trim(),
+			protocol,
+			direction,
+			action,
+			source: source.trim() || 'Anywhere',
+			comment: comment.trim() || `Port ${port.trim()}`
+		});
+		port = '';
+		comment = '';
+		addOpen = false;
+	}
+</script>
+
+<div class="space-y-5">
+	<!-- Global Firewall Status Card -->
+	<section class="vp-card p-5">
+		<div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+			<div class="flex items-start gap-3.5">
+				<div
+					class="flex size-10 shrink-0 items-center justify-center rounded-xl"
+					style={panelStore.settings.firewallEnabled
+						? 'background: var(--ok-soft); color: var(--ok);'
+						: 'background: var(--danger-soft); color: var(--danger);'}
+				>
+					{#if panelStore.settings.firewallEnabled}
+						<ShieldCheck size={20} />
+					{:else}
+						<ShieldOff size={20} />
+					{/if}
+				</div>
+				<div>
+					<div class="flex items-center gap-2">
+						<h2 class="text-base font-semibold tracking-tight">Host Firewall (UFW / nftables)</h2>
+						<Badge tone={panelStore.settings.firewallEnabled ? 'ok' : 'danger'} dot>
+							{panelStore.settings.firewallEnabled ? 'Aktif' : 'Nonaktif'}
+						</Badge>
+					</div>
+					<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+						Default Inbound: <span class="font-mono font-semibold uppercase">{panelStore.settings.defaultInboundPolicy}</span> ·
+						Default Outbound: <span class="font-mono font-semibold">ALLOW</span> ·
+						Plugin yang dipasang dapat otomatis mendaftarkan port layanannya.
+					</p>
+				</div>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary"
+					onclick={() => panelStore.toggleFirewallGlobal()}
+				>
+					<Power size={14} />
+					{panelStore.settings.firewallEnabled ? 'Matikan Firewall' : 'Aktifkan Firewall'}
+				</button>
+				<button type="button" class="vp-btn vp-btn-primary" onclick={() => (addOpen = true)}>
+					<Plus size={14} />
+					Tambah Rule
+				</button>
+			</div>
+		</div>
+	</section>
+
+	<!-- Quick Presets -->
+	<div class="flex flex-wrap items-center gap-2 text-xs">
+		<span style="color: var(--text-muted);">Quick allow preset:</span>
+		{#each quickPresets as preset (preset.label)}
+			<button
+				type="button"
+				class="rounded-md border px-2.5 py-1 transition-colors"
+				style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-secondary);"
+				onclick={() =>
+					panelStore.addFirewallRule({
+						port: preset.port,
+						protocol: preset.protocol,
+						direction: 'in',
+						action: 'allow',
+						source: 'Anywhere',
+						comment: preset.comment
+					})}
+			>
+				+ {preset.label}
+			</button>
+		{/each}
+	</div>
+
+	<!-- Rules Table -->
+	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+	<div tabindex="0" role="region" aria-label="Daftar aturan firewall" class="vp-table-wrapper">
+		<table class="vp-table">
+			<thead>
+				<tr>
+					<th>Port / Protokol</th>
+					<th>Aksi</th>
+					<th>Arah</th>
+					<th>Source</th>
+					<th>Keterangan</th>
+					<th class="text-right">Kontrol</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each panelStore.firewallRules as rule (rule.id)}
+					<tr style:opacity={rule.enabled ? '1' : '0.55'}>
+						<th scope="row">
+							<div class="flex items-center gap-2">
+								<Shield size={14} style="color: var(--text-muted);" />
+								<span class="font-mono text-xs font-semibold">{rule.port}/{rule.protocol}</span>
+							</div>
+						</th>
+						<td>
+							<Badge tone={rule.action === 'allow' ? 'ok' : 'danger'}>
+								{rule.action.toUpperCase()}
+							</Badge>
+						</td>
+						<td class="font-mono text-xs uppercase" style="color: var(--text-secondary);">
+							{rule.direction}
+						</td>
+						<td class="font-mono text-xs" style="color: var(--text-secondary);">{rule.source}</td>
+						<td>
+							<div class="flex flex-wrap items-center gap-2 text-xs">
+								<span>{rule.comment}</span>
+								{#if rule.managedByPlugin}
+									<Badge tone="accent">Plugin: {rule.managedByPlugin}</Badge>
+								{/if}
+							</div>
+						</td>
+						<td>
+							<div class="flex items-center justify-end gap-1">
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
+									title={rule.enabled ? 'Nonaktifkan rule' : 'Aktifkan rule'}
+									aria-label="Toggle rule {rule.port}"
+									onclick={() => panelStore.toggleFirewallRule(rule.id)}
+								>
+									<Power size={14} />
+								</button>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
+									style="color: var(--danger);"
+									aria-label="Hapus rule {rule.port}"
+									onclick={() => panelStore.deleteFirewallRule(rule.id)}
+								>
+									<Trash2 size={14} />
+								</button>
+							</div>
+						</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+	</div>
+</div>
+
+<Modal open={addOpen} title="Tambah Aturan Firewall" onclose={() => (addOpen = false)}>
+	<form id="add-fw-form" onsubmit={handleAdd} class="space-y-3.5">
+		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Port atau Rentang</span>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input type="text" required autofocus bind:value={port} placeholder="8080 atau 3000:3010" class="vp-input w-full font-mono" />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Protokol</span>
+				<select bind:value={protocol} class="vp-input w-full font-mono">
+					<option value="tcp">TCP</option>
+					<option value="udp">UDP</option>
+					<option value="any">TCP & UDP</option>
+				</select>
+			</label>
+		</div>
+
+		<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Aksi</span>
+				<select bind:value={action} class="vp-input w-full">
+					<option value="allow">ALLOW (Izinkan)</option>
+					<option value="deny">DENY (Blokir)</option>
+				</select>
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Arah Trafik</span>
+				<select bind:value={direction} class="vp-input w-full">
+					<option value="in">Inbound (Masuk)</option>
+					<option value="out">Outbound (Keluar)</option>
+				</select>
+			</label>
+		</div>
+
+		<label class="block space-y-1 text-xs font-medium">
+			<span>Source IP / CIDR</span>
+			<input type="text" bind:value={source} placeholder="Anywhere atau 10.0.0.0/8" class="vp-input w-full font-mono" />
+		</label>
+
+		<label class="block space-y-1 text-xs font-medium">
+			<span>Keterangan</span>
+			<input type="text" bind:value={comment} placeholder="Internal App API" class="vp-input w-full" />
+		</label>
+	</form>
+
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addOpen = false)}>
+			Batal
+		</button>
+		<button type="submit" form="add-fw-form" class="vp-btn vp-btn-primary">
+			Terapkan Rule
+		</button>
+	{/snippet}
+</Modal>

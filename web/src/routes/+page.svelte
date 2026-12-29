@@ -1,0 +1,380 @@
+<script lang="ts">
+	import Badge from '#lib/components/ui/Badge.svelte';
+	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
+	import Sparkline from '#lib/components/ui/Sparkline.svelte';
+	import { panelStore } from '#lib/stores/panel.svelte';
+	import {
+		Activity,
+		ArrowDownLeft,
+		ArrowUpRight,
+		Cpu,
+		HardDrive,
+		MemoryStick,
+		Network,
+		Plus,
+		Puzzle,
+		Server,
+		Terminal
+	} from '@lucide/svelte';
+
+	function formatUptime(sec: number): string {
+		const days = Math.floor(sec / 86400);
+		const hours = Math.floor((sec % 86400) / 3600);
+		const mins = Math.floor((sec % 3600) / 60);
+		return `${days}h ${hours}j ${mins}m`;
+	}
+
+	const cpuHistory = $derived(panelStore.metrics.history.map((h) => h.cpu));
+	const ramHistory = $derived(panelStore.metrics.history.map((h) => h.ram));
+	const netHistory = $derived(panelStore.metrics.history.map((h) => h.netInMbps + h.netOutMbps));
+	const runningServicesCount = $derived(
+		panelStore.services.filter((s) => s.status === 'active').length
+	);
+</script>
+
+<div class="space-y-6">
+	<!-- Top Hero Host Bar -->
+	<section class="vp-card p-5">
+		<div class="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+			<div class="space-y-1.5">
+				<div class="flex flex-wrap items-center gap-2">
+					<Badge tone="ok" dot>Online</Badge>
+					<span class="font-mono text-xs" style="color: var(--text-secondary);">
+						{panelStore.system.ipv4}
+					</span>
+					<span class="text-xs" style="color: var(--text-muted);">·</span>
+					<span class="text-xs" style="color: var(--text-secondary);">
+						{panelStore.system.region}
+					</span>
+				</div>
+				<h2 class="text-xl font-semibold tracking-tight">{panelStore.system.hostname}</h2>
+				<p class="text-xs" style="color: var(--text-secondary);">
+					{panelStore.system.os} · Kernel {panelStore.system.kernel} ({panelStore.system.arch}) ·
+					Uptime <span class="font-mono">{formatUptime(panelStore.system.uptimeSeconds)}</span>
+				</p>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				<a href="/terminal" class="vp-btn vp-btn-secondary">
+					<Terminal size={15} />
+					Web Terminal
+				</a>
+				<a href="/plugins" class="vp-btn vp-btn-primary">
+					<Puzzle size={15} />
+					Kelola Plugin
+				</a>
+			</div>
+		</div>
+	</section>
+
+	<!-- Live System Metrics -->
+	<section aria-label="System Monitor" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+		<!-- CPU -->
+		<article class="vp-card flex flex-col justify-between p-4">
+			<div class="flex items-start justify-between">
+				<div>
+					<p class="text-xs font-medium" style="color: var(--text-secondary);">CPU Usage</p>
+					<p class="mt-1 font-mono text-2xl font-semibold tracking-tight">
+						{panelStore.metrics.cpuPercent}%
+					</p>
+				</div>
+				<div
+					class="flex size-8 items-center justify-center rounded-lg"
+					style="background: var(--accent-soft); color: var(--accent);"
+				>
+					<Cpu size={16} />
+				</div>
+			</div>
+			<div class="my-3">
+				<Sparkline values={cpuHistory} max={100} color="var(--accent)" label="Grafik penggunaan CPU" />
+			</div>
+			<div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+				<span>{panelStore.system.cpuCores} vCPU</span>
+				<span class="font-mono">
+					Load {panelStore.metrics.loadAvg.join(' / ')}
+				</span>
+			</div>
+		</article>
+
+		<!-- RAM -->
+		<article class="vp-card flex flex-col justify-between p-4">
+			<div class="flex items-start justify-between">
+				<div>
+					<p class="text-xs font-medium" style="color: var(--text-secondary);">Memory</p>
+					<p class="mt-1 font-mono text-2xl font-semibold tracking-tight">
+						{panelStore.metrics.ramPercent}%
+					</p>
+				</div>
+				<div
+					class="flex size-8 items-center justify-center rounded-lg"
+					style="background: var(--ok-soft); color: var(--ok);"
+				>
+					<MemoryStick size={16} />
+				</div>
+			</div>
+			<div class="my-3">
+				<Sparkline values={ramHistory} max={100} color="var(--ok)" label="Grafik penggunaan RAM" />
+			</div>
+			<div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+				<span class="font-mono">
+					{panelStore.metrics.ramUsedGb} / {panelStore.system.totalMemoryGb} GB
+				</span>
+				<span>Core {panelStore.system.coreMemoryMb} MB</span>
+			</div>
+		</article>
+
+		<!-- Disk -->
+		<article class="vp-card flex flex-col justify-between p-4">
+			<div class="flex items-start justify-between">
+				<div>
+					<p class="text-xs font-medium" style="color: var(--text-secondary);">NVMe Storage</p>
+					<p class="mt-1 font-mono text-2xl font-semibold tracking-tight">
+						{panelStore.metrics.diskPercent}%
+					</p>
+				</div>
+				<div
+					class="flex size-8 items-center justify-center rounded-lg"
+					style="background: var(--warn-soft); color: var(--warn);"
+				>
+					<HardDrive size={16} />
+				</div>
+			</div>
+			<div class="my-5 space-y-2">
+				<div class="h-2.5 w-full overflow-hidden rounded-full" style="background: var(--bg-surface-subtle);">
+					<div
+						class="h-full rounded-full transition-all duration-300"
+						style="width: {panelStore.metrics.diskPercent}%; background: var(--warn);"
+					></div>
+				</div>
+				<div class="flex items-center justify-between text-[11px]" style="color: var(--text-muted);">
+					<span>Core: {panelStore.system.coreBinaryMb} MB</span>
+					<span>Plugins: {panelStore.totalPluginDiskMb.toFixed(0)} MB</span>
+				</div>
+			</div>
+			<div class="flex items-center justify-between text-xs" style="color: var(--text-muted);">
+				<span class="font-mono">
+					{panelStore.metrics.diskUsedGb} / {panelStore.system.totalDiskGb} GB
+				</span>
+				<span>ext4 · /</span>
+			</div>
+		</article>
+
+		<!-- Network -->
+		<article class="vp-card flex flex-col justify-between p-4">
+			<div class="flex items-start justify-between">
+				<div>
+					<p class="text-xs font-medium" style="color: var(--text-secondary);">Network I/O</p>
+					<p class="mt-1 font-mono text-2xl font-semibold tracking-tight">
+						{(panelStore.metrics.netInMbps + panelStore.metrics.netOutMbps).toFixed(1)}
+						<span class="text-xs font-normal" style="color: var(--text-muted);">Mbps</span>
+					</p>
+				</div>
+				<div
+					class="flex size-8 items-center justify-center rounded-lg"
+					style="background: var(--info-soft); color: var(--info);"
+				>
+					<Network size={16} />
+				</div>
+			</div>
+			<div class="my-3">
+				<Sparkline values={netHistory} max={120} color="var(--info)" label="Grafik trafik jaringan" />
+			</div>
+			<div class="flex items-center justify-between font-mono text-xs" style="color: var(--text-muted);">
+				<span class="inline-flex items-center gap-1">
+					<ArrowDownLeft size={12} style="color: var(--ok);" />
+					{panelStore.metrics.netInMbps} Mbps
+				</span>
+				<span class="inline-flex items-center gap-1">
+					<ArrowUpRight size={12} style="color: var(--info);" />
+					{panelStore.metrics.netOutMbps} Mbps
+				</span>
+			</div>
+		</article>
+	</section>
+
+	<!-- Dynamic Plugin Widgets Slot -->
+	<section class="space-y-3">
+		<div class="flex items-center justify-between">
+			<div>
+				<h3 class="text-sm font-semibold tracking-tight">Active Plugin Widgets</h3>
+				<p class="text-xs" style="color: var(--text-secondary);">
+					Widget otomatis muncul saat Anda memasang dan mengaktifkan plugin dari Marketplace.
+				</p>
+			</div>
+			<a href="/plugins" class="text-xs font-medium hover:underline" style="color: var(--accent);">
+				Buka Marketplace →
+			</a>
+		</div>
+
+		<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+			{#each panelStore.activePlugins as plugin (plugin.id)}
+				<a
+					href="/plugins/{plugin.id}"
+					class="vp-card group flex flex-col justify-between p-4 transition-colors"
+					style="border-color: var(--border-subtle);"
+				>
+					<div class="flex items-start justify-between gap-2">
+						<div class="flex items-center gap-2.5">
+							<div
+								class="flex size-9 items-center justify-center rounded-lg border"
+								style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--accent);"
+							>
+								<PluginIcon icon={plugin.icon} size={17} />
+							</div>
+							<div>
+								<p class="text-sm font-semibold group-hover:underline">{plugin.widget.title}</p>
+								<p class="font-mono text-[11px]" style="color: var(--text-muted);">
+									v{plugin.version} · ~{plugin.memoryFootprintMb} MB RAM
+								</p>
+							</div>
+						</div>
+						<Badge tone={plugin.widget.status === 'healthy' ? 'ok' : 'warn'} dot>
+							{plugin.widget.status === 'healthy' ? 'Aktif' : 'Idle'}
+						</Badge>
+					</div>
+
+					<div
+						class="mt-4 grid grid-cols-2 gap-3 border-t pt-3"
+						style="border-color: var(--border-subtle);"
+					>
+						<div>
+							<p class="font-mono text-base font-semibold">{plugin.widget.primaryValue}</p>
+							<p class="text-[11px]" style="color: var(--text-secondary);">
+								{plugin.widget.primaryLabel}
+							</p>
+						</div>
+						<div>
+							<p class="font-mono text-base font-semibold">{plugin.widget.secondaryValue}</p>
+							<p class="text-[11px]" style="color: var(--text-secondary);">
+								{plugin.widget.secondaryLabel}
+							</p>
+						</div>
+					</div>
+				</a>
+			{/each}
+
+			<!-- CTA Slot to download more plugins -->
+			<a
+				href="/plugins"
+				class="flex min-h-[138px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed p-5 text-center transition-colors"
+				style="border-color: var(--border-strong); background: var(--bg-surface-subtle);"
+			>
+				<div
+					class="flex size-9 items-center justify-center rounded-full"
+					style="background: var(--accent-soft); color: var(--accent);"
+				>
+					<Plus size={18} />
+				</div>
+				<div>
+					<p class="text-sm font-medium">Tambah Fitur via Plugin</p>
+					<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+						Mail Server, PostgreSQL, Docker, DNS, S3 Backup...
+					</p>
+				</div>
+			</a>
+		</div>
+	</section>
+
+	<!-- Bottom 2-column Grid: Core Footprint & Activity Feed -->
+	<section class="grid grid-cols-1 gap-4 lg:grid-cols-5">
+		<!-- Modular Footprint Breakdown -->
+		<div class="vp-card p-5 lg:col-span-2">
+			<div class="flex items-center justify-between">
+				<h3 class="text-sm font-semibold">Core vs Plugin Footprint</h3>
+				<Server size={15} style="color: var(--text-muted);" />
+			</div>
+			<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+				Fitur inti tetap ultra-ringan. Layanan tambahan hanya memakan resource ketika diunduh.
+			</p>
+
+			<dl class="mt-4 space-y-3 text-sm">
+				<div
+					class="flex items-center justify-between rounded-lg px-3 py-2.5"
+					style="background: var(--bg-surface-subtle);"
+				>
+					<dt class="text-xs font-medium" style="color: var(--text-secondary);">
+						vPanel Core (Rust + Embedded UI)
+					</dt>
+					<dd class="font-mono text-xs font-semibold">
+						{panelStore.system.coreBinaryMb} MB · {panelStore.system.coreMemoryMb} MB RAM
+					</dd>
+				</div>
+
+				<div
+					class="flex items-center justify-between rounded-lg px-3 py-2.5"
+					style="background: var(--bg-surface-subtle);"
+				>
+					<dt class="text-xs font-medium" style="color: var(--text-secondary);">
+						Plugin Terpasang ({panelStore.installedPlugins.length} dari {panelStore.plugins.length})
+					</dt>
+					<dd class="font-mono text-xs font-semibold">
+						{panelStore.totalPluginDiskMb.toFixed(0)} MB disk · {panelStore.totalPluginMemoryMb} MB RAM
+					</dd>
+				</div>
+
+				<div
+					class="flex items-center justify-between rounded-lg px-3 py-2.5"
+					style="background: var(--bg-surface-subtle);"
+				>
+					<dt class="text-xs font-medium" style="color: var(--text-secondary);">
+						Systemd Services Aktif
+					</dt>
+					<dd class="font-mono text-xs font-semibold">
+						{runningServicesCount} / {panelStore.services.length} unit
+					</dd>
+				</div>
+
+				<div
+					class="flex items-center justify-between rounded-lg px-3 py-2.5"
+					style="background: var(--bg-surface-subtle);"
+				>
+					<dt class="text-xs font-medium" style="color: var(--text-secondary);">
+						Firewall Rules Aktif
+					</dt>
+					<dd class="font-mono text-xs font-semibold">
+						{panelStore.firewallRules.filter((r) => r.enabled).length} aturan ({panelStore.settings
+							.firewallEnabled
+							? 'Aktif'
+							: 'Mati'})
+					</dd>
+				</div>
+			</dl>
+		</div>
+
+		<!-- Activity Feed -->
+		<div class="vp-card p-5 lg:col-span-3">
+			<div class="flex items-center justify-between">
+				<h3 class="text-sm font-semibold">Aktivitas Terbaru</h3>
+				<Activity size={15} style="color: var(--text-muted);" />
+			</div>
+
+			<ul class="mt-4 divide-y" style="border-color: var(--border-subtle);">
+				{#each panelStore.activities.slice(0, 6) as event (event.id)}
+					<li class="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+						<div class="flex min-w-0 items-start gap-2.5">
+							<span
+								class="mt-1.5 size-2 shrink-0 rounded-full"
+								style="background: {event.tone === 'ok'
+									? 'var(--ok)'
+									: event.tone === 'warn'
+										? 'var(--warn)'
+										: event.tone === 'danger'
+											? 'var(--danger)'
+											: 'var(--info)'};"
+							></span>
+							<div class="min-w-0">
+								<p class="text-sm leading-snug">{event.message}</p>
+								<p class="mt-0.5 font-mono text-[11px]" style="color: var(--text-muted);">
+									{event.actor} · {event.category}
+								</p>
+							</div>
+						</div>
+						<span class="shrink-0 font-mono text-xs" style="color: var(--text-muted);">
+							{event.timestamp}
+						</span>
+					</li>
+				{/each}
+			</ul>
+		</div>
+	</section>
+</div>

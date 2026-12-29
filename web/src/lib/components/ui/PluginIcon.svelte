@@ -1,0 +1,39 @@
+<script lang="ts">
+	import type { PluginIconKey } from '#lib/api/types';
+	import {
+		Archive,
+		Box,
+		Database,
+		Globe,
+		Mail,
+		Network,
+		ShieldAlert,
+		Zap
+	} from '@lucide/svelte';
+
+	interface Props {
+		icon: PluginIconKey;
+		size?: number;
+		class?: string;
+	}
+
+	let { icon, size = 18, class: className = '' }: Props = $props();
+</script>
+
+{#if icon === 'mail'}
+	<Mail {size} class={className} />
+{:else if icon === 'globe'}
+	<Globe {size} class={className} />
+{:else if icon === 'database'}
+	<Database {size} class={className} />
+{:else if icon === 'container'}
+	<Box {size} class={className} />
+{:else if icon === 'network'}
+	<Network {size} class={className} />
+{:else if icon === 'archive'}
+	<Archive {size} class={className} />
+{:else if icon === 'zap'}
+	<Zap {size} class={className} />
+{:else}
+	<ShieldAlert {size} class={className} />
+{/if}
