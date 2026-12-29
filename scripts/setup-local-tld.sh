@@ -207,7 +207,7 @@ cmd_uninstall() {
 
 case "$ACTION" in
   install) cmd_install ;;
-  tls) cmd_tls ;;
+  tls) cmd_tls "$@" ;;
   status) cmd_status ;;
   uninstall) cmd_uninstall ;;
   *) usage ;;
