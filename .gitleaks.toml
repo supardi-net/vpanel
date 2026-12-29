@@ -20,4 +20,5 @@ regexes = [
   '''whsec_0123456789abcdef''',
   '''whsec_0123\.\.\.cdef''',
   '''super-secret-node-token''',
+  '''MailTestPass2026!''',
 ]
