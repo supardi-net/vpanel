@@ -456,4 +456,105 @@ echo "$DIG_RES" | grep -q '"203.0.113.88"'
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/powerdns/proxy/zones/${ZN_ID}" | grep -q '"ok":true'
 echo "Official Sidecar #6 (vpanel-plugin-dns Live BIND9 + DNSSEC ECDSA P-256 + dig) -> OK!"
 
-echo ">>> ALL 17-STEP 3-NODE DOCKER SANDBOX + PHASE 4 COMPLETE (6/6 OFFICIAL SIDECARS + 100% CORE & PORTAL) TESTS PASSED!"
+echo ">>> 18. Verifying Multi-Tenant Kernel UID Isolation, Per-Tenant PHP-FPM, SFTP Chroot, cgroups v2 & WHMCS/FOSSBilling API, and Backup/Staging..."
+tenant_http_code() {
+  local dom="$1" path="$2" out="$3"
+  if [[ -f "deploy/docker/certs/wildcard.crt" ]]; then
+    curl -sk -o "$out" -w "%{http_code}" --resolve "${dom}:443:127.0.0.1" "https://${dom}${path}"
+  else
+    curl -s -o "$out" -w "%{http_code}" -H "Host: ${dom}" "http://127.0.0.1:80${path}"
+  fi
+}
+
+# Rotate AES-256-GCM encrypted Billing API key & verify 0 plaintext leak in vpanel.db
+BKEY=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/hosting/billing/rotate-key \
+  | python3 -c "import sys,json; print(json.load(sys.stdin)['apiKey'])")
+test -n "$BKEY"
+if docker exec vpanel-control sh -c "grep -qa '$BKEY' /srv/vpanel-sandbox/data/vpanel.db*"; then
+  echo "ERROR: Plaintext billing API key leaked in SQLite!" >&2
+  exit 1
+fi
+test "$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -H "X-vPanel-Billing-Key: vpb_invalid000000000000000000000000" \
+  -d '{"username":"bad","email":"b@v.test","domain":"b.vpanel.test","packageId":"pkg-starter"}' \
+  http://127.0.0.1:8443/api/v1/billing/provision)" = "401"
+
+# Provision tenant via Billing API Key ONLY (no Admin cookie!) -> Linux user + PHP-FPM + cgroups v2 slice
+curl -sf -X POST -H "Content-Type: application/json" -H "X-vPanel-Billing-Key: $BKEY" \
+  -d '{"username":"cie2e","email":"cie2e@vpanel.test","domain":"cie2e.vpanel.test","packageId":"pkg-starter","password":"CiTenantPass2026!","provider":"FOSSBilling"}' \
+  http://127.0.0.1:8443/api/v1/billing/provision | grep -q '"username":"cie2e"'
+docker exec vpanel-control grep -q "CPUQuota=100%" /etc/systemd/system/vpanel-tenant-cie2e.slice
+
+# Upgrade package -> cgroups v2 slice updated live (CPUQuota=200%, MemoryMax=4G)
+curl -sf -X POST -H "Content-Type: application/json" -H "X-vPanel-Billing-Key: $BKEY" \
+  -d '{"username":"cie2e","packageId":"pkg-business","provider":"FOSSBilling"}' \
+  http://127.0.0.1:8443/api/v1/billing/change-package | grep -q '"ok":true'
+docker exec vpanel-control grep -q "CPUQuota=200%" /etc/systemd/system/vpanel-tenant-cie2e.slice
+
+# Login tenant on :2083 -> verify PHP worker runs as real Linux UID cie2e (NOT www-data)
+TEN_CJ=$(mktemp)
+curl -sf -c "$TEN_CJ" -X POST -H "Content-Type: application/json" \
+  -d '{"identifier":"cie2e","password":"CiTenantPass2026!"}' \
+  http://127.0.0.1:2083/api/portal/v1/auth/login >/dev/null
+CIE_UID=$(docker exec vpanel-control id -u cie2e)
+WWW_UID=$(docker exec vpanel-control id -u www-data)
+test "$CIE_UID" != "$WWW_UID"
+
+curl -sf -b "$TEN_CJ" -X PUT -H "Content-Type: application/json" \
+  -d '{"domain":"cie2e.vpanel.test","path":"whoami.php","content":"<?php $f=tempnam(\"/home/cie2e/tmp\",\"u_\"); echo \"UID=\".fileowner($f); @unlink($f);"}' \
+  http://127.0.0.1:2083/api/portal/v1/files/content >/dev/null
+PROBE_OUT=$(mktemp)
+test "$(tenant_http_code cie2e.vpanel.test /whoami.php "$PROBE_OUT")" = "200"
+grep -q "UID=${CIE_UID}" "$PROBE_OUT"
+rm -f "$PROBE_OUT"
+
+# SFTP Chroot Jail (750 root:cie2e) + SSH key authorize (600 cie2e:cie2e)
+curl -sf -b "$TEN_CJ" -X POST -H "Content-Type: application/json" -d '{"enabled":true}' \
+  http://127.0.0.1:2083/api/portal/v1/sftp/toggle | grep -q '"enabled":true'
+test "$(docker exec vpanel-control stat -c '%a %U:%G' /home/cie2e)" = "750 root:cie2e"
+curl -sf -b "$TEN_CJ" -X POST -H "Content-Type: application/json" \
+  -d '{"publicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG3xV2V5VGVzdEtleUZvclZQYW5lbFNmdHBKb2I=","label":"ci-key"}' \
+  http://127.0.0.1:2083/api/portal/v1/sftp/keys | grep -q '"ok":true'
+test "$(docker exec vpanel-control stat -c '%a %U:%G' /home/cie2e/.ssh/authorized_keys)" = "600 cie2e:cie2e"
+
+# Full Account Backup (.tar.gz + SHA-256 + MariaDB dump) -> Mutate -> 1-Click Restore -> Staging Clone & Push
+curl -sf -b "$TEN_CJ" -X PUT -H "Content-Type: application/json" \
+  -d '{"domain":"cie2e.vpanel.test","path":"index.html","content":"<h1>CI Original V1</h1>"}' \
+  http://127.0.0.1:2083/api/portal/v1/files/content >/dev/null
+BKP_ID=$(curl -sf -b "$TEN_CJ" -X POST -H "Content-Type: application/json" -d '{"note":"CI E2E"}' \
+  http://127.0.0.1:2083/api/portal/v1/backups | python3 -c "import sys,json; print(json.load(sys.stdin)['backup']['id'])")
+curl -sf -b "$TEN_CJ" -X PUT -H "Content-Type: application/json" \
+  -d '{"domain":"cie2e.vpanel.test","path":"index.html","content":"<h1>CI Mutated V2</h1>"}' \
+  http://127.0.0.1:2083/api/portal/v1/files/content >/dev/null
+curl -sf -b "$TEN_CJ" -X POST "http://127.0.0.1:2083/api/portal/v1/backups/${BKP_ID}/restore" | grep -q '"ok":true'
+test "$(docker exec vpanel-control cat /home/cie2e/sites/cie2e.vpanel.test/index.html)" = "<h1>CI Original V1</h1>"
+
+curl -sf -b "$TEN_CJ" -X POST -H "Content-Type: application/json" -d '{"sourceDomain":"cie2e.vpanel.test"}' \
+  http://127.0.0.1:2083/api/portal/v1/staging/clone | grep -q '"stagingDomain":"staging.cie2e.vpanel.test"'
+curl -sf -b "$TEN_CJ" -X PUT -H "Content-Type: application/json" \
+  -d '{"domain":"staging.cie2e.vpanel.test","path":"index.html","content":"<h1>CI Promoted V3</h1>"}' \
+  http://127.0.0.1:2083/api/portal/v1/files/content >/dev/null
+PRE_BKP=$(curl -sf -b "$TEN_CJ" -X POST -H "Content-Type: application/json" \
+  -d '{"stagingDomain":"staging.cie2e.vpanel.test"}' \
+  http://127.0.0.1:2083/api/portal/v1/staging/push | python3 -c "import sys,json; print(json.load(sys.stdin)['prePushBackupId'])")
+test "$(docker exec vpanel-control cat /home/cie2e/sites/cie2e.vpanel.test/index.html)" = "<h1>CI Promoted V3</h1>"
+curl -sf -b "$TEN_CJ" -X DELETE "http://127.0.0.1:2083/api/portal/v1/backups/${BKP_ID}" >/dev/null
+curl -sf -b "$TEN_CJ" -X DELETE "http://127.0.0.1:2083/api/portal/v1/backups/${PRE_BKP}" >/dev/null
+rm -f "$TEN_CJ"
+
+# Suspend (HTTP 503) -> Terminate (cleans Linux user, cgroup slice, SFTP config, FPM pool & vhosts)
+curl -sf -X POST -H "Content-Type: application/json" -H "X-vPanel-Billing-Key: $BKEY" \
+  -d '{"username":"cie2e","provider":"FOSSBilling"}' \
+  http://127.0.0.1:8443/api/v1/billing/suspend >/dev/null
+sleep 0.3
+SUSP_OUT=$(mktemp)
+test "$(tenant_http_code cie2e.vpanel.test / "$SUSP_OUT")" = "503"
+rm -f "$SUSP_OUT"
+curl -sf -X POST -H "Content-Type: application/json" -H "X-vPanel-Billing-Key: $BKEY" \
+  -d '{"username":"cie2e","provider":"FOSSBilling"}' \
+  http://127.0.0.1:8443/api/v1/billing/terminate | grep -q '"ok":true'
+! docker exec vpanel-control id cie2e >/dev/null 2>&1
+! docker exec vpanel-control test -f /etc/systemd/system/vpanel-tenant-cie2e.slice
+echo "Multi-Tenant Kernel UID, PHP-FPM, SFTP Chroot, cgroups v2, FOSSBilling API & Backup/Staging -> OK!"
+
+echo ">>> ALL 18-STEP 3-NODE DOCKER SANDBOX + MULTI-TENANT + BILLING + BACKUP/STAGING TESTS PASSED!"
