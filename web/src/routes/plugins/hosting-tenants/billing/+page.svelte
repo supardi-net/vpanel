@@ -2,25 +2,37 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Copy, KeyRound, ShieldCheck } from '@lucide/svelte';
+	import { Copy, KeyRound, Play, RefreshCw, Save, ShieldCheck } from '@lucide/svelte';
+
+	let callbackUrl = $state('');
+	let rotatedSecret = $state<string | null>(null);
+
+	$effect(() => {
+		callbackUrl = panelStore.hosting.billingWebhookUrl;
+	});
 
 	const endpoint = $derived(
 		`https://${panelStore.system.hostname}:${panelStore.settings.panelPort}/api/v1/plugins/hosting-tenants/proxy/provision`
 	);
 
-	async function copyEndpoint() {
+	async function copyText(val: string, label: string) {
 		try {
-			await navigator.clipboard.writeText(endpoint);
+			await navigator.clipboard.writeText(val);
 		} catch {
 			// ignore in headless
 		}
-		toastStore.push('Provisioning API endpoint copied', { tone: 'ok' });
+		toastStore.push(`${label} copied`, { tone: 'ok' });
+	}
+
+	function saveBillingSettings(e: SubmitEvent) {
+		e.preventDefault();
+		panelStore.updateHostingBillingConfig({ billingWebhookUrl: callbackUrl.trim() });
 	}
 </script>
 
 <div class="space-y-5">
 	<section class="vp-card p-5 space-y-4">
-		<div class="flex items-center justify-between gap-2">
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 			<div class="flex items-center gap-2">
 				<KeyRound size={16} style="color: var(--accent);" />
 				<h3 class="text-sm font-semibold">WHMCS / FOSSBilling / Blesta Provisioning API</h3>
@@ -28,35 +40,168 @@
 			<Badge tone="ok" dot>REST + HMAC-SHA256</Badge>
 		</div>
 		<p class="text-xs leading-relaxed" style="color: var(--text-secondary);">
-			Automate account creation, suspension on overdue invoices, package upgrades, and customer SSO directly from WHMCS, Blesta, or FOSSBilling.
+			Automate account provisioning, overdue suspension, package upgrades, and customer SSO directly from WHMCS, Blesta, or FOSSBilling.
 		</p>
 
 		<div class="space-y-2">
-			<span class="block text-xs font-medium">Provisioning Endpoint</span>
+			<span class="block text-xs font-medium">Inbound Provisioning Endpoint</span>
 			<div class="flex items-center gap-2">
 				<input type="text" readonly class="vp-input flex-1 font-mono text-xs" value={endpoint} />
-				<button type="button" class="vp-btn vp-btn-secondary shrink-0 text-xs" onclick={() => void copyEndpoint()}>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary shrink-0 text-xs"
+					onclick={() => void copyText(endpoint, 'Provisioning endpoint')}
+				>
 					<Copy size={13} />
 					Copy
 				</button>
 			</div>
 		</div>
 
-		<div class="vp-card-subtle divide-y font-mono text-xs" style="border-color: var(--border-subtle);">
-			<div class="flex justify-between p-3">
-				<span style="color: var(--text-muted);">API Key Prefix</span>
-				<span>{panelStore.hosting.provisioningApiKeyPrefix}</span>
+		<!-- API Key Rotation -->
+		<div
+			class="rounded-xl border p-4 space-y-3"
+			style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+		>
+			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div>
+					<p class="text-xs font-semibold">WHM Provisioning API Key</p>
+					<p class="mt-0.5 font-mono text-[11px]" style="color: var(--text-secondary);">
+						Active key prefix: {panelStore.hosting.provisioningApiKeyPrefix}
+					</p>
+				</div>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs shrink-0"
+					onclick={() => (rotatedSecret = panelStore.rotateHostingBillingKey())}
+				>
+					<RefreshCw size={13} />
+					Rotate API Key
+				</button>
 			</div>
-			<div class="flex justify-between p-3">
-				<span style="color: var(--text-muted);">Supported Actions</span>
-				<span>create · suspend · unsuspend · upgrade · sso · terminate</span>
-			</div>
-			<div class="flex justify-between p-3">
-				<span style="color: var(--text-muted);">Isolation Enforcement</span>
-				<span class="inline-flex items-center gap-1" style="color: var(--ok);">
-					<ShieldCheck size={12} /> Mandatory cgroups v2 + chroot
+
+			{#if rotatedSecret}
+				<div class="rounded-lg p-3 space-y-1.5" style="background: var(--ok-soft);">
+					<p class="text-[11px] font-semibold" style="color: var(--ok);">
+						New API Key (copy once — update in WHMCS server module):
+					</p>
+					<div class="flex items-center gap-2">
+						<input type="text" readonly class="vp-input flex-1 font-mono text-xs" value={rotatedSecret} />
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary shrink-0 text-xs"
+							onclick={() => void copyText(rotatedSecret ?? '', 'WHM API Key')}
+						>
+							<Copy size={12} />
+							Copy
+						</button>
+					</div>
+				</div>
+			{/if}
+		</div>
+
+		<!-- Editable Callback URL & Default Isolation -->
+		<form class="space-y-3 pt-1" onsubmit={saveBillingSettings}>
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>Billing Callback Webhook URL</span>
+				<div class="flex flex-col gap-2 sm:flex-row">
+					<input
+						type="url"
+						required
+						class="vp-input flex-1 font-mono text-xs"
+						bind:value={callbackUrl}
+					/>
+					<button type="submit" class="vp-btn vp-btn-primary text-xs shrink-0">
+						<Save size={13} />
+						Save URL
+					</button>
+				</div>
+			</label>
+
+			<div class="flex items-center justify-between pt-2 text-xs">
+				<span class="inline-flex items-center gap-1.5" style="color: var(--ok);">
+					<ShieldCheck size={14} />
+					Mandatory cgroups v2 + chroot isolation on all API-created accounts
 				</span>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					onclick={() =>
+						panelStore.updateHostingBillingConfig({
+							cgroupIsolationDefault: !panelStore.hosting.cgroupIsolationDefault
+						})}
+				>
+					{panelStore.hosting.cgroupIsolationDefault ? 'Enforced' : 'Optional'}
+				</button>
 			</div>
+		</form>
+	</section>
+
+	<!-- Live Billing Provisioning Simulator & Logs -->
+	<section class="vp-card p-5 space-y-4">
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+			<div>
+				<h3 class="text-sm font-semibold">Live Provisioning Simulator &amp; API Logs</h3>
+				<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+					Verify your WHMCS / FOSSBilling integration with simulated provisioning commands.
+				</p>
+			</div>
+			<div class="flex flex-wrap gap-1.5">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					onclick={() => panelStore.simulateBillingProvision('create')}
+				>
+					<Play size={12} />
+					Test CreateAccount
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					onclick={() => panelStore.simulateBillingProvision('suspend')}
+				>
+					<Play size={12} />
+					Test Suspend
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					onclick={() => panelStore.simulateBillingProvision('upgrade')}
+				>
+					<Play size={12} />
+					Test Upgrade
+				</button>
+			</div>
+		</div>
+
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div tabindex="0" role="region" aria-label="Billing provisioning logs" class="vp-table-wrapper">
+			<table class="vp-table">
+				<thead>
+					<tr>
+						<th>Timestamp</th>
+						<th>Provider</th>
+						<th>Action</th>
+						<th>Account</th>
+						<th>Status</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each panelStore.hosting.billingLogs as log (log.id)}
+						<tr>
+							<th scope="row" class="font-mono text-xs font-medium">{log.timestamp}</th>
+							<td><Badge tone="accent">{log.provider}</Badge></td>
+							<td class="text-xs">{log.action}</td>
+							<td class="font-mono text-xs">{log.account}</td>
+							<td>
+								<Badge tone={log.status === 'ok' ? 'ok' : 'danger'} dot>
+									{log.status === 'ok' ? '200 OK' : 'Error'}
+								</Badge>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
 		</div>
 	</section>
 </div>

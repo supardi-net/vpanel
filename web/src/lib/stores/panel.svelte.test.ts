@@ -210,12 +210,25 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 			'staging.demo.brand.id'
 		);
 
-		panelStore.addHostingTenant({
+		const tenant = panelStore.addHostingTenant({
 			username: 'agency_client',
 			ownerEmail: 'ops@client.id',
 			primaryDomain: 'client.id',
-			packageId: 'pkg-business'
+			packageId: 'pkg-business',
+			isReseller: true
 		});
 		expect(panelStore.hosting.tenants.some((t) => t.username === 'agency_client')).toBe(true);
+		panelStore.addTenantAddonDomain(tenant!.id, 'shop.client.id');
+		expect(
+			panelStore.hosting.tenants.find((t) => t.id === tenant!.id)?.addonDomains
+		).toContain('shop.client.id');
+		panelStore.suspendHostingTenant(tenant!.id, 'Overdue invoice');
+		expect(panelStore.hosting.tenants.find((t) => t.id === tenant!.id)?.status).toBe('suspended');
+		panelStore.backupHostingTenant(tenant!.id);
+		expect(panelStore.hosting.tenants.find((t) => t.id === tenant!.id)?.lastBackupArchive).toMatch(
+			/\.tar\.zst/
+		);
+		const rotated = panelStore.rotateHostingBillingKey();
+		expect(rotated).toMatch(/^vp_whm_/);
 	});
 });

@@ -12,7 +12,8 @@
 			label: 'Customer Accounts',
 			icon: Users,
 			badge: panelStore.hosting.tenants.length,
-			isMatch: (p) => p === '/plugins/hosting-tenants'
+			isMatch: (p) =>
+				p === '/plugins/hosting-tenants' || p.startsWith('/plugins/hosting-tenants/accounts')
 		},
 		{
 			href: '/plugins/hosting-tenants/packages',

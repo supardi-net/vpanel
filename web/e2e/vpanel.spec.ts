@@ -606,19 +606,34 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			.click();
 		await expect(page.getByText('Multi-Version PHP-FPM Runtimes')).toBeVisible();
 
-		// 3. Multi-Tenant Hosting Accounts & Packages (WHM)
+		// 3. Multi-Tenant Hosting Accounts & Packages (WHM) full drill-down + Packages + Billing API
 		await page.goto('/plugins/hosting-tenants');
 		await page.getByRole('button', { name: /Create Hosting Account/i }).click();
 		const whmDialog = page.locator('dialog[open]');
 		await whmDialog.getByPlaceholder('client_studio').fill('e2e_client');
 		await whmDialog.getByLabel('Primary Domain').fill('e2eclient.id');
 		await whmDialog.getByRole('button', { name: /Provision Account/i }).click();
-		await expect(page.getByText('e2e_client', { exact: true })).toBeVisible();
-		await page
-			.getByRole('navigation', { name: 'Hosting Accounts navigation' })
-			.getByRole('link', { name: /WHMCS \/ Billing API/i })
-			.click();
+		await expect(page).toHaveURL(/\/plugins\/hosting-tenants\/accounts\/e2e_client$/);
+		await page.getByRole('button', { name: /Create Migration Archive/i }).click();
+		await expect(page.getByRole('main').getByText(/cpmove-e2e_client/)).toBeVisible();
+
+		await page.getByRole('tab', { name: /Domains/i }).click();
+		await page.getByLabel('New addon domain').fill('shop.e2eclient.id');
+		await page.getByRole('button', { name: /Add Addon Domain/i }).click();
+		await expect(page.getByText('shop.e2eclient.id', { exact: true })).toBeVisible();
+
+		const whmNav = page.getByRole('navigation', { name: 'Hosting Accounts navigation' });
+		await whmNav.getByRole('link', { name: /Hosting Packages/i }).click();
+		await page.getByRole('button', { name: /Edit & Features/i }).first().click();
+		await expect(page.locator('dialog[open]')).toContainText('Package Feature List');
+		await page.locator('dialog[open]').getByRole('button', { name: /Save Package Changes/i }).click();
+
+		await whmNav.getByRole('link', { name: /WHMCS \/ Billing API/i }).click();
 		await expect(page.getByText('WHMCS / FOSSBilling / Blesta Provisioning API')).toBeVisible();
+		await page.getByRole('button', { name: /Rotate API Key/i }).click();
+		await expect(page.getByText(/New API Key/i)).toBeVisible();
+		await page.getByRole('button', { name: /Test CreateAccount/i }).click();
+		await expect(page.getByText(/WHMCS Invoice #4902 Paid/)).toBeVisible();
 
 		// 4. Webmail SSO inside Mail Server
 		await page.goto('/plugins/mail-suite/domains/vpanel.dev');

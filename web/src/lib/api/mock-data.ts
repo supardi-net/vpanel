@@ -2104,33 +2104,60 @@ export const INITIAL_HOSTING_TENANTS_DATA: HostingTenantsData = {
 			name: 'Starter Shared (5 GB)',
 			diskQuotaGb: 5,
 			bandwidthGb: 100,
+			maxInodes: 100_000,
 			maxDomains: 2,
 			maxDatabases: 3,
 			maxMailboxes: 5,
 			cpuCoresLimit: 1,
-			ramLimitGb: 1
+			ramLimitGb: 1,
+			features: {
+				sshAccess: false,
+				wpStaging: false,
+				gitWebhooks: false,
+				redisCache: false,
+				cronJobs: true,
+				webmailSso: true
+			}
 		},
 		{
 			id: 'pkg-business',
 			name: 'Business WP (25 GB)',
 			diskQuotaGb: 25,
 			bandwidthGb: 500,
+			maxInodes: 300_000,
 			maxDomains: 10,
 			maxDatabases: 15,
 			maxMailboxes: 25,
 			cpuCoresLimit: 2,
-			ramLimitGb: 2
+			ramLimitGb: 2,
+			features: {
+				sshAccess: true,
+				wpStaging: true,
+				gitWebhooks: true,
+				redisCache: true,
+				cronJobs: true,
+				webmailSso: true
+			}
 		},
 		{
 			id: 'pkg-agency',
 			name: 'Agency Pro (100 GB)',
 			diskQuotaGb: 100,
 			bandwidthGb: 2000,
+			maxInodes: 1_000_000,
 			maxDomains: 50,
 			maxDatabases: 100,
 			maxMailboxes: 150,
 			cpuCoresLimit: 4,
-			ramLimitGb: 4
+			ramLimitGb: 4,
+			features: {
+				sshAccess: true,
+				wpStaging: true,
+				gitWebhooks: true,
+				redisCache: true,
+				cronJobs: true,
+				webmailSso: true
+			}
 		}
 	],
 	tenants: [
@@ -2139,14 +2166,18 @@ export const INITIAL_HOSTING_TENANTS_DATA: HostingTenantsData = {
 			username: 'tokobagus',
 			ownerEmail: 'owner@tokobagus.id',
 			primaryDomain: 'tokobagus.id',
+			addonDomains: ['promo.tokobagus.id', 'blog.tokobagus.id'],
 			packageId: 'pkg-business',
 			diskUsedGb: 8.4,
 			bandwidthUsedGb: 142,
+			inodesUsed: 64_200,
 			domainsCount: 3,
 			databasesCount: 2,
 			mailboxesCount: 6,
 			status: 'active',
+			isReseller: false,
 			isolatedCgroup: true,
+			lastBackupArchive: 'cpmove-tokobagus-20261229.tar.zst (2.1 GB)',
 			createdAt: '2026-10-12'
 		},
 		{
@@ -2154,14 +2185,19 @@ export const INITIAL_HOSTING_TENANTS_DATA: HostingTenantsData = {
 			username: 'acme_agency',
 			ownerEmail: 'ops@acme.id',
 			primaryDomain: 'acme.id',
+			addonDomains: ['portal.acme.id', 'shop.acme.id'],
 			packageId: 'pkg-agency',
 			diskUsedGb: 24.1,
 			bandwidthUsedGb: 488,
+			inodesUsed: 182_400,
 			domainsCount: 11,
 			databasesCount: 9,
 			mailboxesCount: 18,
 			status: 'active',
+			isReseller: true,
+			resellerMaxAccounts: 20,
 			isolatedCgroup: true,
+			lastBackupArchive: 'cpmove-acme_agency-20261228.tar.zst (6.4 GB)',
 			createdAt: '2026-11-03'
 		},
 		{
@@ -2169,20 +2205,41 @@ export const INITIAL_HOSTING_TENANTS_DATA: HostingTenantsData = {
 			username: 'kopikita',
 			ownerEmail: 'hello@kopikita.co.id',
 			primaryDomain: 'kopikita.co.id',
+			addonDomains: [],
 			packageId: 'pkg-starter',
 			diskUsedGb: 1.9,
 			bandwidthUsedGb: 24,
+			inodesUsed: 18_500,
 			domainsCount: 1,
 			databasesCount: 1,
 			mailboxesCount: 2,
 			status: 'active',
+			isReseller: false,
 			isolatedCgroup: true,
 			createdAt: '2026-12-08'
 		}
 	],
 	cgroupIsolationDefault: true,
 	billingWebhookUrl: 'https://billing.vpanel.dev/modules/servers/vpanel/callback',
-	provisioningApiKeyPrefix: 'vp_whm_8a3f...91e2'
+	provisioningApiKeyPrefix: 'vp_whm_8a3f...91e2',
+	billingLogs: [
+		{
+			id: 'blg-1',
+			timestamp: '2026-12-29 09:42:11',
+			provider: 'WHMCS',
+			action: 'UpgradePackage → Business WP (25 GB)',
+			account: 'tokobagus',
+			status: 'ok'
+		},
+		{
+			id: 'blg-2',
+			timestamp: '2026-12-28 16:15:02',
+			provider: 'FOSSBilling',
+			action: 'CreateAccount (Starter Shared)',
+			account: 'kopikita',
+			status: 'ok'
+		}
+	]
 };
 
 export const INITIAL_HOST_SECURITY: HostSecurityConfig = {

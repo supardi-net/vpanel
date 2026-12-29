@@ -65,7 +65,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v14';
+const STORAGE_KEY = 'vpanel:mock-state:v15';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -3026,22 +3026,32 @@ class PanelStore {
 		ownerEmail: string;
 		primaryDomain: string;
 		packageId: string;
+		isReseller?: boolean;
+		resellerMaxAccounts?: number;
 	}) {
 		const cleanUser = input.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
 		const cleanDomain = input.primaryDomain.trim().toLowerCase();
 		if (!cleanUser || !cleanDomain) return;
+		if (this.hosting.tenants.some((t) => t.username === cleanUser)) {
+			toastStore.push('Account username already exists', { description: cleanUser, tone: 'warn' });
+			return;
+		}
 		const tenant: HostingTenant = {
 			id: `ten-${Date.now()}`,
 			username: cleanUser,
 			ownerEmail: input.ownerEmail.trim() || `admin@${cleanDomain}`,
 			primaryDomain: cleanDomain,
+			addonDomains: [],
 			packageId: input.packageId,
 			diskUsedGb: 0.1,
 			bandwidthUsedGb: 0,
+			inodesUsed: 420,
 			domainsCount: 1,
 			databasesCount: 0,
 			mailboxesCount: 0,
 			status: 'active',
+			isReseller: Boolean(input.isReseller),
+			resellerMaxAccounts: input.isReseller ? Math.max(2, Number(input.resellerMaxAccounts) || 10) : undefined,
 			isolatedCgroup: this.hosting.cgroupIsolationDefault,
 			createdAt: nowFull().slice(0, 10)
 		};
@@ -3060,37 +3070,165 @@ class PanelStore {
 			description: `Home /home/${cleanUser} & cgroups v2 limits applied.`,
 			tone: 'ok'
 		});
+		return tenant;
 	}
 
-	toggleHostingTenantStatus(id: string) {
+	updateHostingTenant(id: string, patch: Partial<HostingTenant>) {
 		const target = this.hosting.tenants.find((t) => t.id === id);
 		if (!target) return;
-		const nextStatus = target.status === 'active' ? 'suspended' : 'active';
 		this.updateActive((srv) => ({
 			...srv,
 			hosting: {
 				...srv.hosting,
-				tenants: srv.hosting.tenants.map((t) => (t.id === id ? { ...t, status: nextStatus } : t))
+				tenants: srv.hosting.tenants.map((t) => (t.id === id ? { ...t, ...patch } : t))
 			}
 		}));
 		this.logActivity(
 			this.activeServerId,
 			'plugin',
-			`${nextStatus === 'suspended' ? 'Suspended' : 'Unsuspended'} hosting account "${target.username}"`,
-			nextStatus === 'suspended' ? 'warn' : 'ok'
+			`Updated hosting account "${target.username}" plan/limits`,
+			'ok'
 		);
 		this.persist();
-		toastStore.push(
-			`Account ${target.username} ${nextStatus === 'suspended' ? 'suspended' : 'reactivated'}`,
-			{ tone: nextStatus === 'suspended' ? 'warn' : 'ok' }
+		toastStore.push(`Account ${target.username} updated`, { tone: 'ok' });
+	}
+
+	suspendHostingTenant(id: string, reason: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		if (!target) return;
+		const cleanReason = reason.trim() || 'Administrative suspension';
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) =>
+					t.id === id ? { ...t, status: 'suspended', suspendReason: cleanReason } : t
+				)
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`Suspended hosting account "${target.username}" (${cleanReason})`,
+			'warn'
 		);
+		this.persist();
+		toastStore.push(`Account ${target.username} suspended`, { description: cleanReason, tone: 'warn' });
+	}
+
+	unsuspendHostingTenant(id: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) =>
+					t.id === id ? { ...t, status: 'active', suspendReason: undefined } : t
+				)
+			}
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Unsuspended hosting account "${target.username}"`, 'ok');
+		this.persist();
+		toastStore.push(`Account ${target.username} reactivated`, { tone: 'ok' });
+	}
+
+	toggleHostingTenantStatus(id: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		if (!target) return;
+		if (target.status === 'active') {
+			this.suspendHostingTenant(id, 'Suspended by administrator');
+		} else {
+			this.unsuspendHostingTenant(id);
+		}
+	}
+
+	addTenantAddonDomain(id: string, domain: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+		if (!target || !clean) return;
+		const pkg = this.hosting.packages.find((p) => p.id === target.packageId);
+		if (pkg && target.domainsCount >= pkg.maxDomains) {
+			toastStore.push('Package domain limit reached', {
+				description: `Upgrade ${target.username}'s package to add more domains.`,
+				tone: 'warn'
+			});
+			return;
+		}
+		if (target.addonDomains.includes(clean) || target.primaryDomain === clean) return;
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) =>
+					t.id === id
+						? {
+								...t,
+								addonDomains: [...t.addonDomains, clean],
+								domainsCount: t.domainsCount + 1
+							}
+						: t
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Added domain ${clean} to ${target.username}`, { tone: 'ok' });
+	}
+
+	removeTenantAddonDomain(id: string, domain: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) =>
+					t.id === id
+						? {
+								...t,
+								addonDomains: t.addonDomains.filter((d) => d !== domain),
+								domainsCount: Math.max(1, t.domainsCount - 1)
+							}
+						: t
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Removed addon domain ${domain}`, { tone: 'info' });
+	}
+
+	backupHostingTenant(id: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		if (!target) return;
+		const stamp = nowFull().replace(/[- :]/g, '').slice(0, 12);
+		const sizeGb = Math.max(0.2, Number((target.diskUsedGb * 0.45).toFixed(1)));
+		const archive = `cpmove-${target.username}-${stamp}.tar.zst (${sizeGb} GB)`;
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) =>
+					t.id === id ? { ...t, lastBackupArchive: archive } : t
+				)
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`Created full migration archive ${archive}`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Full account archive created`, { description: archive, tone: 'ok' });
 	}
 
 	removeHostingTenant(id: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
 		this.updateActive((srv) => ({
 			...srv,
 			hosting: { ...srv.hosting, tenants: srv.hosting.tenants.filter((t) => t.id !== id) }
 		}));
+		if (target) {
+			this.logActivity(this.activeServerId, 'plugin', `Terminated hosting account "${target.username}"`, 'warn');
+		}
 		this.persist();
 		toastStore.push('Hosting account terminated', { tone: 'warn' });
 	}
@@ -3104,6 +3242,93 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push(`Hosting package "${pkg.name}" created`, { tone: 'ok' });
+	}
+
+	updateHostingPackage(id: string, patch: Partial<Omit<HostingPackage, 'id'>>) {
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				packages: srv.hosting.packages.map((p) => (p.id === id ? { ...p, ...patch } : p))
+			}
+		}));
+		this.persist();
+		toastStore.push('Hosting package & feature list saved', { tone: 'ok' });
+	}
+
+	removeHostingPackage(id: string) {
+		const inUse = this.hosting.tenants.some((t) => t.packageId === id);
+		if (inUse) {
+			toastStore.push('Cannot delete package in use', {
+				description: 'Move assigned customer accounts to another package first.',
+				tone: 'warn'
+			});
+			return;
+		}
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, packages: srv.hosting.packages.filter((p) => p.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Hosting package removed', { tone: 'info' });
+	}
+
+	updateHostingBillingConfig(patch: { billingWebhookUrl?: string; cgroupIsolationDefault?: boolean }) {
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, ...patch }
+		}));
+		this.persist();
+		toastStore.push('WHM billing & isolation settings saved', { tone: 'ok' });
+	}
+
+	rotateHostingBillingKey(): string {
+		const rand = Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10);
+		const secret = `vp_whm_${rand}`;
+		const prefix = `vp_whm_${rand.slice(0, 4)}...${rand.slice(-4)}`;
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, provisioningApiKeyPrefix: prefix }
+		}));
+		this.logActivity(this.activeServerId, 'security', 'Rotated WHM provisioning API key', 'ok');
+		this.persist();
+		toastStore.push('Provisioning API key rotated', { tone: 'ok' });
+		return secret;
+	}
+
+	simulateBillingProvision(action: 'create' | 'suspend' | 'upgrade') {
+		const firstTenant = this.hosting.tenants[0];
+		const labelMap = {
+			create: 'CreateAccount (WHMCS Invoice #4902 Paid)',
+			suspend: 'SuspendAccount (Overdue Invoice #4810)',
+			upgrade: 'UpgradePackage → Agency Pro (100 GB)'
+		};
+		const log = {
+			id: `blg-${Date.now()}`,
+			timestamp: `${nowFull()}:00`,
+			provider: 'WHMCS',
+			action: labelMap[action],
+			account: firstTenant?.username ?? 'demo_client',
+			status: 'ok' as const
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				billingLogs: [log, ...srv.hosting.billingLogs].slice(0, 20)
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`WHMCS Provisioning API: ${labelMap[action]} (${log.account})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Simulated WHMCS ${action}`, {
+			description: `${log.account} · HTTP 200 OK`,
+			tone: 'ok'
+		});
 	}
 
 	// ==================== ENTERPRISE AUTH, SESSIONS, TOKENS, OS UPDATES & ALERTS ====================

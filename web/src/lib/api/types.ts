@@ -869,16 +869,27 @@ export interface PhpWordPressData {
 	runtimes: PhpRuntimeVersion[];
 }
 
+export interface HostingPackageFeatures {
+	sshAccess: boolean;
+	wpStaging: boolean;
+	gitWebhooks: boolean;
+	redisCache: boolean;
+	cronJobs: boolean;
+	webmailSso: boolean;
+}
+
 export interface HostingPackage {
 	id: string;
 	name: string;
 	diskQuotaGb: number;
 	bandwidthGb: number;
+	maxInodes: number;
 	maxDomains: number;
 	maxDatabases: number;
 	maxMailboxes: number;
 	cpuCoresLimit: number;
 	ramLimitGb: number;
+	features: HostingPackageFeatures;
 }
 
 export interface HostingTenant {
@@ -886,15 +897,30 @@ export interface HostingTenant {
 	username: string;
 	ownerEmail: string;
 	primaryDomain: string;
+	addonDomains: string[];
 	packageId: string;
 	diskUsedGb: number;
 	bandwidthUsedGb: number;
+	inodesUsed: number;
 	domainsCount: number;
 	databasesCount: number;
 	mailboxesCount: number;
 	status: 'active' | 'suspended';
+	suspendReason?: string;
+	isReseller?: boolean;
+	resellerMaxAccounts?: number;
 	isolatedCgroup: boolean;
+	lastBackupArchive?: string;
 	createdAt: string;
+}
+
+export interface HostingBillingLog {
+	id: string;
+	timestamp: string;
+	provider: string;
+	action: string;
+	account: string;
+	status: 'ok' | 'error';
 }
 
 export interface HostingTenantsData {
@@ -903,6 +929,7 @@ export interface HostingTenantsData {
 	cgroupIsolationDefault: boolean;
 	billingWebhookUrl: string;
 	provisioningApiKeyPrefix: string;
+	billingLogs: HostingBillingLog[];
 }
 
 export interface ServerNodeState {
