@@ -13,6 +13,7 @@
 		Server,
 		Settings,
 		Shield,
+		ShieldCheck,
 		Terminal,
 		Users,
 		X
@@ -38,7 +39,7 @@
 		href: string;
 		labelKey: TranslationKey;
 		icon: typeof LayoutDashboard;
-		badge?: 'plugins' | 'servers';
+		badge?: 'plugins' | 'servers' | 'security';
 	}> = [
 		{ href: '/', labelKey: 'nav.overview', icon: LayoutDashboard },
 		{ href: '/servers', labelKey: 'nav.servers', icon: Server, badge: 'servers' },
@@ -49,6 +50,7 @@
 		{ href: '/cron', labelKey: 'nav.cron', icon: Clock },
 		{ href: '/users', labelKey: 'nav.users', icon: Users },
 		{ href: '/firewall', labelKey: 'nav.firewall', icon: Shield },
+		{ href: '/security', labelKey: 'nav.security', icon: ShieldCheck, badge: 'security' },
 		{ href: '/settings/general', labelKey: 'nav.settings', icon: Settings }
 	];
 
@@ -78,10 +80,13 @@
 		tooltip = null;
 	}
 
-	function tipSubFor(badge?: 'plugins' | 'servers'): string | undefined {
+	function tipSubFor(badge?: 'plugins' | 'servers' | 'security'): string | undefined {
 		if (badge === 'servers') return `${panelStore.servers.length} nodes`;
 		if (badge === 'plugins' && panelStore.updatesAvailableCount > 0) {
 			return t('topbar.updatesCount', { count: panelStore.updatesAvailableCount });
+		}
+		if (badge === 'security') {
+			return `${panelStore.securityAudit.score}/100 · ${panelStore.securityAudit.failedCount} issues`;
 		}
 		return undefined;
 	}
@@ -260,6 +265,11 @@
 											class="absolute top-1.5 right-1.5 size-1.5 rounded-full"
 											style="background: var(--accent);"
 										></span>
+									{:else if item.badge === 'security' && panelStore.securityAudit.failedCount > 0}
+										<span
+											class="absolute top-1.5 right-1.5 size-1.5 rounded-full"
+											style="background: {panelStore.securityAudit.criticalCount > 0 ? 'var(--danger)' : 'var(--warn)'};"
+										></span>
 									{/if}
 								{:else if item.badge === 'plugins' && panelStore.updatesAvailableCount > 0}
 									<span
@@ -267,6 +277,15 @@
 										style="background: var(--accent); color: #fff;"
 									>
 										{panelStore.updatesAvailableCount}
+									</span>
+								{:else if item.badge === 'security' && panelStore.securityAudit.failedCount > 0}
+									<span
+										class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+										style={panelStore.securityAudit.criticalCount > 0
+											? 'background: var(--danger-soft); color: var(--danger);'
+											: 'background: var(--warn-soft); color: var(--warn);'}
+									>
+										{panelStore.securityAudit.failedCount}
 									</span>
 								{:else if item.badge === 'servers'}
 									<span

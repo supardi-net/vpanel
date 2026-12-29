@@ -110,4 +110,20 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		panelStore.createFileOrDir('/etc/vpanel', 'test.toml', 'file', 'enabled = true');
 		expect(panelStore.files.some((f) => f.path === '/etc/vpanel/test.toml')).toBe(true);
 	});
+
+	it('audits host & plugin security live and raises score when applying enterprise baseline', () => {
+		panelStore.selectServer('srv-full-04');
+		const beforeScore = panelStore.securityAudit.score;
+		expect(panelStore.securityAudit.criticalCount).toBeGreaterThan(0);
+
+		// Exposing Redis publicly immediately drops security score
+		panelStore.updateRedisConfig({ bindLocalhostOnly: false });
+		expect(panelStore.securityAudit.checks.find((c) => c.id === 'plugin-redis')?.passed).toBe(false);
+
+		// Applying Enterprise Security Baseline hardens host + Redis + all auto-fixable items
+		panelStore.applyEnterpriseSecurityBaseline();
+		expect(panelStore.securityAudit.score).toBeGreaterThan(beforeScore);
+		expect(panelStore.securityAudit.checks.find((c) => c.id === 'plugin-redis')?.passed).toBe(true);
+		expect(panelStore.securityAudit.criticalCount).toBe(0);
+	});
 });

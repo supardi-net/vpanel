@@ -14,6 +14,7 @@ import type {
 	Fail2BanJail,
 	FileEntry,
 	FirewallRule,
+	HostSecurityConfig,
 	LiveMetrics,
 	MailAlias,
 	MailAntiSpamConfig,
@@ -39,6 +40,7 @@ import type {
 	RedisAclUser,
 	RedisData,
 	S3BackupData,
+	SecurityAuditCheck,
 	ServerConnectionMode,
 	ServerNodeState,
 	SshKey,
@@ -47,7 +49,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v9';
+const STORAGE_KEY = 'vpanel:mock-state:v10';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -133,6 +135,261 @@ class PanelStore {
 	firewallRules = $derived<FirewallRule[]>(this.activeServer.firewallRules);
 	settings = $derived<PanelSettings>(this.activeServer.settings);
 	activities = $derived<ActivityEvent[]>(this.activeServer.activities);
+	security = $derived<HostSecurityConfig>(this.activeServer.security);
+
+	securityAudit = $derived.by(() => {
+		const srv = this.activeServer;
+		const sec = srv.security;
+		const isPluginActive = (id: string) =>
+			srv.plugins.some((p) => p.id === id && p.status === 'installed' && p.enabled);
+
+		const checks: SecurityAuditCheck[] = [
+			{
+				id: 'ssh-password',
+				category: 'os-ssh',
+				standard: 'CIS 5.2.15',
+				title: 'Disable SSH Password Authentication (Key-Only)',
+				description:
+					'Prevents automated credential stuffing & brute-force attacks by requiring Ed25519/RSA SSH keys.',
+				severity: 'critical',
+				passed: sec.sshPasswordAuthDisabled,
+				fixLabel: 'Enforce SSH Keys Only',
+				autoFixable: true
+			},
+			{
+				id: 'ssh-root',
+				category: 'os-ssh',
+				standard: 'CIS 5.2.10',
+				title: 'Disable Direct Root SSH Login',
+				description:
+					'Forces operators to authenticate as a non-root sudo user (PermitRootLogin no) for full auditability.',
+				severity: 'high',
+				passed: sec.sshRootLoginDisabled,
+				fixLabel: 'Disable Root SSH',
+				autoFixable: true
+			},
+			{
+				id: 'unattended-upgrades',
+				category: 'os-ssh',
+				standard: 'CIS 1.9',
+				title: 'Automatic OS Security CVE Patches',
+				description:
+					'Enables unattended-upgrades for kernel, OpenSSL, and OpenSSH security advisories without breaking major app versions.',
+				severity: 'high',
+				passed: sec.unattendedSecurityUpdates,
+				fixLabel: 'Enable Auto Patches',
+				autoFixable: true
+			},
+			{
+				id: 'kernel-sysctl',
+				category: 'os-ssh',
+				standard: 'CIS 3.2 / 3.3',
+				title: 'Linux Kernel sysctl Network Hardening',
+				description:
+					'Enables TCP SYN cookies, reverse path filtering, ASLR, and disables ICMP redirects.',
+				severity: 'medium',
+				passed: sec.kernelSysctlHardened,
+				fixLabel: 'Apply sysctl Profile',
+				autoFixable: true
+			},
+			{
+				id: 'panel-2fa',
+				category: 'panel-auth',
+				standard: 'OWASP ASVS 2.8',
+				title: 'Enforce 2FA / Passkey for Panel Administrators',
+				description:
+					'Protects vPanel control plane logins with TOTP or WebAuthn hardware passkeys.',
+				severity: 'critical',
+				passed: sec.panelTwoFactorRequired,
+				fixLabel: 'Enforce 2FA',
+				autoFixable: true
+			},
+			{
+				id: 'plugin-signature',
+				category: 'panel-auth',
+				standard: 'Supply Chain / TUF',
+				title: 'Verify Ed25519 Plugin Signatures',
+				description:
+					'Blocks unsigned or tampered .vpkg plugin archives before extraction or execution.',
+				severity: 'critical',
+				passed: srv.settings.autoVerifySignatures,
+				fixLabel: 'Require Signatures',
+				autoFixable: true
+			},
+			{
+				id: 'firewall-enabled',
+				category: 'network',
+				standard: 'CIS 3.5',
+				title: 'Host Firewall Active (Default-Deny Inbound)',
+				description:
+					'Drops unsolicited inbound traffic via nftables/UFW and only exposes approved ports.',
+				severity: 'critical',
+				passed: srv.settings.firewallEnabled && srv.settings.defaultInboundPolicy === 'deny',
+				fixLabel: 'Enable Firewall',
+				fixHref: '/firewall',
+				autoFixable: true
+			},
+			{
+				id: 'fail2ban-shield',
+				category: 'network',
+				standard: 'CIS 4.2 / IPS',
+				title: 'Fail2Ban Intrusion Shield Active',
+				description:
+					'Automatically bans brute-force IPs targeting SSH, Nginx, and Mail daemons at kernel firewall level.',
+				severity: 'high',
+				passed:
+					isPluginActive('fail2ban-shield') && srv.fail2ban.jails.some((j) => j.enabled),
+				fixLabel: isPluginActive('fail2ban-shield') ? 'Enable Jails' : 'Install Fail2Ban',
+				fixHref: isPluginActive('fail2ban-shield') ? '/plugins/fail2ban-shield' : '/plugins',
+				autoFixable: isPluginActive('fail2ban-shield')
+			},
+			{
+				id: 'offsite-backup',
+				category: 'backup',
+				standard: '3-2-1 Anti-Ransomware',
+				title: 'Encrypted Off-Site Backup Policy Configured',
+				description:
+					'Maintains client-side AES-256 encrypted snapshots on S3/R2 so compromised nodes can be restored cleanly.',
+				severity: 'high',
+				passed: isPluginActive('s3-backup') && srv.backup.policies.length > 0,
+				fixLabel: isPluginActive('s3-backup') ? 'Add Policy' : 'Install S3 Backup',
+				fixHref: isPluginActive('s3-backup') ? '/plugins/s3-backup' : '/plugins',
+				autoFixable: false
+			}
+		];
+
+		// Dynamic checks for each active plugin!
+		if (isPluginActive('nginx-proxy')) {
+			checks.push({
+				id: 'plugin-nginx',
+				category: 'plugins',
+				standard: 'OWASP Web Hardening',
+				title: 'Nginx TLS 1.3 / Hide Server Tokens & Site WAF',
+				description:
+					'Hides Nginx version banners (server_tokens off) and ensures sites have WAF enabled.',
+				severity: 'medium',
+				passed:
+					srv.nginx.globalSecurity.serverTokensOff &&
+					srv.nginx.sites.every((s) => s.security.wafEnabled),
+				fixLabel: 'Harden Nginx',
+				fixHref: '/plugins/nginx-proxy/security',
+				autoFixable: true
+			});
+		}
+
+		if (isPluginActive('postgres-db')) {
+			checks.push({
+				id: 'plugin-postgres',
+				category: 'plugins',
+				standard: 'CIS PostgreSQL',
+				title: 'PostgreSQL Localhost-Only & Enforce TLS',
+				description:
+					'Prevents port 5432 from being exposed to the public internet and requires SSL/SCRAM-SHA-256.',
+				severity: 'critical',
+				passed:
+					srv.postgres.tuning.listenAddress === '127.0.0.1' && srv.postgres.tuning.sslRequired,
+				fixLabel: 'Lock to 127.0.0.1 + TLS',
+				fixHref: '/plugins/postgres-db/tuning',
+				autoFixable: true
+			});
+		}
+
+		if (isPluginActive('redis-cache')) {
+			checks.push({
+				id: 'plugin-redis',
+				category: 'plugins',
+				standard: 'Redis Security Guide',
+				title: 'Redis Localhost Binding & Disable Legacy Default User',
+				description:
+					'Locks port 6379 to 127.0.0.1 and enforces Redis 7 per-app ACL credentials.',
+				severity: 'critical',
+				passed: srv.redis.bindLocalhostOnly && srv.redis.disableDefaultUser,
+				fixLabel: 'Lock Redis & ACL',
+				fixHref: '/plugins/redis-cache',
+				autoFixable: true
+			});
+		}
+
+		if (isPluginActive('docker-engine')) {
+			checks.push({
+				id: 'plugin-docker',
+				category: 'plugins',
+				standard: 'CIS Docker 5.4',
+				title: 'Docker Block Privileged & No-New-Privileges',
+				description:
+					'Prevents container breakout attacks by blocking --privileged flags and privilege escalation.',
+				severity: 'high',
+				passed:
+					srv.docker.security.blockPrivileged && srv.docker.security.noNewPrivilegesDefault,
+				fixLabel: 'Harden Docker Daemon',
+				fixHref: '/plugins/docker-engine/security',
+				autoFixable: true
+			});
+		}
+
+		if (isPluginActive('mail-suite')) {
+			const allVerified =
+				srv.mail.domains.length > 0 &&
+				srv.mail.domains.every(
+					(d) => d.dnsVerified.mx && d.dnsVerified.spf && d.dnsVerified.dkim && d.dnsVerified.dmarc
+				);
+			checks.push({
+				id: 'plugin-mail',
+				category: 'plugins',
+				standard: 'RFC 7489 / DMARC',
+				title: 'Mail Domains SPF/DKIM/DMARC & Rspamd Active',
+				description:
+					'Ensures outbound email cannot be spoofed and inbound spam is filtered by Rspamd.',
+				severity: 'high',
+				passed: allVerified && srv.mail.antiSpam.rspamdEnabled,
+				fixLabel: 'Open Mail Server',
+				fixHref: '/plugins/mail-suite',
+				autoFixable: false
+			});
+		}
+
+		if (isPluginActive('powerdns')) {
+			const allSigned =
+				srv.powerdns.zones.length > 0 && srv.powerdns.zones.every((z) => z.dnssecEnabled);
+			checks.push({
+				id: 'plugin-powerdns',
+				category: 'plugins',
+				standard: 'DNSSEC / RFC 4033',
+				title: 'All Authoritative DNS Zones Signed with DNSSEC',
+				description:
+					'Cryptographically signs DNS records with ECDSA P-256 against cache poisoning.',
+				severity: 'medium',
+				passed: allSigned,
+				fixLabel: 'Sign All Zones',
+				fixHref: '/plugins/powerdns/dnssec',
+				autoFixable: srv.powerdns.zones.length > 0
+			});
+		}
+
+		const weight = (s: SecurityAuditCheck['severity']) =>
+			s === 'critical' ? 15 : s === 'high' ? 10 : 5;
+		const totalWeight = checks.reduce((sum, c) => sum + weight(c.severity), 0);
+		const passedWeight = checks.reduce((sum, c) => sum + (c.passed ? weight(c.severity) : 0), 0);
+		const score = totalWeight > 0 ? Math.round((passedWeight / totalWeight) * 100) : 100;
+		const grade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F' =
+			score >= 95
+				? 'A+'
+				: score >= 85
+					? 'A'
+					: score >= 75
+						? 'B'
+						: score >= 60
+							? 'C'
+							: score >= 45
+								? 'D'
+								: 'F';
+
+		const failedCount = checks.filter((c) => !c.passed).length;
+		const criticalCount = checks.filter((c) => !c.passed && c.severity === 'critical').length;
+		const passedCount = checks.filter((c) => c.passed).length;
+
+		return { checks, score, grade, failedCount, criticalCount, passedCount };
+	});
 
 	installedPlugins = $derived(
 		this.plugins.filter(
@@ -2073,6 +2330,198 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('Firewall rule removed', { tone: 'info' });
+	}
+
+	// ==================== SECURITY CENTER & LIVE CIS AUDIT ====================
+
+	updateHostSecurity(patch: Partial<HostSecurityConfig>) {
+		this.updateActive((srv) => ({
+			...srv,
+			security: {
+				...srv.security,
+				...patch,
+				lastAuditAt: nowHHMM()
+			}
+		}));
+		this.logActivity(this.activeServerId, 'security', 'Updated host security hardening settings', 'ok');
+		this.persist();
+		toastStore.push('Security hardening updated', { tone: 'ok' });
+	}
+
+	runSecurityAuditScan() {
+		this.updateActive((srv) => ({
+			...srv,
+			security: { ...srv.security, lastAuditAt: `Today, ${nowHHMM()}` }
+		}));
+		this.persist();
+		const { score, grade, failedCount } = this.securityAudit;
+		toastStore.push(`Security audit complete: ${score}/100 (Grade ${grade})`, {
+			description:
+				failedCount === 0
+					? 'All CIS & OWASP baseline checks passed.'
+					: `${failedCount} item(s) need hardening attention.`,
+			tone: failedCount === 0 ? 'ok' : 'warn'
+		});
+	}
+
+	applySecurityFix(checkId: string) {
+		switch (checkId) {
+			case 'ssh-password':
+				if (this.sshKeys.length === 0) {
+					toastStore.push('Add an SSH key first', {
+						description: 'Preventing lockout: register at least 1 public SSH key before disabling password auth.',
+						tone: 'warn'
+					});
+					return;
+				}
+				this.updateHostSecurity({ sshPasswordAuthDisabled: true });
+				return;
+			case 'ssh-root':
+				this.updateHostSecurity({ sshRootLoginDisabled: true });
+				return;
+			case 'unattended-upgrades':
+				this.updateHostSecurity({ unattendedSecurityUpdates: true });
+				return;
+			case 'kernel-sysctl':
+				this.updateHostSecurity({ kernelSysctlHardened: true });
+				return;
+			case 'panel-2fa':
+				this.updateHostSecurity({ panelTwoFactorRequired: true });
+				return;
+			case 'plugin-signature':
+				this.updateSettings({ autoVerifySignatures: true });
+				return;
+			case 'firewall-enabled':
+				this.updateSettings({ firewallEnabled: true, defaultInboundPolicy: 'deny' });
+				return;
+			case 'fail2ban-shield':
+				this.updateActive((srv) => ({
+					...srv,
+					fail2ban: {
+						...srv.fail2ban,
+						jails: srv.fail2ban.jails.map((j) =>
+							j.name === 'sshd' ? { ...j, enabled: true } : j
+						)
+					}
+				}));
+				this.persist();
+				toastStore.push('Fail2Ban SSH jail enabled', { tone: 'ok' });
+				return;
+			case 'plugin-nginx':
+				this.updateActive((srv) => ({
+					...srv,
+					nginx: {
+						...srv.nginx,
+						globalSecurity: { ...srv.nginx.globalSecurity, serverTokensOff: true },
+						sites: srv.nginx.sites.map((s) => ({
+							...s,
+							security: { ...s.security, wafEnabled: true }
+						}))
+					}
+				}));
+				this.persist();
+				toastStore.push('Nginx hardened (server_tokens off & WAF enabled)', { tone: 'ok' });
+				return;
+			case 'plugin-postgres':
+				this.updatePgTuning({ listenAddress: '127.0.0.1', sslRequired: true });
+				return;
+			case 'plugin-redis':
+				this.updateRedisConfig({ bindLocalhostOnly: true, disableDefaultUser: true });
+				return;
+			case 'plugin-docker':
+				this.updateDockerSecurity({ blockPrivileged: true, noNewPrivilegesDefault: true });
+				return;
+			case 'plugin-powerdns':
+				this.updateActive((srv) => ({
+					...srv,
+					powerdns: {
+						...srv.powerdns,
+						zones: srv.powerdns.zones.map((z) => ({ ...z, dnssecEnabled: true }))
+					}
+				}));
+				this.persist();
+				toastStore.push('DNSSEC enabled for all zones', { tone: 'ok' });
+				return;
+		}
+	}
+
+	applyEnterpriseSecurityBaseline() {
+		const fixable = this.securityAudit.checks.filter((c) => !c.passed && c.autoFixable);
+		if (fixable.length === 0) {
+			toastStore.push('Already at enterprise baseline', { tone: 'ok' });
+			return;
+		}
+		this.updateActive((srv) => ({
+			...srv,
+			security: {
+				...srv.security,
+				sshPasswordAuthDisabled: srv.sshKeys.length > 0 ? true : srv.security.sshPasswordAuthDisabled,
+				sshRootLoginDisabled: true,
+				unattendedSecurityUpdates: true,
+				kernelSysctlHardened: true,
+				panelTwoFactorRequired: true,
+				lastAuditAt: `Today, ${nowHHMM()}`
+			},
+			settings: {
+				...srv.settings,
+				firewallEnabled: true,
+				defaultInboundPolicy: 'deny',
+				autoVerifySignatures: true
+			},
+			nginx: {
+				...srv.nginx,
+				globalSecurity: {
+					...srv.nginx.globalSecurity,
+					serverTokensOff: true
+				},
+				sites: srv.nginx.sites.map((s) => ({
+					...s,
+					security: { ...s.security, wafEnabled: true }
+				}))
+			},
+			postgres: {
+				...srv.postgres,
+				tuning: {
+					...srv.postgres.tuning,
+					listenAddress: '127.0.0.1',
+					sslRequired: true
+				}
+			},
+			redis: {
+				...srv.redis,
+				bindLocalhostOnly: true,
+				disableDefaultUser: true
+			},
+			docker: {
+				...srv.docker,
+				security: {
+					...srv.docker.security,
+					blockPrivileged: true,
+					noNewPrivilegesDefault: true
+				}
+			},
+			powerdns: {
+				...srv.powerdns,
+				zones: srv.powerdns.zones.map((z) => ({ ...z, dnssecEnabled: true }))
+			},
+			fail2ban: {
+				...srv.fail2ban,
+				jails: srv.fail2ban.jails.map((j) =>
+					j.name === 'sshd' ? { ...j, enabled: true } : j
+				)
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Applied CIS/OWASP Enterprise Security Baseline (${fixable.length} controls hardened)`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push('Enterprise security baseline applied', {
+			description: `Hardened ${fixable.length} control(s). New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
+			tone: 'ok'
+		});
 	}
 
 	// ==================== SETTINGS & RESET ====================

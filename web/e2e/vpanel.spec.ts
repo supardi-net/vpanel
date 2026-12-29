@@ -10,6 +10,7 @@ const CORE_ROUTES = [
 	{ path: '/cron', heading: 'Cron Jobs' },
 	{ path: '/users', heading: 'Users & SSH' },
 	{ path: '/firewall', heading: 'Firewall' },
+	{ path: '/security', heading: 'Security Audit' },
 	{ path: '/settings/general', heading: 'Settings' },
 	{ path: '/settings/appearance', heading: 'Settings' },
 	{ path: '/settings/plugins', heading: 'Settings' },
@@ -420,5 +421,34 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		await expect(mailCard).toContainText('v1.5.0', { timeout: 8000 });
 		await expect(mailCard).toContainText('Previous release v1.4.2 kept');
+	});
+
+	test('security center live CIS/OWASP audit detects gaps and hardens with 1-click baseline', async ({
+		page
+	}) => {
+		await page.goto('/security');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		// Switch to All-In-One Showcase node to audit host + all 8 active plugins
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.getByRole('heading', { name: /Security Center/i })).toBeVisible();
+
+		// Verify initial unhardened critical SSH & 2FA gaps are flagged
+		await expect(page.getByText('Disable SSH Password Authentication (Key-Only)')).toBeVisible();
+		await expect(page.getByText('Enforce 2FA / Passkey for Panel Administrators')).toBeVisible();
+
+		// Click 1-click fix for SSH Password Authentication
+		await page.getByRole('button', { name: /Enforce SSH Keys Only/i }).click();
+		await expect(page.getByRole('button', { name: /Enforce SSH Keys Only/i })).toHaveCount(0);
+
+		// Apply Enterprise Security Baseline for all remaining auto-fixable findings
+		await page.getByRole('button', { name: /Apply Enterprise Baseline/i }).click();
+		await expect(page.getByRole('button', { name: /Baseline Applied/i })).toBeVisible();
+
+		// Add a trusted VPN CIDR to Panel IP Allowlist
+		await page.getByLabel('Panel allowed CIDR').fill('100.64.0.0/10');
+		await page.getByRole('button', { name: /^Add$/i }).click();
+		await expect(page.getByRole('button', { name: 'Remove 100.64.0.0/10' })).toBeVisible();
 	});
 });

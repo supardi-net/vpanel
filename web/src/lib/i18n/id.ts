@@ -36,6 +36,7 @@ export const id: Record<TranslationKey, string> = {
 	'nav.cron': 'Cron Jobs',
 	'nav.users': 'User & SSH',
 	'nav.firewall': 'Firewall',
+	'nav.security': 'Audit Keamanan',
 	'nav.settings': 'Pengaturan',
 	'nav.activePlugins': 'Plugin Aktif ({count})',
 	'nav.addPluginTooltip': 'Pasang plugin baru',

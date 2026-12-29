@@ -28,6 +28,7 @@
 		if (path.startsWith('/cron')) return t('nav.cron');
 		if (path.startsWith('/users')) return t('nav.users');
 		if (path.startsWith('/firewall')) return t('nav.firewall');
+		if (path.startsWith('/security')) return t('nav.security');
 		if (path.startsWith('/settings')) return t('nav.settings');
 		return 'vPanel';
 	});

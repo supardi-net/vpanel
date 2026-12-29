@@ -34,6 +34,7 @@ export const en = {
 	'nav.cron': 'Cron Jobs',
 	'nav.users': 'Users & SSH',
 	'nav.firewall': 'Firewall',
+	'nav.security': 'Security Audit',
 	'nav.settings': 'Settings',
 	'nav.activePlugins': 'Active Plugins ({count})',
 	'nav.addPluginTooltip': 'Install new plugin',

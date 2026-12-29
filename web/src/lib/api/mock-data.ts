@@ -5,6 +5,7 @@ import type {
 	Fail2BanData,
 	FileEntry,
 	FirewallRule,
+	HostSecurityConfig,
 	MailServerData,
 	MetricSample,
 	NginxData,
@@ -1484,6 +1485,18 @@ export const INITIAL_FIREWALL_RULES: FirewallRule[] = [
 	}
 ];
 
+export const INITIAL_HOST_SECURITY: HostSecurityConfig = {
+	sshPasswordAuthDisabled: false,
+	sshRootLoginDisabled: false,
+	sshPort: 22,
+	unattendedSecurityUpdates: false,
+	kernelSysctlHardened: true,
+	panelTwoFactorRequired: false,
+	panelSessionTimeoutMins: 60,
+	panelIpAllowlist: [],
+	lastAuditAt: 'Just now'
+};
+
 export const INITIAL_SETTINGS: PanelSettings = {
 	hostname: 'vps-jkt-01.vpanel.dev',
 	timezone: 'Asia/Jakarta',
@@ -2413,6 +2426,7 @@ export function createBlankServerNode(input: {
 		users: structuredClone(INITIAL_USERS).slice(0, 2),
 		sshKeys: structuredClone(INITIAL_SSH_KEYS).slice(0, 1),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+		security: structuredClone(INITIAL_HOST_SECURITY),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: input.hostname
@@ -2465,6 +2479,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		users: structuredClone(INITIAL_USERS),
 		sshKeys: structuredClone(INITIAL_SSH_KEYS),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES),
+		security: structuredClone(INITIAL_HOST_SECURITY),
 		settings: structuredClone(INITIAL_SETTINGS),
 		activities: structuredClone(INITIAL_ACTIVITIES)
 	};
@@ -2570,6 +2585,11 @@ export function createInitialPersistedState(): PersistedPanelState {
 				managedByPlugin: 'powerdns'
 			}
 		],
+		security: {
+			...structuredClone(INITIAL_HOST_SECURITY),
+			sshPasswordAuthDisabled: true,
+			unattendedSecurityUpdates: true
+		},
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'edge-sgp-02.vpanel.dev',
@@ -2660,6 +2680,7 @@ export function createInitialPersistedState(): PersistedPanelState {
 		users: structuredClone(INITIAL_USERS),
 		sshKeys: structuredClone(INITIAL_SSH_KEYS),
 		firewallRules: structuredClone(INITIAL_FIREWALL_RULES).filter((r) => !r.managedByPlugin),
+		security: structuredClone(INITIAL_HOST_SECURITY),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'db-fra-03.vpanel.dev',
@@ -2758,6 +2779,10 @@ export function createInitialPersistedState(): PersistedPanelState {
 				managedByPlugin: p.id
 			}))
 		],
+		security: {
+			...structuredClone(INITIAL_HOST_SECURITY),
+			unattendedSecurityUpdates: true
+		},
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'allinone-jkt-04.vpanel.dev',

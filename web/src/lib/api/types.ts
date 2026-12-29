@@ -657,6 +657,31 @@ export interface Fail2BanData {
 	logs: Array<{ id: string; timestamp: string; action: 'BAN' | 'UNBAN'; jail: string; ip: string }>;
 }
 
+export interface HostSecurityConfig {
+	sshPasswordAuthDisabled: boolean;
+	sshRootLoginDisabled: boolean;
+	sshPort: number;
+	unattendedSecurityUpdates: boolean;
+	kernelSysctlHardened: boolean;
+	panelTwoFactorRequired: boolean;
+	panelSessionTimeoutMins: number;
+	panelIpAllowlist: string[];
+	lastAuditAt: string;
+}
+
+export interface SecurityAuditCheck {
+	id: string;
+	category: 'os-ssh' | 'panel-auth' | 'network' | 'plugins' | 'backup';
+	standard: string;
+	title: string;
+	description: string;
+	severity: 'critical' | 'high' | 'medium';
+	passed: boolean;
+	fixLabel?: string;
+	fixHref?: string;
+	autoFixable?: boolean;
+}
+
 export interface ServerNodeState {
 	id: string;
 	name: string;
@@ -681,6 +706,7 @@ export interface ServerNodeState {
 	users: PanelUser[];
 	sshKeys: SshKey[];
 	firewallRules: FirewallRule[];
+	security: HostSecurityConfig;
 	settings: PanelSettings;
 	activities: ActivityEvent[];
 }
