@@ -179,31 +179,31 @@
 		<div class="flex flex-col gap-6 md:flex-row md:items-start">
 			<nav
 				aria-label="Mail server navigation"
-				class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:w-52 md:flex-col md:overflow-visible md:pb-0"
+				class="flex shrink-0 gap-1 overflow-x-auto pb-1 md:w-60 md:flex-col md:overflow-visible md:pb-0"
 			>
 				{#each mailNav as item (item.href)}
 					<a
 						href={item.href}
 						aria-current={isNavActive(item.match) ? 'page' : undefined}
-						class="flex shrink-0 items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors"
+						class="flex min-w-0 shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13px] font-medium whitespace-nowrap transition-colors md:w-full"
 						style={isNavActive(item.match)
 							? 'background: var(--accent-soft); color: var(--accent);'
 							: 'color: var(--text-secondary);'}
 					>
-						<span class="flex items-center gap-2.5">
-							<item.icon size={15} />
-							<span>{item.label}</span>
+						<span class="flex min-w-0 items-center gap-2">
+							<item.icon size={15} class="shrink-0" />
+							<span class="truncate">{item.label}</span>
 						</span>
 						{#if item.match === 'domains'}
 							<span
-								class="rounded-full px-1.5 py-0.5 font-mono text-[10px]"
+								class="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px]"
 								style="background: var(--bg-surface-subtle); color: var(--text-secondary);"
 							>
 								{panelStore.mail.domains.length}
 							</span>
 						{:else if item.match === 'queue' && panelStore.mail.queue.length > 0}
 							<span
-								class="rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
+								class="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold"
 								style="background: var(--warn-soft); color: var(--warn);"
 							>
 								{panelStore.mail.queue.length}
