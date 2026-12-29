@@ -65,6 +65,11 @@
 	let addMailboxOpen = $state(false);
 	let addAliasOpen = $state(false);
 	let clientSetupEmail = $state<string | null>(null);
+	let createdMailboxCreds = $state<{
+		address: string;
+		generatedPassword?: string | null;
+		recoveryKey?: string | null;
+	} | null>(null);
 
 	// Change Password & Edit Quota Modals
 	let changePassTarget = $state<{ id: string; address: string } | null>(null);
@@ -374,16 +379,23 @@
 		mbPassword = out;
 	}
 
-	function handleAddMailbox(e: SubmitEvent) {
+	async function handleAddMailbox(e: SubmitEvent) {
 		e.preventDefault();
 		if (!mailDomain || !mbLocalPart.trim()) return;
-		panelStore.addMailMailbox({
+		const res = await panelStore.addMailMailbox({
 			localPart: mbLocalPart,
 			domain: mailDomain.domain,
 			quotaGb: mbQuotaGb,
 			password: mbPassword
 		});
 		addMailboxOpen = false;
+		if (res && res.ok && (res.recoveryKey || res.generatedPassword)) {
+			createdMailboxCreds = {
+				address: res.address,
+				generatedPassword: res.generatedPassword,
+				recoveryKey: res.recoveryKey
+			};
+		}
 	}
 
 	function handleAddAlias(e: SubmitEvent) {
@@ -602,7 +614,7 @@
 									<td>
 										<div class="flex items-center justify-end gap-1">
 											<a
-												href="/plugins/mail-suite/webmail?mailbox={encodeURIComponent(mb.address)}"
+												href="/webmail?email={encodeURIComponent(mb.address)}"
 												class="vp-btn vp-btn-primary px-2 py-1 text-xs"
 											>
 												<ExternalLink size={12} />
@@ -1153,6 +1165,16 @@
 			</div>
 		{:else}
 			<form id="change-mailbox-pass-form" onsubmit={handleChangePassword} class="space-y-3.5 text-xs">
+				<div
+					class="rounded-xl border p-3 leading-relaxed"
+					style="background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); color: var(--text-secondary);"
+				>
+					<strong style="color: var(--warn);">Zero-Access Encryption Warning:</strong>
+					Because emails are encrypted at rest with the user’s personal EC P-256 key (<code class="font-mono">mail_crypt</code>),
+					an Admin force-reset cannot re-wrap existing keys. Ask the user to rotate their password inside
+					<code class="font-mono">/webmail</code> or unlock with their <code class="font-mono">VPMAIL-...</code>
+					Recovery Key to keep existing encrypted mail readable.
+				</div>
 				<div class="space-y-1.5">
 					<div class="flex items-center justify-between">
 						<label for="mb-new-pass" class="font-medium">New Password (leave blank to auto-generate)</label>
@@ -1367,6 +1389,94 @@
 		{#snippet footer()}
 			<button type="button" class="vp-btn vp-btn-primary" onclick={() => (sieveTarget = null)}>
 				Done
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- One-Time Zero-Access Recovery Key & Mailbox Credentials Modal -->
+	<Modal
+		open={createdMailboxCreds !== null}
+		title="Zero-Access Mailbox Provisioned"
+		subtitle={createdMailboxCreds ? `${createdMailboxCreds.address} · EC P-256 Encrypted at Rest` : undefined}
+		onclose={() => (createdMailboxCreds = null)}
+	>
+		{#if createdMailboxCreds}
+			<div class="space-y-3.5 text-xs">
+				<p style="color: var(--text-secondary);">
+					Share these one-time secrets securely with the mailbox owner. Neither the plaintext password
+					nor the Recovery Key is ever stored on disk or displayed again.
+				</p>
+
+				{#if createdMailboxCreds.generatedPassword}
+					<div class="space-y-1">
+						<span class="font-semibold">Initial Mailbox Password</span>
+						<div
+							class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-xs"
+							style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+						>
+							<span class="select-all break-all font-semibold">{createdMailboxCreds.generatedPassword}</span>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2 py-1 text-xs shrink-0"
+								onclick={() =>
+									createdMailboxCreds?.generatedPassword &&
+									void copyText(createdMailboxCreds.generatedPassword, 'Mailbox password')}
+							>
+								<Copy size={12} />
+								Copy
+							</button>
+						</div>
+					</div>
+				{/if}
+
+				{#if createdMailboxCreds.recoveryKey}
+					<div
+						class="rounded-xl border p-3.5 space-y-2"
+						style="background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent);"
+					>
+						<p class="font-semibold" style="color: var(--ok);">
+							120-Bit Zero-Access Recovery Key (Save Offline)
+						</p>
+						<p style="color: var(--text-secondary);">
+							If the user forgets their mailbox password, this key is the <strong>only</strong> way to
+							unlock their encrypted emails at <code class="font-mono">/webmail</code>.
+						</p>
+						<div
+							class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-xs"
+							style="background: var(--bg-surface); border-color: var(--border-subtle);"
+						>
+							<span class="select-all break-all font-semibold">{createdMailboxCreds.recoveryKey}</span>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2 py-1 text-xs shrink-0"
+								onclick={() =>
+									createdMailboxCreds?.recoveryKey &&
+									void copyText(createdMailboxCreds.recoveryKey, 'Recovery Key')}
+							>
+								<Copy size={12} />
+								Copy
+							</button>
+						</div>
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			{#if createdMailboxCreds}
+				<a
+					href="/webmail?email={encodeURIComponent(createdMailboxCreds.address)}"
+					class="vp-btn vp-btn-secondary"
+				>
+					<ExternalLink size={13} />
+					Open /webmail
+				</a>
+			{/if}
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary"
+				onclick={() => (createdMailboxCreds = null)}
+			>
+				I Have Saved These Keys
 			</button>
 		{/snippet}
 	</Modal>

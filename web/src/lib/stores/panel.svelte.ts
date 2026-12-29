@@ -2005,7 +2005,7 @@ class PanelStore {
 		this.logActivity(this.activeServerId, 'plugin', `Created mailbox ${address} (${next.quotaGb} GB)`, 'ok');
 		this.persist();
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
-			void createLiveMailMailbox(
+			return createLiveMailMailbox(
 				this.liveApiBase,
 				{
 					localPart: local,
@@ -2015,17 +2015,29 @@ class PanelStore {
 				},
 				this.liveNodeId(targetServerId)
 			).then((res) => {
-				toastStore.push(res.ok ? `Mailbox ${address} created` : 'Mailbox creation failed', {
-					description: res.generatedPassword
-						? `${res.message} · Generated password: ${res.generatedPassword}`
-						: res.message,
+				toastStore.push(res.ok ? `Mailbox ${address} created (Zero-Access)` : 'Mailbox creation failed', {
+					description: res.message,
 					tone: res.ok ? 'ok' : 'danger'
 				});
 				this.syncLiveMail(targetServerId);
+				return {
+					ok: res.ok,
+					address,
+					generatedPassword: res.generatedPassword,
+					recoveryKey: res.recoveryKey,
+					message: res.message
+				};
 			});
-			return;
 		}
 		toastStore.push(`Mailbox ${address} created`, { tone: 'ok' });
+		const mockRecovery = `VPMAIL-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+		return Promise.resolve({
+			ok: true,
+			address,
+			generatedPassword: input.password?.trim() ? null : 'MockPass#2026!Mail',
+			recoveryKey: mockRecovery,
+			message: `Created Zero-Access mailbox ${address}`
+		});
 	}
 
 	toggleMailMailboxStatus(id: string) {

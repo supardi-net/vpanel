@@ -268,6 +268,15 @@ pub struct PluginEngine {
     sidecars: Arc<Mutex<HashMap<String, RunningSidecar>>>,
 }
 
+/// Full HTTP response returned from an isolated plugin sidecar over Unix Domain Socket.
+#[derive(Debug, Clone)]
+pub struct SidecarHttpResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
 impl PluginEngine {
     pub fn init(base_dir: PathBuf) -> Self {
         let registry_dir = base_dir.join("registry");
@@ -765,8 +774,41 @@ impl PluginEngine {
         content_type: Option<&str>,
         body: &[u8],
     ) -> Result<(u16, String, Vec<u8>), PluginError> {
+        let resp = self
+            .proxy_sidecar_request_with_headers(
+                plugin_id,
+                method,
+                path_and_query,
+                content_type,
+                &[],
+                body,
+            )
+            .await?;
+        Ok((resp.status, resp.content_type, resp.body))
+    }
+
+    /// Forwards an HTTP/1.1 request with explicit allowlisted headers (e.g. standalone Webmail
+    /// `Cookie` header) and preserves allowlisted response headers (`Set-Cookie`,
+    /// `Content-Disposition`, `X-Content-Type-Options`, `Cache-Control`).
+    pub async fn proxy_sidecar_request_with_headers(
+        &self,
+        plugin_id: &str,
+        method: &str,
+        path_and_query: &str,
+        content_type: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<SidecarHttpResponse, PluginError> {
         let socket_path = self.ensure_sidecar_running(plugin_id).await?;
-        proxy_unix_socket_http(&socket_path, method, path_and_query, content_type, body).await
+        proxy_unix_socket_http(
+            &socket_path,
+            method,
+            path_and_query,
+            content_type,
+            extra_headers,
+            body,
+        )
+        .await
     }
 
     /// Serves a versioned UI bundle asset (`ui/entry.js`, `ui/style.css`) for an installed release.
@@ -1186,8 +1228,9 @@ async fn proxy_unix_socket_http(
     method: &str,
     path_and_query: &str,
     content_type: Option<&str>,
+    extra_headers: &[(&str, &str)],
     body: &[u8],
-) -> Result<(u16, String, Vec<u8>), PluginError> {
+) -> Result<SidecarHttpResponse, PluginError> {
     let mut stream = UnixStream::connect(socket_path).await.map_err(|e| {
         PluginError::Internal(format!(
             "Failed connecting to plugin IPC socket {}: {e}",
@@ -1207,6 +1250,14 @@ async fn proxy_unix_socket_http(
     );
     if let Some(ct) = content_type {
         req.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    for (name, value) in extra_headers {
+        // Strip CR/LF defensively before serializing HTTP/1.1 IPC headers
+        let clean_name = name.replace(['\r', '\n'], "");
+        let clean_val = value.replace(['\r', '\n'], "");
+        if !clean_name.is_empty() {
+            req.push_str(&format!("{clean_name}: {clean_val}\r\n"));
+        }
     }
     req.push_str("\r\n");
 
@@ -1247,14 +1298,20 @@ async fn proxy_unix_socket_http(
 
     let mut resp_ct = "application/json".to_string();
     let mut is_chunked = false;
+    let mut preserved_headers = Vec::new();
     for line in header_str.lines().skip(1) {
         if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-type") {
-                resp_ct = v.trim().to_string();
-            } else if k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-            {
+            let key_lower = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key_lower == "content-type" {
+                resp_ct = val;
+            } else if key_lower == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 is_chunked = true;
+            } else if matches!(
+                key_lower.as_str(),
+                "set-cookie" | "content-disposition" | "x-content-type-options" | "cache-control"
+            ) {
+                preserved_headers.push((key_lower, val));
             }
         }
     }
@@ -1265,7 +1322,12 @@ async fn proxy_unix_socket_http(
         resp_body
     };
 
-    Ok((status_code, resp_ct, decoded_body))
+    Ok(SidecarHttpResponse {
+        status: status_code,
+        content_type: resp_ct,
+        headers: preserved_headers,
+        body: decoded_body,
+    })
 }
 
 fn decode_chunked_body(input: &[u8]) -> Vec<u8> {

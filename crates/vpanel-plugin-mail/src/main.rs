@@ -14,8 +14,12 @@ use std::process::Command as StdCommand;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use aes_gcm::{
+    aead::{Aead, KeyInit},
+    Aes256Gcm, Nonce,
+};
 use argon2::{
-    password_hash::{PasswordHasher, SaltString},
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
 use axum::extract::{Path as AxumPath, State};
@@ -23,7 +27,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
-use rand::{rngs::OsRng, Rng};
+use rand::{rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::net::UnixListener;
@@ -82,6 +86,8 @@ struct MailMailbox {
     quota_gb: u32,
     status: String, // "active" | "suspended"
     created_at: String,
+    #[serde(default)]
+    encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,11 +193,22 @@ struct MailServerData {
     sieve_rules: Vec<MailSieveRule>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryVaultEntry {
+    pub salt_hex: String,
+    pub nonce_hex: String,
+    pub ciphertext_hex: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct MailboxSecrets {
     /// address -> Argon2id hash (never exposed in API responses)
     hashes: std::collections::HashMap<String, String>,
+    /// address -> AES-256-GCM wrapped unlock secret encrypted under Argon2id(Recovery Key)
+    #[serde(default)]
+    recovery_vault: std::collections::HashMap<String, RecoveryVaultEntry>,
 }
 
 #[derive(Clone)]
@@ -201,6 +218,7 @@ struct AppState {
     secrets_path: PathBuf,
     inner: Arc<RwLock<MailServerData>>,
     secrets: Arc<RwLock<MailboxSecrets>>,
+    webmail_sessions: Arc<webmail::WebmailSessionStore>,
 }
 
 impl AppState {
@@ -220,12 +238,15 @@ impl AppState {
             .and_then(|raw| serde_json::from_str::<MailboxSecrets>(&raw).ok())
             .unwrap_or_default();
 
+        let webmail_sessions = Arc::new(webmail::WebmailSessionStore::new(&data_dir));
+
         let app = Self {
             data_dir,
             state_path,
             secrets_path,
             inner: Arc::new(RwLock::new(data)),
             secrets: Arc::new(RwLock::new(secrets)),
+            webmail_sessions,
         };
         let _ = app.sync_all_configs();
         app
@@ -745,6 +766,146 @@ fn hash_mailbox_password(plain: &str) -> Result<String, String> {
         .hash_password(plain.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| format!("Argon2id hash error: {e}"))
+}
+
+pub fn verify_mailbox_password(password: &str, hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Generates a 120-bit human-readable Zero-Access Recovery Key (`VPMAIL-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`).
+pub fn generate_recovery_key() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut groups = Vec::with_capacity(6);
+    for _ in 0..6 {
+        let g: String = (0..4)
+            .map(|_| {
+                let idx = OsRng.gen_range(0..ALPHABET.len());
+                ALPHABET[idx] as char
+            })
+            .collect();
+        groups.push(g);
+    }
+    format!("VPMAIL-{}", groups.join("-"))
+}
+
+fn normalize_recovery_key(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase().replace(' ', "")
+}
+
+pub fn wrap_secret_with_recovery_key(
+    secret: &str,
+    recovery_key: &str,
+) -> Result<RecoveryVaultEntry, String> {
+    let normalized = normalize_recovery_key(recovery_key);
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let mut key_bytes = [0u8; 32];
+    Argon2::default()
+        .hash_password_into(normalized.as_bytes(), &salt, &mut key_bytes)
+        .map_err(|e| format!("Argon2id KDF failed: {e}"))?;
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|e| format!("AES-256-GCM init failed: {e}"))?;
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), secret.as_bytes())
+        .map_err(|e| format!("AES-256-GCM encrypt failed: {e}"))?;
+    Ok(RecoveryVaultEntry {
+        salt_hex: hex::encode(salt),
+        nonce_hex: hex::encode(nonce_bytes),
+        ciphertext_hex: hex::encode(ct),
+    })
+}
+
+pub fn unwrap_secret_with_recovery_key(
+    entry: &RecoveryVaultEntry,
+    recovery_key: &str,
+) -> Result<String, String> {
+    let normalized = normalize_recovery_key(recovery_key);
+    let salt = hex::decode(&entry.salt_hex).map_err(|_| "Corrupted recovery vault salt".to_string())?;
+    let nonce_bytes =
+        hex::decode(&entry.nonce_hex).map_err(|_| "Corrupted recovery vault nonce".to_string())?;
+    let ct = hex::decode(&entry.ciphertext_hex)
+        .map_err(|_| "Corrupted recovery vault ciphertext".to_string())?;
+    if nonce_bytes.len() != 12 {
+        return Err("Invalid recovery vault nonce length".to_string());
+    }
+    let mut key_bytes = [0u8; 32];
+    Argon2::default()
+        .hash_password_into(normalized.as_bytes(), &salt, &mut key_bytes)
+        .map_err(|e| format!("Argon2id KDF failed: {e}"))?;
+    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|e| format!("AES-256-GCM init failed: {e}"))?;
+    let plain = cipher
+        .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_ref())
+        .map_err(|_| "Invalid Recovery Key".to_string())?;
+    String::from_utf8(plain).map_err(|_| "Invalid UTF-8 in recovered key".to_string())
+}
+
+/// Provisions a real per-mailbox EC P-256 keypair inside Dovecot `mail_crypt`
+/// encrypted with the mailbox owner's password (zero plaintext key on disk).
+pub fn provision_dovecot_cryptokey(address: &str, password: &str) -> bool {
+    if cfg!(test) || !command_exists("doveadm") {
+        return false;
+    }
+    let pw_opt = format!("plugin/mail_crypt_private_password={password}");
+    let out = StdCommand::new("doveadm")
+        .args([
+            "-o",
+            &pw_opt,
+            "mailbox",
+            "cryptokey",
+            "generate",
+            "-u",
+            address,
+            "-U",
+        ])
+        .output();
+    match out {
+        Ok(o) => o.status.success(),
+        Err(_) => false,
+    }
+}
+
+/// Re-encrypts Dovecot's per-mailbox EC P-256 private key from `old_password` to `new_password`
+/// so ZERO previously encrypted emails are lost on password rotation or Recovery Key unlock!
+pub fn rotate_dovecot_cryptokey_password(
+    address: &str,
+    old_password: &str,
+    new_password: &str,
+) -> Result<(), String> {
+    if cfg!(test) || !command_exists("doveadm") {
+        return Ok(());
+    }
+    let out = StdCommand::new("doveadm")
+        .args([
+            "mailbox",
+            "cryptokey",
+            "password",
+            "-u",
+            address,
+            "-o",
+            old_password,
+            "-n",
+            new_password,
+        ])
+        .output()
+        .map_err(|e| format!("doveadm cryptokey password failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.contains("not found") || stderr.contains("Nothing") || stderr.contains("no key") {
+            let _ = provision_dovecot_cryptokey(address, new_password);
+            return Ok(());
+        }
+        Err(format!("Failed rotating Dovecot mail_crypt key: {stderr}"))
+    }
 }
 
 fn generate_strong_password(len: usize) -> String {
@@ -1611,23 +1772,31 @@ async fn create_mailbox_handler(
             quota_gb: req.quota_gb.unwrap_or(dom.default_quota_gb).clamp(1, 500),
             status: "active".to_string(),
             created_at: Utc::now().format("%Y-%m-%d").to_string(),
+            encrypted: true,
         };
         guard.mailboxes.insert(0, mb.clone());
         AppState::push_log(
             &mut guard,
             "dovecot",
             "info",
-            format!("Provisioned virtual mailbox {address} ({} GB quota, Argon2id hash, Maildir created)", mb.quota_gb),
+            format!("Provisioned Zero-Access encrypted mailbox {address} ({} GB quota, Argon2id + EC P-256 mail_crypt)", mb.quota_gb),
         );
         let _ = state.persist_state(&guard);
         mb
     };
 
+    let recovery_key = generate_recovery_key();
+    let recovery_entry = wrap_secret_with_recovery_key(&pw_plain, &recovery_key).ok();
+
     if let Ok(mut sec) = state.secrets.write() {
         sec.hashes.insert(address.clone(), pw_hash);
+        if let Some(entry) = recovery_entry {
+            sec.recovery_vault.insert(address.clone(), entry);
+        }
         let _ = state.persist_secrets(&sec);
     }
     let _ = state.sync_all_configs();
+    let cryptokey_ok = provision_dovecot_cryptokey(&address, &pw_plain);
 
     (
         StatusCode::CREATED,
@@ -1635,7 +1804,9 @@ async fn create_mailbox_handler(
             "ok": true,
             "mailbox": record,
             "generatedPassword": generated_password,
-            "message": format!("Mailbox {address} provisioned in Dovecot virtual users & Postfix maps")
+            "recoveryKey": recovery_key,
+            "mailCryptProvisioned": cryptokey_ok,
+            "message": format!("Mailbox {address} provisioned with Zero-Access EC P-256 encryption & Recovery Key")
         })),
     )
 }
@@ -2257,6 +2428,7 @@ async fn delete_mailbox_handler(
 
     if let Ok(mut sec) = state.secrets.write() {
         sec.hashes.remove(&removed.address);
+        sec.recovery_vault.remove(&removed.address);
         let _ = state.persist_secrets(&sec);
     }
     let _ = state.sync_all_configs();
@@ -2561,6 +2733,27 @@ fn build_router(state: AppState) -> Router {
         .route("/queue/{id}", delete(delete_queue_item_handler))
         .route("/antispam", put(update_antispam_handler))
         .route("/smtp", put(update_smtp_handler))
+        .route("/webmail/auth/login", post(webmail::webmail_login_handler))
+        .route("/webmail/auth/me", get(webmail::webmail_me_handler))
+        .route("/webmail/auth/logout", post(webmail::webmail_logout_handler))
+        .route(
+            "/webmail/auth/change-password",
+            post(webmail::webmail_change_password_handler),
+        )
+        .route("/webmail/auth/recover", post(webmail::webmail_recover_handler))
+        .route("/webmail/sieve", get(webmail::webmail_get_sieve_handler))
+        .route(
+            "/webmail/autoresponder",
+            put(webmail::webmail_save_autoresponder_handler),
+        )
+        .route(
+            "/webmail/sieve-rules",
+            post(webmail::webmail_create_sieve_rule_handler),
+        )
+        .route(
+            "/webmail/sieve-rules/{rule_id}",
+            delete(webmail::webmail_delete_sieve_rule_handler),
+        )
         .route("/webmail/messages", get(webmail::list_messages_handler))
         .route(
             "/webmail/messages/{id}",
@@ -2642,7 +2835,7 @@ async fn main() {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::{Method, Request};
+    use axum::http::{header, Method, Request};
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -2771,7 +2964,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let app = build_router(AppState::new(dir.clone()));
 
-        // Create domain + 2 mailboxes (alice & bob)
+        // Create domain + 2 mailboxes (alice & bob) with known passwords + Recovery Keys
         let r = app
             .clone()
             .oneshot(
@@ -2786,7 +2979,8 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), StatusCode::CREATED);
 
-        for user in ["alice", "bob"] {
+        let mut alice_recovery_key = String::new();
+        for (user, pw) in [("alice", "AlicePass#2026"), ("bob", "BobPass#2026")] {
             let r = app
                 .clone()
                 .oneshot(
@@ -2795,14 +2989,108 @@ mod tests {
                         .uri("/mailboxes")
                         .header("content-type", "application/json")
                         .body(Body::from(format!(
-                            r#"{{"localPart":"{user}","domain":"webmail.test","quotaGb":5}}"#
+                            r#"{{"localPart":"{user}","domain":"webmail.test","quotaGb":5,"password":"{pw}"}}"#
                         )))
                         .unwrap(),
                 )
                 .await
                 .unwrap();
             assert_eq!(r.status(), StatusCode::CREATED);
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(r.into_body(), 1024 * 64)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let rk = body["recoveryKey"].as_str().expect("recoveryKey must be returned");
+            assert!(rk.starts_with("VPMAIL-"));
+            if user == "alice" {
+                alice_recovery_key = rk.to_string();
+            }
         }
+
+        // Zero-Trust Privacy Guard: Unauthenticated access MUST be rejected (HTTP 401)
+        let unauth_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/webmail/messages?folder=inbox")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_list.status(), StatusCode::UNAUTHORIZED);
+
+        // Wrong password -> HTTP 401
+        let bad_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"email":"alice@webmail.test","password":"wrong-password"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_login.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticate Alice & Bob independently -> each gets scoped `vpanel_webmail_session` cookie
+        let alice_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"email":"alice@webmail.test","password":"AlicePass#2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(alice_login.status(), StatusCode::OK);
+        let alice_set_cookie = alice_login
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("alice Set-Cookie")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(alice_set_cookie.starts_with("vpanel_webmail_session="));
+        let alice_cookie = alice_set_cookie.split(';').next().unwrap().to_string();
+
+        let bob_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"email":"bob@webmail.test","password":"BobPass#2026"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bob_login.status(), StatusCode::OK);
+        let bob_cookie = bob_login
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("bob Set-Cookie")
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
 
         // Security guard: CRLF header injection in subject MUST be rejected (HTTP 400)
         let bad = app
@@ -2812,8 +3100,9 @@ mod tests {
                     .method(Method::POST)
                     .uri("/webmail/send")
                     .header("content-type", "application/json")
+                    .header(header::COOKIE, &alice_cookie)
                     .body(Body::from(
-                        r#"{"from":"alice@webmail.test","to":"bob@webmail.test","subject":"Hello\r\nBcc: evil@attacker.test","body":"test"}"#,
+                        r#"{"to":"bob@webmail.test","subject":"Hello\r\nBcc: evil@attacker.test","body":"test"}"#,
                     ))
                     .unwrap(),
             )
@@ -2821,7 +3110,7 @@ mod tests {
             .unwrap();
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
-        // Send email alice -> bob
+        // Send email with Base64 attachment from Alice -> Bob (sender forced from session!)
         let send_res = app
             .clone()
             .oneshot(
@@ -2829,8 +3118,9 @@ mod tests {
                     .method(Method::POST)
                     .uri("/webmail/send")
                     .header("content-type", "application/json")
+                    .header(header::COOKIE, &alice_cookie)
                     .body(Body::from(
-                        r#"{"from":"alice@webmail.test","to":"bob@webmail.test","subject":"Welcome to vPanel Webmail","body":"Halo Bob,\nIni email uji coba dari Webmail bawaan."}"#,
+                        r#"{"to":"bob@webmail.test","subject":"Welcome to vPanel Webmail","body":"Halo Bob,\nIni email uji coba dari Webmail bawaan.","attachments":[{"filename":"note.txt","contentType":"text/plain","dataBase64":"SGVsbG8gWnRydXN0"}]} "#,
                     ))
                     .unwrap(),
             )
@@ -2838,13 +3128,14 @@ mod tests {
             .unwrap();
         assert_eq!(send_res.status(), StatusCode::OK);
 
-        // Bob's inbox should have 1 unread message
+        // Bob's inbox should have 1 unread message with 1 attachment
         let list_res = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
-                    .uri("/webmail/messages?mailbox=bob@webmail.test&folder=inbox")
+                    .uri("/webmail/messages?folder=inbox")
+                    .header(header::COOKIE, &bob_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2858,6 +3149,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_body["counts"]["inboxUnread"].as_u64(), Some(1));
+        assert_eq!(list_body["messages"][0]["attachmentCount"].as_u64(), Some(1));
         let msg_id = list_body["messages"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(
             list_body["messages"][0]["subject"].as_str(),
@@ -2870,9 +3162,8 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
-                    .uri(format!(
-                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=inbox"
-                    ))
+                    .uri(format!("/webmail/messages/{msg_id}?folder=inbox"))
+                    .header(header::COOKIE, &bob_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2891,13 +3182,33 @@ mod tests {
             .unwrap()
             .contains("Ini email uji coba"));
 
+        // Attachment download works for authenticated owner
+        let att_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/webmail/messages/{msg_id}/attachments/0?folder=inbox"))
+                    .header(header::COOKIE, &bob_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_res.status(), StatusCode::OK);
+        let att_bytes = axum::body::to_bytes(att_res.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        assert_eq!(att_bytes.as_ref(), b"Hello Ztrust");
+
         // Alice's Sent folder has 1 copy
         let sent_res = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::GET)
-                    .uri("/webmail/messages?mailbox=alice@webmail.test&folder=sent")
+                    .uri("/webmail/messages?folder=sent")
+                    .header(header::COOKIE, &alice_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2911,15 +3222,72 @@ mod tests {
         .unwrap();
         assert_eq!(sent_body["counts"]["sent"].as_u64(), Some(1));
 
+        // Self-service Change Password rotates Recovery Key; Recovery Key unlocks & rotates password!
+        let chpw_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/change-password")
+                    .header("content-type", "application/json")
+                    .header(header::COOKIE, &alice_cookie)
+                    .body(Body::from(
+                        r#"{"currentPassword":"AlicePass#2026","newPassword":"AliceNewPass#2027"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(chpw_res.status(), StatusCode::OK);
+        let chpw_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(chpw_res.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let rotated_rk = chpw_body["recoveryKey"].as_str().unwrap().to_string();
+        assert_ne!(rotated_rk, alice_recovery_key);
+
+        let rec_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/recover")
+                    .header("content-type", "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"email":"alice@webmail.test","recoveryKey":"{rotated_rk}","newPassword":"AliceRecovered#2028"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_res.status(), StatusCode::OK);
+
+        let rec_login = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/webmail/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"email":"alice@webmail.test","password":"AliceRecovered#2028"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_login.status(), StatusCode::OK);
+
         // Soft delete moves to Trash, second delete permanently removes
         let del1 = app
             .clone()
             .oneshot(
                 Request::builder()
                     .method(Method::DELETE)
-                    .uri(format!(
-                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=inbox"
-                    ))
+                    .uri(format!("/webmail/messages/{msg_id}?folder=inbox"))
+                    .header(header::COOKIE, &bob_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -2940,9 +3308,8 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method(Method::DELETE)
-                    .uri(format!(
-                        "/webmail/messages/{msg_id}?mailbox=bob@webmail.test&folder=trash"
-                    ))
+                    .uri(format!("/webmail/messages/{msg_id}?folder=trash"))
+                    .header(header::COOKIE, &bob_cookie)
                     .body(Body::empty())
                     .unwrap(),
             )

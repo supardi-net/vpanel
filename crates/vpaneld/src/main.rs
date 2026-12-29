@@ -8,7 +8,7 @@ mod routes;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vpanel_core::{AuthManager, ControlPlaneConfig, MetricsCollector};
+use vpanel_core::{AuthManager, ControlPlaneConfig, MetricsCollector, PluginEngine};
 
 use crate::db::ControlPlaneDb;
 use crate::embed::ui_is_compiled;
@@ -45,10 +45,12 @@ async fn main() {
         "ok",
     );
 
+    let plugins = PluginEngine::init(cfg.plugins_dir.clone());
     let admin_app = build_admin_router(
         collector.clone(),
         cfg.files_root.clone(),
         cfg.plugins_dir.clone(),
+        plugins.clone(),
         db.clone(),
         auth,
         cfg.headless,
@@ -77,6 +79,7 @@ async fn main() {
                     collector.clone(),
                     db.clone(),
                     cfg.files_root.clone(),
+                    plugins.clone(),
                 );
                 let portal_listener = TcpListener::bind(portal_addr).await.unwrap_or_else(|e| {
                     panic!("failed to bind customer portal listener on {portal_addr}: {e}")

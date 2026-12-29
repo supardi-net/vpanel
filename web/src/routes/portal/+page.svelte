@@ -445,21 +445,19 @@
 							<Badge tone="neutral">{tenant.mailboxesCount} / {pkg.maxMailboxes}</Badge>
 						</div>
 						<p class="text-xs" style="color: var(--text-secondary);">
-							Open your SnappyMail / Roundcube inbox with 1-click SSO.
+							Zero-Access encrypted Webmail (sign in directly with your mailbox email &amp; password).
 						</p>
-						<button
-							type="button"
-							class="vp-btn vp-btn-primary text-xs"
-							disabled={!pkg.features.webmailSso}
-							onclick={() =>
-								toastStore.push(`Opened SnappyMail SSO for ${tenant.primaryDomain}`, {
-									description: 'Connected via Dovecot IMAP TLS.',
-									tone: 'ok'
-								})}
-						>
-							<ExternalLink size={12} />
-							Open Webmail SSO
-						</button>
+						{#if pkg.features.webmailSso}
+							<a href="/webmail" class="vp-btn vp-btn-primary text-xs">
+								<ExternalLink size={12} />
+								Open Encrypted Webmail
+							</a>
+						{:else}
+							<button type="button" class="vp-btn vp-btn-secondary text-xs" disabled>
+								<Lock size={12} />
+								Webmail Disabled on Plan
+							</button>
+						{/if}
 					</div>
 
 					<div class="vp-card p-5 space-y-3">

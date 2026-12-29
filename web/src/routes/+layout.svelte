@@ -21,7 +21,10 @@
 	let paletteOpen = $state(false);
 
 	const isStandalonePage = $derived(
-		page.url.pathname === '/login' || page.url.pathname.startsWith('/portal')
+		page.url.pathname === '/login' ||
+			page.url.pathname.startsWith('/portal') ||
+			page.url.pathname === '/webmail' ||
+			page.url.pathname.startsWith('/webmail/')
 	);
 
 	$effect(() => {

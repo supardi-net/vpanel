@@ -219,19 +219,28 @@ EOF
   postconf -F '*/*/chroot = n'
 
   # Write Dovecot config pointing directly at vpanel-plugin-mail Argon2id users & Maildirs
+  # with Zero-Access per-mailbox `mail_crypt` (EC P-256 encryption at rest unlocked only by user password)
   cat > /etc/dovecot/conf.d/99-vpanel-sandbox.conf <<EOF
 protocols = imap lmtp
 listen = *
 mail_location = maildir:%h
 mail_uid = vmail
 mail_gid = vmail
+mail_plugins = \$mail_plugins mail_crypt
+mail_attribute_dict = file:%h/dovecot-attributes
 disable_plaintext_auth = no
 auth_mechanisms = plain login
 log_path = /var/log/dovecot.log
 
+plugin {
+  mail_crypt_curve = prime256v1
+  mail_crypt_save_version = 2
+}
+
 passdb {
   driver = passwd-file
   args = username_format=%Lu ${MAIL_DATA_DIR}/dovecot/users
+  override_fields = userdb_mail_crypt_private_password=%w
 }
 
 userdb {

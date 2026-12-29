@@ -26,6 +26,7 @@ pub use metrics::MetricsCollector;
 pub use os_updates::{ApplyOsUpdatesRequest, ApplyOsUpdatesResponse, OsPackageUpdateRecord};
 pub use plugins::{
     PermissionDiff, PluginActionResponse, PluginEngine, PluginError, PluginStatusView,
+    SidecarHttpResponse,
 };
 pub use router::{build_core_api_router, CoreApiState};
 pub use security::{

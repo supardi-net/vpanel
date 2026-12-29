@@ -138,6 +138,10 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await addMailboxDialog.getByLabel('Mailbox username').fill('sales');
 		await addMailboxDialog.getByLabel('Initial Password').fill('Sup3rSecr3t!');
 		await addMailboxDialog.getByRole('button', { name: /Create Mailbox/i }).click();
+		// One-time Zero-Access Recovery Key modal appears after mailbox provisioning
+		const recoveryDialog = page.locator('dialog[open]');
+		await expect(recoveryDialog).toContainText('VPMAIL-');
+		await recoveryDialog.getByRole('button', { name: /I Have Saved These Keys/i }).click();
 		await expect(page.getByRole('rowheader', { name: 'sales@mailtest.id' })).toBeVisible();
 
 		// Verify left-side global Mail Server sub-routes load cleanly
@@ -665,10 +669,15 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByRole('button', { name: /Test CreateAccount/i }).click();
 		await expect(page.getByText(/WHMCS Invoice #4902 Paid/)).toBeVisible();
 
-		// 4. Built-in Webmail inside Mail Server (inbox, DKIM header inspection, compose & send)
+		// 4. Zero-Trust Standalone Encrypted Webmail (/webmail — isolated from Admin sidebar!)
+		await page.goto('/plugins/mail-suite/webmail');
+		await expect(page.getByText('Zero-Trust Mailbox Privacy Lock Active')).toBeVisible();
 		await page.goto('/plugins/mail-suite/domains/vpanel.dev');
 		await page.getByRole('link', { name: /^Webmail$/i }).first().click();
-		await expect(page).toHaveURL(/\/plugins\/mail-suite\/webmail\?mailbox=/);
+		await expect(page).toHaveURL(/\/webmail\?email=/);
+		await expect(page.locator('aside')).toHaveCount(0);
+		await page.getByLabel(/Mailbox Password/i).fill('mailbox-secret-2026');
+		await page.getByRole('button', { name: /Sign In & Unlock Inbox/i }).click();
 		await expect(page.getByText('Welcome to vPanel Built-in Webmail (DKIM Ready)')).toBeVisible();
 		await page.getByText('Welcome to vPanel Built-in Webmail (DKIM Ready)').click();
 		await expect(page.getByText(/DKIM Signed/i)).toBeVisible();
@@ -681,6 +690,12 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await composeDialog.getByLabel(/^Message$/i).fill('Testing real built-in Webmail compose flow.');
 		await composeDialog.getByRole('button', { name: /Send Email/i }).click();
 		await expect(page.getByRole('status').first()).toContainText(/Email sent/i);
+		await page.getByRole('button', { name: /Security & Filters/i }).click();
+		await expect(page.locator('dialog[open]')).toContainText('EC P-256 private key');
+		await page.locator('dialog[open]').getByRole('button', { name: /^Done$/i }).click();
+
+		// Return to Admin dashboard before step 5 Admin Sign Out test
+		await page.goto('/');
 
 		// 5. Admin Username Menu -> Sign Out Confirmation Modal -> /login -> Customer Hosting Login -> Isolated Portal -> Customer Menu Sign Out Confirmation
 		await page.getByRole('button', { name: /Account menu \(supardi\)/i }).click();

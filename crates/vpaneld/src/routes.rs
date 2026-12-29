@@ -1,10 +1,17 @@
 use std::path::PathBuf;
 
-use axum::{routing::get, Json, Router};
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::{any, get},
+    Json, Router,
+};
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
 use vpanel_core::{
-    build_core_api_router, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
-    NodeSettingsStore, PluginEngine, SafeFs, SecurityAuditor, SftpAccountManager,
+    build_core_api_router, ApiMessage, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
+    NodeSettingsStore, PluginEngine, PluginError, SafeFs, SecurityAuditor, SftpAccountManager,
 };
 
 use crate::db::ControlPlaneDb;
@@ -15,10 +22,124 @@ use crate::portal::{
     build_admin_hosting_router, build_customer_portal_api_router, AdminHostingState, PortalState,
 };
 
+/// Standalone Zero-Trust Webmail API router (`/api/webmail/v1/*`) mounted on BOTH
+/// `:8443` (Admin Control Plane) and `:2083` (Customer Hosting Portal).
+///
+/// Security boundary:
+/// - Does NOT accept Admin (`vpanel_session`) or Portal (`vpanel_portal_session`) cookies.
+/// - Strips ALL cookies except `vpanel_webmail_session` before proxying over Unix Domain Socket
+///   to the `mail-suite` sidecar `/webmail/*` endpoints.
+/// - Preserves `Set-Cookie`, `Content-Disposition`, `X-Content-Type-Options`, and `Cache-Control`.
+fn build_standalone_webmail_api_router(plugins: PluginEngine) -> Router {
+    Router::new()
+        .route("/api/webmail/v1/{*rest}", any(standalone_webmail_proxy_handler))
+        .with_state(plugins)
+}
+
+fn extract_webmail_only_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == "vpanel_webmail_session" && !v.trim().is_empty() {
+                return Some(format!("vpanel_webmail_session={}", v.trim()));
+            }
+        }
+    }
+    None
+}
+
+async fn standalone_webmail_proxy_handler(
+    State(plugins): State<PluginEngine>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path(rest): Path<String>,
+    body: Bytes,
+) -> Response {
+    let clean_rest = rest.trim_start_matches('/');
+    if clean_rest.contains("..") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "Invalid webmail API path".to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    let mut path_and_query = format!("/webmail/{clean_rest}");
+    if let Some(q) = uri.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let webmail_cookie = extract_webmail_only_cookie(&headers);
+    let mut extra_headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(ref c) = webmail_cookie {
+        extra_headers.push(("Cookie", c.as_str()));
+    }
+
+    match plugins
+        .proxy_sidecar_request_with_headers(
+            "mail-suite",
+            method.as_str(),
+            &path_and_query,
+            ct,
+            &extra_headers,
+            &body,
+        )
+        .await
+    {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut out = (status, resp.body).into_response();
+            if let Ok(val) = HeaderValue::from_str(&resp.content_type) {
+                out.headers_mut().insert(header::CONTENT_TYPE, val);
+            }
+            for (k, v) in resp.headers {
+                if let (Ok(hn), Ok(hv)) = (
+                    HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(&v),
+                ) {
+                    out.headers_mut().append(hn, hv);
+                }
+            }
+            out
+        }
+        Err(PluginError::NotFound(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiMessage {
+                ok: false,
+                message: "Mail Server Suite plugin is not installed on this server.".to_string(),
+            }),
+        )
+            .into_response(),
+        Err(PluginError::BadRequest(message)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Webmail service unavailable: {err}"),
+            }),
+        )
+            .into_response(),
+    }
+}
+
 pub fn build_admin_router(
     collector: MetricsCollector,
     files_root: PathBuf,
     plugins_dir: PathBuf,
+    plugins: PluginEngine,
     db: ControlPlaneDb,
     auth: AuthManager,
     headless: bool,
@@ -27,7 +148,6 @@ pub fn build_admin_router(
     let security = SecurityAuditor::new(&plugins_dir, auth.totp_enabled());
     let settings = NodeSettingsStore::new(&plugins_dir);
     let sftp_accounts = SftpAccountManager::new(&plugins_dir);
-    let plugins = PluginEngine::init(plugins_dir);
     let state = CoreApiState {
         collector: collector.clone(),
         safe_fs: SafeFs::new(files_root.clone()),
@@ -48,7 +168,7 @@ pub fn build_admin_router(
     };
 
     let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
-    let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins));
+    let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins.clone()));
     let admin_hosting_router = build_admin_hosting_router(AdminHostingState {
         db: db.clone(),
         auth: auth.clone(),
@@ -59,12 +179,14 @@ pub fn build_admin_router(
         collector,
         files_root,
     });
+    let webmail_api_router = build_standalone_webmail_api_router(plugins);
 
     let mut router = build_core_api_router(state)
         .merge(fleet_router)
         .merge(ops_router)
         .merge(admin_hosting_router)
-        .merge(portal_api_router);
+        .merge(portal_api_router)
+        .merge(webmail_api_router);
     if ui_active {
         let fallback_auth = auth.clone();
         router = router.fallback(move |headers, uri| {
@@ -82,6 +204,7 @@ pub fn build_customer_portal_router(
     collector: MetricsCollector,
     db: ControlPlaneDb,
     files_root: PathBuf,
+    plugins: PluginEngine,
 ) -> Router {
     let summary = collector.summary();
     let version = env!("CARGO_PKG_VERSION").to_string();
@@ -94,6 +217,7 @@ pub fn build_customer_portal_router(
         collector,
         files_root,
     });
+    let webmail_api = build_standalone_webmail_api_router(plugins);
 
     Router::new()
         .route(
@@ -116,6 +240,7 @@ pub fn build_customer_portal_router(
             }),
         )
         .merge(portal_api)
+        .merge(webmail_api)
         .fallback(customer_portal_fallback)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
@@ -135,11 +260,13 @@ mod tests {
         let collector = MetricsCollector::new("Test", "0.3.0-test");
         let auth = AuthManager::new("supardi", "test-pass", None, true);
         let plugins_dir = std::env::temp_dir().join("vpanel-routes-test-plugins");
+        let plugins = PluginEngine::init(plugins_dir.clone());
         let db = ControlPlaneDb::open_in_memory().unwrap();
         let app = build_admin_router(
             collector,
             std::env::temp_dir(),
             plugins_dir.clone(),
+            plugins,
             db,
             auth,
             false,
@@ -308,7 +435,9 @@ mod tests {
         let collector = MetricsCollector::new("Test", "0.4.0-test");
         let db = ControlPlaneDb::open_in_memory().unwrap();
         let files_root = std::env::temp_dir().join("vpanel-portal-test-files");
-        let app = build_customer_portal_router(collector, db.clone(), files_root.clone());
+        let portal_plugins_dir = std::env::temp_dir().join("vpanel-portal-test-plugins");
+        let portal_plugins = PluginEngine::init(portal_plugins_dir.clone());
+        let app = build_customer_portal_router(collector, db.clone(), files_root.clone(), portal_plugins);
 
         // 1. Root redirects to /portal/login, Admin APIs remain 100% 404 isolated
         let root_res = app
@@ -418,5 +547,6 @@ mod tests {
         assert_eq!(logout_res.status(), StatusCode::OK);
 
         let _ = std::fs::remove_dir_all(&files_root);
+        let _ = std::fs::remove_dir_all(&portal_plugins_dir);
     }
 }

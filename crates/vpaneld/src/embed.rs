@@ -63,7 +63,11 @@ pub async fn admin_spa_fallback(
     }
 
     // Enforce server-side redirect to /login for unauthenticated Admin HTML requests
-    let is_public_page = path == "/login" || path == "/portal" || path.starts_with("/portal/");
+    let is_public_page = path == "/login"
+        || path == "/portal"
+        || path.starts_with("/portal/")
+        || path == "/webmail"
+        || path.starts_with("/webmail/");
     if auth.require_auth() && !is_public_page {
         let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
         if auth.verify_cookie_header(cookie).is_none() {
@@ -101,7 +105,11 @@ pub async fn customer_portal_fallback(uri: Uri) -> Response {
         }
     }
 
-    if path == "/portal" || path.starts_with("/portal/") {
+    if path == "/portal"
+        || path.starts_with("/portal/")
+        || path == "/webmail"
+        || path.starts_with("/webmail/")
+    {
         if let Some(index) = serve_asset("index.html") {
             return index;
         }

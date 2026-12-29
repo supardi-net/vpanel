@@ -3147,7 +3147,13 @@ export async function createLiveMailMailbox(
 	base: string,
 	payload: { localPart: string; domain: string; quotaGb: number; password?: string },
 	nodeId?: string
-): Promise<{ ok: boolean; generatedPassword?: string | null; message: string }> {
+): Promise<{
+	ok: boolean;
+	generatedPassword?: string | null;
+	recoveryKey?: string | null;
+	encrypted?: boolean;
+	message: string;
+}> {
 	try {
 		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/mailboxes`, {
 			method: 'POST',
@@ -3158,11 +3164,15 @@ export async function createLiveMailMailbox(
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			generatedPassword?: string | null;
+			recoveryKey?: string | null;
+			encrypted?: boolean;
 			message?: string;
 		};
 		return {
 			ok: res.ok && data.ok === true,
 			generatedPassword: data.generatedPassword,
+			recoveryKey: data.recoveryKey,
+			encrypted: data.encrypted,
 			message: data.message ?? (res.ok ? 'Mailbox created' : `Create failed (HTTP ${res.status})`)
 		};
 	} catch {
@@ -3379,28 +3389,254 @@ export interface WebmailMessageDetail {
 	sizeBytes: number;
 }
 
-export async function fetchLiveWebmailMessages(
+export interface WebmailSessionMe {
+	authenticated: boolean;
+	mailbox?: string;
+	domain?: string;
+	encrypted?: boolean;
+	quotaGb?: number;
+	usedMb?: number;
+}
+
+export async function fetchLiveWebmailMe(base: string): Promise<WebmailSessionMe | null> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/me`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as WebmailSessionMe;
+	} catch {
+		return null;
+	}
+}
+
+export async function loginLiveWebmail(
 	base: string,
-	mailbox: string,
-	folder: WebmailFolder,
-	query = '',
-	nodeId?: string
+	payload: { email: string; password: string }
 ): Promise<{
 	ok: boolean;
+	mailbox?: string;
+	domain?: string;
+	encrypted?: boolean;
+	message: string;
+}> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/login`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			mailbox?: string;
+			domain?: string;
+			encrypted?: boolean;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			mailbox: data.mailbox,
+			domain: data.domain,
+			encrypted: data.encrypted,
+			message: data.message ?? (res.ok ? 'Signed in to Webmail' : `Sign-in failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach standalone Webmail service' };
+	}
+}
+
+export async function logoutLiveWebmail(base: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/logout`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function changeLiveWebmailPassword(
+	base: string,
+	payload: { currentPassword: string; newPassword: string }
+): Promise<{ ok: boolean; recoveryKey?: string; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/change-password`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			recoveryKey?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			recoveryKey: data.recoveryKey,
+			message: data.message ?? (res.ok ? 'Password rotated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error changing mailbox password' };
+	}
+}
+
+export async function recoverLiveWebmailWithKey(
+	base: string,
+	payload: { email: string; recoveryKey: string; newPassword: string }
+): Promise<{ ok: boolean; recoveryKey?: string; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/auth/recover`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			recoveryKey?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			recoveryKey: data.recoveryKey,
+			message: data.message ?? (res.ok ? 'Vault recovered' : `Recovery failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error recovering encrypted mailbox' };
+	}
+}
+
+export async function fetchLiveWebmailSieve(base: string): Promise<{
+	ok: boolean;
+	autoResponder?: LiveMailAutoResponder;
+	rules: LiveMailSieveRule[];
+}> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/sieve`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			autoResponder?: LiveMailAutoResponder;
+			rules?: LiveMailSieveRule[];
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			autoResponder: data.autoResponder,
+			rules: data.rules ?? []
+		};
+	} catch {
+		return { ok: false, rules: [] };
+	}
+}
+
+export async function saveLiveWebmailAutoResponder(
+	base: string,
+	payload: {
+		enabled: boolean;
+		subject: string;
+		body: string;
+		startDate?: string;
+		endDate?: string;
+	}
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/autoresponder`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Saved Out-of-Office settings' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving Out-of-Office settings' };
+	}
+}
+
+export async function createLiveWebmailSieveRule(
+	base: string,
+	payload: {
+		name: string;
+		matchField: LiveMailSieveRule['matchField'];
+		matchValue: string;
+		action: LiveMailSieveRule['action'];
+		target?: string;
+	}
+): Promise<{ ok: boolean; rule?: LiveMailSieveRule; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/sieve-rules`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			rule?: LiveMailSieveRule;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			rule: data.rule,
+			message: data.message ?? (res.ok ? 'Filter rule added' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding filter rule' };
+	}
+}
+
+export async function deleteLiveWebmailSieveRule(
+	base: string,
+	ruleId: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/webmail/v1/sieve-rules/${encodeURIComponent(ruleId)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Filter rule removed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing filter rule' };
+	}
+}
+
+export async function fetchLiveWebmailMessages(
+	base: string,
+	folder: WebmailFolder,
+	query = ''
+): Promise<{
+	ok: boolean;
+	unauthorized?: boolean;
 	counts?: WebmailFolderCounts;
 	messages?: WebmailMessageSummary[];
 	message?: string;
 }> {
 	try {
-		const params = new URLSearchParams({ mailbox, folder });
+		const params = new URLSearchParams({ folder });
 		if (query.trim()) params.set('q', query.trim());
-		const res = await fetch(
-			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages?${params.toString()}`,
-			{
-				headers: { Accept: 'application/json' },
-				credentials: 'include'
-			}
-		);
+		const res = await fetch(`${base}/api/webmail/v1/messages?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (res.status === 401) {
+			return { ok: false, unauthorized: true, message: 'Webmail session expired' };
+		}
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			counts?: WebmailFolderCounts;
@@ -3414,31 +3650,33 @@ export async function fetchLiveWebmailMessages(
 			message: data.message
 		};
 	} catch {
-		return { ok: false, message: 'Could not reach vpanel-plugin-mail Webmail service' };
+		return { ok: false, message: 'Could not reach standalone Webmail service' };
 	}
 }
 
 export async function fetchLiveWebmailMessage(
 	base: string,
 	id: string,
-	mailbox: string,
-	folder: WebmailFolder,
-	nodeId?: string
+	folder: WebmailFolder
 ): Promise<{
 	ok: boolean;
+	unauthorized?: boolean;
 	counts?: WebmailFolderCounts;
 	message?: WebmailMessageDetail;
 	error?: string;
 }> {
 	try {
-		const params = new URLSearchParams({ mailbox, folder });
+		const params = new URLSearchParams({ folder });
 		const res = await fetch(
-			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}?${params.toString()}`,
+			`${base}/api/webmail/v1/messages/${encodeURIComponent(id)}?${params.toString()}`,
 			{
 				headers: { Accept: 'application/json' },
 				credentials: 'include'
 			}
 		);
+		if (res.status === 401) {
+			return { ok: false, unauthorized: true, error: 'Webmail session expired' };
+		}
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			counts?: WebmailFolderCounts;
@@ -3459,31 +3697,30 @@ export async function fetchLiveWebmailMessage(
 export async function sendLiveWebmailMessage(
 	base: string,
 	payload: {
-		from: string;
 		to: string;
 		cc?: string;
 		subject: string;
 		body: string;
 		inReplyTo?: string;
 		attachments?: { filename: string; contentType: string; dataBase64: string }[];
-	},
-	nodeId?: string
+	}
 ): Promise<{
 	ok: boolean;
+	unauthorized?: boolean;
 	deliveryMode?: string;
 	counts?: WebmailFolderCounts;
 	message: string;
 }> {
 	try {
-		const res = await fetch(
-			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/send`,
-			{
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-				credentials: 'include',
-				body: JSON.stringify(payload)
-			}
-		);
+		const res = await fetch(`${base}/api/webmail/v1/send`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		if (res.status === 401) {
+			return { ok: false, unauthorized: true, message: 'Webmail session expired' };
+		}
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			deliveryMode?: string;
@@ -3504,21 +3741,16 @@ export async function sendLiveWebmailMessage(
 export async function markLiveWebmailRead(
 	base: string,
 	id: string,
-	mailbox: string,
 	folder: WebmailFolder,
-	unread: boolean,
-	nodeId?: string
+	unread: boolean
 ): Promise<{ ok: boolean; counts?: WebmailFolderCounts }> {
 	try {
-		const res = await fetch(
-			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}/read`,
-			{
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-				credentials: 'include',
-				body: JSON.stringify({ mailbox, folder, unread })
-			}
-		);
+		const res = await fetch(`${base}/api/webmail/v1/messages/${encodeURIComponent(id)}/read`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ folder, unread })
+		});
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			counts?: WebmailFolderCounts;
@@ -3532,14 +3764,12 @@ export async function markLiveWebmailRead(
 export async function deleteLiveWebmailMessage(
 	base: string,
 	id: string,
-	mailbox: string,
-	folder: WebmailFolder,
-	nodeId?: string
+	folder: WebmailFolder
 ): Promise<{ ok: boolean; counts?: WebmailFolderCounts; message: string }> {
 	try {
-		const params = new URLSearchParams({ mailbox, folder });
+		const params = new URLSearchParams({ folder });
 		const res = await fetch(
-			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(id)}?${params.toString()}`,
+			`${base}/api/webmail/v1/messages/${encodeURIComponent(id)}?${params.toString()}`,
 			{
 				method: 'DELETE',
 				headers: { Accept: 'application/json' },
@@ -4267,12 +4497,10 @@ export function webmailAttachmentDownloadUrl(
 	base: string,
 	messageId: string,
 	attachmentIndex: number,
-	mailbox: string,
-	folder: WebmailFolder,
-	nodeId?: string
+	folder: WebmailFolder
 ): string {
-	const params = new URLSearchParams({ mailbox, folder });
-	return `${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/webmail/messages/${encodeURIComponent(messageId)}/attachments/${attachmentIndex}?${params.toString()}`;
+	const params = new URLSearchParams({ folder });
+	return `${base}/api/webmail/v1/messages/${encodeURIComponent(messageId)}/attachments/${attachmentIndex}?${params.toString()}`;
 }
 
 export interface LiveMailAutoResponder {
