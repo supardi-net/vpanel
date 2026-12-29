@@ -17,17 +17,46 @@
 	} from '@lucide/svelte';
 
 	let addOpen = $state(false);
+	let installing = $state(false);
 	let domain = $state('');
 	let siteType = $state<PhpWpSite['type']>('wordpress');
-	let phpVersion = $state<PhpWpSite['phpVersion']>('8.3');
-	let cacheMode = $state<PhpWpSite['cacheMode']>('lscache');
+	let phpVersion = $state<PhpWpSite['phpVersion']>('8.2');
+	let cacheMode = $state<PhpWpSite['cacheMode']>('fastcgi-cache');
+	let provisionedCreds = $state<{
+		domain: string;
+		installerMode?: string;
+		dbName?: string;
+		dbUser?: string;
+		dbPassword?: string;
+	} | null>(null);
 
-	function handleInstall(e: SubmitEvent) {
+	async function handleInstall(e: SubmitEvent) {
 		e.preventDefault();
-		if (!domain.trim()) return;
-		panelStore.installPhpWpSite({ domain, type: siteType, phpVersion, cacheMode });
-		domain = '';
-		addOpen = false;
+		if (!domain.trim() || installing) return;
+		installing = true;
+		try {
+			const res = await panelStore.installPhpWpSite({
+				domain,
+				type: siteType,
+				phpVersion,
+				cacheMode
+			});
+			if (res?.ok) {
+				if (res.dbProvisioned && res.dbPassword) {
+					provisionedCreds = {
+						domain: res.site?.domain ?? domain.trim(),
+						installerMode: res.installerMode,
+						dbName: res.dbName,
+						dbUser: res.dbUser,
+						dbPassword: res.dbPassword
+					};
+				}
+				domain = '';
+				addOpen = false;
+			}
+		} finally {
+			installing = false;
+		}
 	}
 
 	function wpAdminSso(site: PhpWpSite) {
@@ -61,12 +90,55 @@
 	</div>
 
 	<div class="space-y-3">
+		{#if provisionedCreds}
+			<div
+				class="vp-card flex flex-col justify-between gap-3 border p-4 sm:flex-row sm:items-center"
+				style="border-color: color-mix(in srgb, var(--ok) 45%, var(--border-subtle)); background: var(--ok-soft);"
+			>
+				<div class="space-y-1 text-xs">
+					<p class="font-semibold" style="color: var(--ok);">
+						Provisioned {provisionedCreds.domain} ({provisionedCreds.installerMode ?? 'live'})
+					</p>
+					<p class="font-mono text-[11px]" style="color: var(--text-primary);">
+						MariaDB: <strong>{provisionedCreds.dbName}</strong> · User:
+						<strong>{provisionedCreds.dbUser}</strong> · Password:
+						<strong>{provisionedCreds.dbPassword}</strong>
+					</p>
+				</div>
+				<div class="flex items-center gap-2 shrink-0">
+					<a
+						href={`https://${provisionedCreds.domain}`}
+						target="_blank"
+						rel="noreferrer"
+						class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+					>
+						<ExternalLink size={12} />
+						Open Site
+					</a>
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+						onclick={() => (provisionedCreds = null)}
+					>
+						Dismiss
+					</button>
+				</div>
+			</div>
+		{/if}
 		{#each panelStore.phpWp.sites as site (site.id)}
 			<article class="vp-card p-4 space-y-3">
 				<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 					<div class="space-y-1">
 						<div class="flex flex-wrap items-center gap-2">
-							<span class="font-mono text-sm font-semibold">{site.domain}</span>
+							<a
+								href={`https://${site.domain}`}
+								target="_blank"
+								rel="noreferrer"
+								class="inline-flex items-center gap-1 font-mono text-sm font-semibold hover:underline"
+							>
+								{site.domain}
+								<ExternalLink size={12} style="color: var(--text-muted);" />
+							</a>
 							<Badge tone="accent">
 								{site.type === 'wordpress' ? `WordPress ${site.wpVersion}` : site.type.toUpperCase()}
 							</Badge>
@@ -154,6 +226,18 @@
 					</div>
 				</div>
 			</article>
+		{:else}
+			<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+				<Globe size={28} style="color: var(--accent);" />
+				<p class="mt-3 text-sm font-semibold">No WordPress or PHP apps yet</p>
+				<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+					Deploy WordPress Core or Laravel in 1 click with automatic MariaDB provisioning, PHP-FPM, TLS 1.3, and WP hardening.
+				</p>
+				<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (addOpen = true)}>
+					<Plus size={14} />
+					Install First App
+				</button>
+			</div>
 		{/each}
 	</div>
 </div>
@@ -216,12 +300,22 @@
 		</div>
 	</form>
 	{#snippet footer()}
-		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addOpen = false)}>
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			disabled={installing}
+			onclick={() => (addOpen = false)}
+		>
 			Cancel
 		</button>
-		<button type="submit" form="install-wp-form" class="vp-btn vp-btn-primary">
-			<Plus size={14} />
-			Install Site
+		<button type="submit" form="install-wp-form" class="vp-btn vp-btn-primary" disabled={installing}>
+			{#if installing}
+				<RefreshCw size={14} class="animate-spin" />
+				Installing…
+			{:else}
+				<Plus size={14} />
+				Install Site
+			{/if}
 		</button>
 	{/snippet}
 </Modal>

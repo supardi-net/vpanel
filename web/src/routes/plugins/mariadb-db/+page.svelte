@@ -40,6 +40,19 @@
 		</button>
 	</div>
 
+	{#if panelStore.mariadb.databases.length === 0}
+		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+			<Database size={28} style="color: var(--accent);" />
+			<p class="mt-3 text-sm font-semibold">No MariaDB databases yet</p>
+			<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+				Create an isolated <code class="font-mono">utf8mb4</code> schema with a least-privilege application user bound to <code class="font-mono">127.0.0.1</code>.
+			</p>
+			<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (addOpen = true)}>
+				<Plus size={14} />
+				Create First Database
+			</button>
+		</div>
+	{:else}
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div tabindex="0" role="region" aria-label="MariaDB databases" class="vp-table-wrapper">
 		<table class="vp-table">
@@ -115,6 +128,7 @@
 			</tbody>
 		</table>
 	</div>
+	{/if}
 </div>
 
 <!-- Create Database Modal -->

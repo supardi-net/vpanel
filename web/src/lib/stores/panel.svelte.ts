@@ -5514,44 +5514,56 @@ class PanelStore {
 
 	// ==================== PHP & WORDPRESS TOOLKIT ====================
 
-	installPhpWpSite(input: {
+	async installPhpWpSite(input: {
 		domain: string;
 		type: PhpWpSite['type'];
 		phpVersion: PhpWpSite['phpVersion'];
 		cacheMode: PhpWpSite['cacheMode'];
-	}) {
+	}): Promise<{
+		ok: boolean;
+		site?: PhpWpSite;
+		installerMode?: string;
+		dbProvisioned?: boolean;
+		dbName?: string;
+		dbUser?: string;
+		dbPassword?: string;
+		message?: string;
+	} | undefined> {
 		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-		if (!clean) return;
+		if (!clean) return undefined;
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
 			const serverId = this.activeServerId;
 			const base = this.liveApiBase;
 			const nodeId = this.liveNodeId(serverId);
-			void createLivePhpWpSite(base, { ...input, domain: clean }, nodeId).then(async (res) => {
-				if (!res.ok) {
-					toastStore.push('Failed to deploy PHP/WordPress site', {
-						description: res.message,
-						tone: 'danger'
-					});
-					return;
-				}
-				const fresh = await fetchLivePhpWpState(base, nodeId);
-				if (fresh) {
-					this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
-				}
-				this.logActivity(
-					serverId,
-					'plugin',
-					`Installed ${input.type === 'wordpress' ? 'WordPress 6.7' : input.type} on ${clean} (PHP ${input.phpVersion})`,
-					'ok'
-				);
-				toastStore.push(`${clean} deployed with PHP ${input.phpVersion}`, {
+			const res = await createLivePhpWpSite(base, { ...input, domain: clean }, nodeId);
+			if (!res.ok) {
+				toastStore.push('Failed to deploy PHP/WordPress site', {
 					description: res.message,
-					tone: 'ok'
+					tone: 'danger'
 				});
+				return { ok: false, message: res.message };
+			}
+			const fresh = await fetchLivePhpWpState(base, nodeId);
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, phpWp: fresh }));
+			}
+			if (res.dbProvisioned) {
+				void this.ensurePluginData('mariadb-db', { serverId, force: true });
+			}
+			this.logActivity(
+				serverId,
+				'plugin',
+				`Installed ${input.type === 'wordpress' ? 'WordPress' : input.type} on ${clean} (PHP ${input.phpVersion})`,
+				'ok'
+			);
+			toastStore.push(`${clean} deployed (${res.installerMode ?? `PHP ${input.phpVersion}`})`, {
+				description: res.message,
+				tone: 'ok'
 			});
-			return;
+			return res;
 		}
-		const dbName = `wp_${clean.replace(/[^a-z0-9]/g, '_').slice(0, 18)}`;
+		const dbPrefix = input.type === 'laravel' ? 'lv' : 'wp';
+		const dbName = `${dbPrefix}_${clean.replace(/[^a-z0-9]/g, '_').slice(0, 18)}`;
 		const site: PhpWpSite = {
 			id: `wps-${Date.now()}`,
 			domain: clean,
@@ -5584,7 +5596,7 @@ class PanelStore {
 			description: `Auto-SSL, ${input.cacheMode}, and WP hardening enabled.`,
 			tone: 'ok'
 		});
-		return site;
+		return { ok: true, site };
 	}
 
 	updatePhpWpSite(id: string, patch: Partial<PhpWpSite>) {

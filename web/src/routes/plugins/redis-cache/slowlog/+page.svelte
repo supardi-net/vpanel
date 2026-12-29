@@ -22,6 +22,15 @@
 
 	<div class="vp-card overflow-hidden">
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		{#if entries.length === 0}
+			<div class="flex flex-col items-center justify-center p-10 text-center">
+				<Clock size={24} style="color: var(--ok);" />
+				<p class="mt-2.5 text-sm font-semibold">No slow Redis commands recorded</p>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Commands exceeding 10 ms will automatically appear here.
+				</p>
+			</div>
+		{:else}
 		<div class="vp-table-wrapper" role="region" aria-label="Redis Slowlog" tabindex="0">
 			<table class="vp-table">
 				<thead>
@@ -55,5 +64,6 @@
 				</tbody>
 			</table>
 		</div>
+		{/if}
 	</div>
 </div>

@@ -63,11 +63,13 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     bind9 \
     bind9-dnsutils \
     ca-certificates \
+    composer \
     cron \
     curl \
     dovecot-imapd \
     dovecot-lmtpd \
     fail2ban \
+    git \
     iproute2 \
     mariadb-client \
     mariadb-server \
@@ -76,12 +78,15 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     opendkim \
     opendkim-tools \
     openssl \
+    php-bcmath \
     php-cli \
     php-curl \
     php-fpm \
     php-gd \
+    php-intl \
     php-mbstring \
     php-mysql \
+    php-sqlite3 \
     php-xml \
     php-zip \
     postfix \
@@ -92,6 +97,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     restic \
     rspamd \
     ufw \
+    unzip \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default \
     && groupadd -g 5000 vmail \

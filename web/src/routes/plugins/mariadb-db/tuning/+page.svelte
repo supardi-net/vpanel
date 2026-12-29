@@ -120,6 +120,15 @@
 		<div class="border-b px-5 py-3.5" style="border-color: var(--border-subtle);">
 			<h3 class="text-sm font-semibold">Slow Query Inspector (&gt; 1.0s)</h3>
 		</div>
+		{#if mdb.slowQueries.length === 0}
+			<div class="flex flex-col items-center justify-center p-10 text-center">
+				<Clock size={24} style="color: var(--ok);" />
+				<p class="mt-2.5 text-sm font-semibold">No slow queries recorded</p>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Queries slower than 1.0s will automatically appear here for inspection.
+				</p>
+			</div>
+		{:else}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div tabindex="0" role="region" aria-label="MariaDB slow queries" class="vp-table-wrapper">
 			<table class="vp-table">
@@ -152,5 +161,6 @@
 				</tbody>
 			</table>
 		</div>
+		{/if}
 	</section>
 </div>

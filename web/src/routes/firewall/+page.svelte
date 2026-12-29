@@ -138,6 +138,19 @@
 		{/each}
 	</div>
 
+	{#if !panelStore.isSectionLoading('firewall') && panelStore.firewallRules.length === 0}
+		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+			<Shield size={28} style="color: var(--accent);" />
+			<p class="mt-3 text-sm font-semibold">No firewall rules configured yet</p>
+			<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+				Add custom port rules or use a quick preset above to control inbound and outbound traffic.
+			</p>
+			<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (addOpen = true)}>
+				<Plus size={14} />
+				{t('firewall.addRule')}
+			</button>
+		</div>
+	{:else}
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div tabindex="0" role="region" aria-label={t('firewall.title')} class="vp-table-wrapper">
 		<table class="vp-table">
@@ -245,6 +258,7 @@
 			</tbody>
 		</table>
 	</div>
+	{/if}
 </div>
 
 <Modal open={addOpen} title={t('firewall.modalTitle')} onclose={() => (addOpen = false)}>

@@ -192,18 +192,19 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		).toBe(1);
 	});
 
-	it('provisions cPanel/CyberPanel hosting plugins: MariaDB, WordPress/PHP, and Multi-Tenant WHM accounts', () => {
+	it('provisions cPanel/CyberPanel hosting plugins: MariaDB, WordPress/PHP, and Multi-Tenant WHM accounts', async () => {
 		panelStore.selectServer('srv-full-04');
 
 		panelStore.addMariaDbDatabase({ name: 'wp_demo', username: 'wp_demo_u' });
 		expect(panelStore.mariadb.databases.some((d) => d.name === 'wp_demo')).toBe(true);
 
-		const site = panelStore.installPhpWpSite({
+		const installed = await panelStore.installPhpWpSite({
 			domain: 'demo.brand.id',
 			type: 'wordpress',
 			phpVersion: '8.4',
 			cacheMode: 'lscache'
 		});
+		const site = installed?.site;
 		expect(site?.domain).toBe('demo.brand.id');
 		panelStore.createWpStaging(site!.id);
 		expect(panelStore.phpWp.sites.find((s) => s.id === site!.id)?.stagingDomain).toBe(

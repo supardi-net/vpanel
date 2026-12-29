@@ -6,6 +6,7 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -137,67 +138,250 @@ impl AppState {
         self.sites_root.join(domain)
     }
 
-    fn scaffold_site_files(&self, site: &PhpWpSite, domain: &str) -> Result<PathBuf, String> {
+    fn scaffold_site_files(&self, site: &PhpWpSite, domain: &str) -> Result<ProvisionOutcome, String> {
         let root = self.site_dir(domain);
-        let doc_root = if site.site_type == "laravel" {
-            root.join("public")
+        let db_user = format!(
+            "{}_u",
+            site.database_name.chars().take(28).collect::<String>()
+        );
+        let db_password = generate_secret(20);
+        let db_provisioned = if site.site_type == "wordpress" || site.site_type == "laravel" {
+            provision_mariadb_database(&site.database_name, &db_user, &db_password)
         } else {
-            root.clone()
+            false
         };
-        fs::create_dir_all(&doc_root)
-            .map_err(|e| format!("Failed creating site directory {}: {e}", doc_root.display()))?;
+
+        let mut installer_mode = "starter".to_string();
+        let mut installer_note: Option<String> = None;
 
         if site.site_type == "wordpress" {
-            let uploads = root.join("wp-content").join("uploads");
-            let _ = fs::create_dir_all(&uploads);
+            let mut extracted_core = false;
+            if !cfg!(test) && command_exists("curl") && command_exists("tar") {
+                match self.download_and_extract_wordpress(&root) {
+                    Ok(()) => {
+                        extracted_core = true;
+                        installer_mode = "wordpress-core".to_string();
+                    }
+                    Err(err) => {
+                        installer_note = Some(format!(
+                            "Offline/download fallback ({err}); starter scaffold created"
+                        ));
+                    }
+                }
+            }
+            let doc_root = root.clone();
+            fs::create_dir_all(&doc_root)
+                .map_err(|e| format!("Failed creating site directory {}: {e}", doc_root.display()))?;
+            let _ = fs::create_dir_all(root.join("wp-content").join("uploads"));
+
             let wp_config = root.join("wp-config.php");
-            let wp_cfg_body = format!(
-                "<?php\n\
-                 // Managed by vpanel-plugin-php v{PLUGIN_VERSION}\n\
-                 define('DB_NAME', '{}');\n\
-                 define('DB_HOST', '127.0.0.1');\n\
-                 define('DISALLOW_FILE_EDIT', {});\n\
-                 define('WP_AUTO_UPDATE_CORE', {});\n",
-                site.database_name,
-                if site.hardened.file_edit_disabled { "true" } else { "false" },
-                if site.hardened.auto_security_updates { "true" } else { "false" }
-            );
-            let _ = fs::write(&wp_config, wp_cfg_body);
+            let wp_cfg_body = render_wp_config(site, &db_user, &db_password);
+            fs::write(&wp_config, wp_cfg_body)
+                .map_err(|e| format!("Failed writing wp-config.php: {e}"))?;
             let _ = fs::set_permissions(&wp_config, fs::Permissions::from_mode(0o640));
+
+            if !extracted_core && !doc_root.join("index.php").exists() {
+                write_starter_index(&doc_root, site, domain)?;
+            }
+            chown_www_data(&root);
+            return Ok(ProvisionOutcome {
+                doc_root,
+                installer_mode,
+                installer_note,
+                db_provisioned,
+                db_user: Some(db_user),
+                db_password: Some(db_password),
+            });
         }
 
-        let index_php = doc_root.join("index.php");
-        if !index_php.exists() {
-            let app_label = match site.site_type.as_str() {
-                "wordpress" => format!("WordPress {}", site.wp_version.as_deref().unwrap_or("6.7.1")),
-                "laravel" => "Laravel 12".to_string(),
-                _ => "Custom PHP App".to_string(),
-            };
-            let body = format!(
-                "<?php\n\
-                 header('X-Powered-By: vPanel-PHP-Toolkit');\n\
-                 $phpVer = phpversion();\n\
-                 $sapi = php_sapi_name();\n\
-                 ?>\n\
-                 <!doctype html>\n\
-                 <html lang=\"en\"><head><meta charset=\"utf-8\"><title>{domain}</title></head>\n\
-                 <body style=\"font-family:system-ui,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;\">\n\
-                 <h1>{domain}</h1>\n\
-                 <p>Application: <strong>{app_label}</strong> · Live PHP <code><?php echo htmlspecialchars($phpVer); ?></code> (<code><?php echo htmlspecialchars($sapi); ?></code>)</p>\n\
-                 <p>Database: <code>{}</code> · Cache: <code>{}</code> · Hardened: <strong>{}</strong></p>\n\
-                 </body></html>\n",
-                site.database_name,
-                site.cache_mode,
-                if site.hardened.xml_rpc_disabled && site.hardened.block_php_in_uploads {
-                    "XML-RPC & Uploads PHP Blocked"
-                } else {
-                    "Standard"
+        if site.site_type == "laravel" {
+            let mut installed_laravel = false;
+            if !cfg!(test) && command_exists("composer") {
+                match self.install_laravel_composer(&root, domain, site, &db_user, &db_password, db_provisioned) {
+                    Ok(()) => {
+                        installed_laravel = true;
+                        installer_mode = "laravel-composer".to_string();
+                    }
+                    Err(err) => {
+                        installer_note = Some(format!(
+                            "Composer fallback ({err}); starter scaffold created"
+                        ));
+                    }
                 }
-            );
-            fs::write(&index_php, body)
-                .map_err(|e| format!("Failed writing index.php: {e}"))?;
+            }
+            let doc_root = root.join("public");
+            fs::create_dir_all(&doc_root)
+                .map_err(|e| format!("Failed creating Laravel public dir {}: {e}", doc_root.display()))?;
+            if !installed_laravel {
+                let env_path = root.join(".env");
+                if !env_path.exists() {
+                    let _ = fs::write(
+                        &env_path,
+                        patch_laravel_env(
+                            "APP_NAME=Laravel\nAPP_ENV=production\nAPP_DEBUG=false\nAPP_URL=http://localhost\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=laravel\nDB_USERNAME=root\nDB_PASSWORD=\n",
+                            domain,
+                            &site.database_name,
+                            &db_user,
+                            &db_password,
+                        ),
+                    );
+                    let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o640));
+                }
+                if !doc_root.join("index.php").exists() {
+                    write_starter_index(&doc_root, site, domain)?;
+                }
+            }
+            chown_www_data(&root);
+            return Ok(ProvisionOutcome {
+                doc_root,
+                installer_mode,
+                installer_note,
+                db_provisioned,
+                db_user: Some(db_user),
+                db_password: Some(db_password),
+            });
         }
-        Ok(doc_root)
+
+        // Custom PHP app
+        let doc_root = root.clone();
+        fs::create_dir_all(&doc_root)
+            .map_err(|e| format!("Failed creating site directory {}: {e}", doc_root.display()))?;
+        if !doc_root.join("index.php").exists() {
+            write_starter_index(&doc_root, site, domain)?;
+        }
+        chown_www_data(&root);
+        Ok(ProvisionOutcome {
+            doc_root,
+            installer_mode: "php-custom".to_string(),
+            installer_note: None,
+            db_provisioned: false,
+            db_user: None,
+            db_password: None,
+        })
+    }
+
+    fn download_and_extract_wordpress(&self, site_dir: &Path) -> Result<(), String> {
+        let cache_dir = self.data_dir.join("cache");
+        fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+        let tarball = cache_dir.join("wordpress-latest.tar.gz");
+        let need_download = fs::metadata(&tarball)
+            .map(|m| m.len() < 1_000_000)
+            .unwrap_or(true);
+
+        if need_download {
+            let tmp = cache_dir.join(format!("wp-dl-{}.tar.gz", Utc::now().timestamp_millis()));
+            let out = StdCommand::new("curl")
+                .args([
+                    "-fsSL",
+                    "--connect-timeout",
+                    "10",
+                    "--max-time",
+                    "90",
+                    "https://wordpress.org/latest.tar.gz",
+                    "-o",
+                ])
+                .arg(&tmp)
+                .output()
+                .map_err(|e| format!("curl failed: {e}"))?;
+            if !out.status.success() {
+                let _ = fs::remove_file(&tmp);
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            fs::rename(&tmp, &tarball).map_err(|e| format!("cache rename failed: {e}"))?;
+        }
+
+        fs::create_dir_all(site_dir).map_err(|e| e.to_string())?;
+        let extract = StdCommand::new("tar")
+            .args(["-xzf"])
+            .arg(&tarball)
+            .args(["--strip-components=1", "-C"])
+            .arg(site_dir)
+            .output()
+            .map_err(|e| format!("tar extract failed: {e}"))?;
+        if !extract.status.success() {
+            return Err(String::from_utf8_lossy(&extract.stderr).trim().to_string());
+        }
+        Ok(())
+    }
+
+    fn install_laravel_composer(
+        &self,
+        site_dir: &Path,
+        domain: &str,
+        site: &PhpWpSite,
+        db_user: &str,
+        db_password: &str,
+        db_provisioned: bool,
+    ) -> Result<(), String> {
+        if let Some(parent) = site_dir.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // composer create-project requires target dir to be absent or empty
+        if site_dir.exists() && fs::read_dir(site_dir).map(|mut d| d.next().is_some()).unwrap_or(false) {
+            return Err("Target directory is not empty".to_string());
+        }
+        let _ = fs::remove_dir(site_dir);
+
+        let composer_cache = self.data_dir.join("composer-cache");
+        let _ = fs::create_dir_all(&composer_cache);
+        let out = StdCommand::new("composer")
+            .env("COMPOSER_ALLOW_SUPERUSER", "1")
+            .env("COMPOSER_CACHE_DIR", &composer_cache)
+            .args([
+                "create-project",
+                "--no-interaction",
+                "--prefer-dist",
+                "--no-progress",
+                "laravel/laravel",
+            ])
+            .arg(site_dir)
+            .output()
+            .map_err(|e| format!("composer exec failed: {e}"))?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let msg = if !stderr.is_empty() { stderr } else { stdout };
+            return Err(msg.chars().take(240).collect());
+        }
+
+        let env_path = site_dir.join(".env");
+        let base_env = fs::read_to_string(&env_path)
+            .or_else(|_| fs::read_to_string(site_dir.join(".env.example")))
+            .unwrap_or_default();
+        let patched_env =
+            patch_laravel_env(&base_env, domain, &site.database_name, db_user, db_password);
+        fs::write(&env_path, patched_env).map_err(|e| format!("write .env failed: {e}"))?;
+        let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o640));
+
+        if let Some(php_bin) = detect_php_binary(&site.php_version).or_else(|| {
+            if command_exists("php") {
+                Some("php".to_string())
+            } else {
+                None
+            }
+        }) {
+            let _ = StdCommand::new(&php_bin)
+                .current_dir(site_dir)
+                .args(["artisan", "key:generate", "--force"])
+                .output();
+            if db_provisioned {
+                let _ = StdCommand::new(&php_bin)
+                    .current_dir(site_dir)
+                    .args(["artisan", "migrate", "--force"])
+                    .output();
+            }
+        }
+
+        for writable in [site_dir.join("storage"), site_dir.join("bootstrap/cache")] {
+            if writable.is_dir() {
+                let _ = StdCommand::new("chmod")
+                    .args(["-R", "775"])
+                    .arg(&writable)
+                    .output();
+            }
+        }
+        Ok(())
     }
 
     fn write_nginx_vhost(&self, site: &PhpWpSite, domain: &str) -> Result<bool, String> {
@@ -358,6 +542,197 @@ impl AppState {
         }
         Ok(false)
     }
+}
+
+#[derive(Debug, Clone)]
+struct ProvisionOutcome {
+    doc_root: PathBuf,
+    installer_mode: String,
+    installer_note: Option<String>,
+    db_provisioned: bool,
+    db_user: Option<String>,
+    db_password: Option<String>,
+}
+
+fn generate_secret(len: usize) -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^-_";
+    let mut rng = rand::thread_rng();
+    (0..len)
+        .map(|_| CHARSET[rng.gen_range(0..CHARSET.len())] as char)
+        .collect()
+}
+
+fn sql_escape_literal(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('\'', "''")
+}
+
+fn provision_mariadb_database(db_name: &str, db_user: &str, db_password: &str) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    let bin = if command_exists("mariadb") {
+        "mariadb"
+    } else if command_exists("mysql") {
+        "mysql"
+    } else {
+        return false;
+    };
+    let safe_ident = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 63
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if !safe_ident(db_name) || !safe_ident(db_user) {
+        return false;
+    }
+    let pw = sql_escape_literal(db_password);
+    let sql = format!(
+        "CREATE DATABASE IF NOT EXISTS `{db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; \
+         CREATE USER IF NOT EXISTS '{db_user}'@'127.0.0.1' IDENTIFIED BY '{pw}'; \
+         CREATE USER IF NOT EXISTS '{db_user}'@'localhost' IDENTIFIED BY '{pw}'; \
+         GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{db_user}'@'127.0.0.1'; \
+         GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{db_user}'@'localhost'; \
+         FLUSH PRIVILEGES;"
+    );
+    StdCommand::new(bin)
+        .args(["-u", "root", "-e", &sql])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn chown_www_data(path: &Path) {
+    if cfg!(test) {
+        return;
+    }
+    let _ = StdCommand::new("chown")
+        .args(["-R", "www-data:www-data"])
+        .arg(path)
+        .output();
+}
+
+fn write_starter_index(doc_root: &Path, site: &PhpWpSite, domain: &str) -> Result<(), String> {
+    let app_label = match site.site_type.as_str() {
+        "wordpress" => format!("WordPress {}", site.wp_version.as_deref().unwrap_or("6.7.1")),
+        "laravel" => "Laravel".to_string(),
+        _ => "Custom PHP App".to_string(),
+    };
+    let body = format!(
+        "<?php\n\
+         header('X-Powered-By: vPanel-PHP-Toolkit');\n\
+         $phpVer = phpversion();\n\
+         $sapi = php_sapi_name();\n\
+         ?>\n\
+         <!doctype html>\n\
+         <html lang=\"en\"><head><meta charset=\"utf-8\"><title>{domain}</title></head>\n\
+         <body style=\"font-family:system-ui,sans-serif;max-width:680px;margin:48px auto;padding:0 20px;\">\n\
+         <h1>{domain}</h1>\n\
+         <p>Application: <strong>{app_label}</strong> · Live PHP <code><?php echo htmlspecialchars($phpVer); ?></code> (<code><?php echo htmlspecialchars($sapi); ?></code>)</p>\n\
+         <p>Database: <code>{}</code> · Cache: <code>{}</code> · Hardened: <strong>{}</strong></p>\n\
+         </body></html>\n",
+        site.database_name,
+        site.cache_mode,
+        if site.hardened.xml_rpc_disabled && site.hardened.block_php_in_uploads {
+            "XML-RPC & Uploads PHP Blocked"
+        } else {
+            "Standard"
+        }
+    );
+    fs::write(doc_root.join("index.php"), body).map_err(|e| format!("Failed writing index.php: {e}"))
+}
+
+fn render_wp_config(site: &PhpWpSite, db_user: &str, db_password: &str) -> String {
+    let auth_key = generate_secret(64);
+    let secure_auth_key = generate_secret(64);
+    let logged_in_key = generate_secret(64);
+    let nonce_key = generate_secret(64);
+    let auth_salt = generate_secret(64);
+    let secure_auth_salt = generate_secret(64);
+    let logged_in_salt = generate_secret(64);
+    let nonce_salt = generate_secret(64);
+
+    format!(
+        "<?php\n\
+         /**\n\
+          * Managed by vpanel-plugin-php v{PLUGIN_VERSION}\n\
+          */\n\
+         define( 'DB_NAME', '{}' );\n\
+         define( 'DB_USER', '{}' );\n\
+         define( 'DB_PASSWORD', '{}' );\n\
+         define( 'DB_HOST', '127.0.0.1' );\n\
+         define( 'DB_CHARSET', 'utf8mb4' );\n\
+         define( 'DB_COLLATE', '' );\n\n\
+         define( 'AUTH_KEY',         '{auth_key}' );\n\
+         define( 'SECURE_AUTH_KEY',  '{secure_auth_key}' );\n\
+         define( 'LOGGED_IN_KEY',    '{logged_in_key}' );\n\
+         define( 'NONCE_KEY',        '{nonce_key}' );\n\
+         define( 'AUTH_SALT',        '{auth_salt}' );\n\
+         define( 'SECURE_AUTH_SALT', '{secure_auth_salt}' );\n\
+         define( 'LOGGED_IN_SALT',   '{logged_in_salt}' );\n\
+         define( 'NONCE_SALT',       '{nonce_salt}' );\n\n\
+         $table_prefix = 'wp_';\n\n\
+         define( 'WP_DEBUG', false );\n\
+         define( 'DISALLOW_FILE_EDIT', {} );\n\
+         define( 'WP_AUTO_UPDATE_CORE', {} );\n\
+         define( 'FORCE_SSL_ADMIN', {} );\n\n\
+         if ( ! defined( 'ABSPATH' ) ) {{\n\
+             define( 'ABSPATH', __DIR__ . '/' );\n\
+         }}\n\
+         require_once ABSPATH . 'wp-settings.php';\n",
+        site.database_name,
+        db_user,
+        db_password.replace('\'', "\\'"),
+        if site.hardened.file_edit_disabled { "true" } else { "false" },
+        if site.hardened.auto_security_updates { "'minor'" } else { "false" },
+        if site.ssl_enabled { "true" } else { "false" },
+    )
+}
+
+fn patch_laravel_env(
+    raw: &str,
+    domain: &str,
+    db_name: &str,
+    db_user: &str,
+    db_password: &str,
+) -> String {
+    let replacements: &[(&str, String)] = &[
+        ("APP_NAME", format!("\"{domain}\"")),
+        ("APP_URL", format!("https://{domain}")),
+        ("DB_CONNECTION", "mysql".to_string()),
+        ("DB_HOST", "127.0.0.1".to_string()),
+        ("DB_PORT", "3306".to_string()),
+        ("DB_DATABASE", db_name.to_string()),
+        ("DB_USERNAME", db_user.to_string()),
+        ("DB_PASSWORD", format!("\"{db_password}\"")),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        let uncommented = trimmed.strip_prefix('#').map(str::trim_start).unwrap_or(trimmed);
+        let mut matched = false;
+        for (k, v) in replacements {
+            let prefix = format!("{k}=");
+            if uncommented.starts_with(&prefix) {
+                if !seen.contains(*k) {
+                    lines.push(format!("{k}={v}"));
+                    seen.insert(*k);
+                }
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            lines.push(line.to_string());
+        }
+    }
+    for (k, v) in replacements {
+        if !seen.contains(*k) {
+            lines.push(format!("{k}={v}"));
+        }
+    }
+    format!("{}\n", lines.join("\n"))
 }
 
 fn default_php_state() -> PhpWordPressData {
@@ -635,6 +1010,7 @@ async fn create_site_handler(
         _ => "fastcgi-cache".to_string(),
     };
 
+    let db_prefix = if site_type == "laravel" { "lv" } else { "wp" };
     let db_slug: String = domain
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -650,7 +1026,7 @@ async fn create_site_handler(
         } else {
             None
         },
-        database_name: format!("wp_{db_slug}"),
+        database_name: format!("{db_prefix}_{db_slug}"),
         cache_mode,
         ssl_enabled: true,
         hardened: PhpWpHardening {
@@ -673,9 +1049,16 @@ async fn create_site_handler(
         }
     }
 
-    let doc_root = state
-        .scaffold_site_files(&site, &domain)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let state_bg = state.clone();
+    let site_bg = site.clone();
+    let domain_bg = domain.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        state_bg.scaffold_site_files(&site_bg, &domain_bg)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Installer task panicked: {e}")))?
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let live_nginx = state
         .write_nginx_vhost(&site, &domain)
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
@@ -687,12 +1070,24 @@ async fn create_site_handler(
         .persist_state(&data)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+    let mode_desc = match outcome.installer_mode.as_str() {
+        "wordpress-core" => "WordPress Core + MariaDB DB + wp-config.php",
+        "laravel-composer" => "Laravel Composer project + MariaDB DB + .env + migrations",
+        _ => "PHP-FPM + Nginx FastCGI",
+    };
+
     Ok(Json(json!({
         "ok": true,
         "liveNginxReloaded": live_nginx,
-        "documentRoot": doc_root.display().to_string(),
+        "installerMode": outcome.installer_mode,
+        "installerNote": outcome.installer_note,
+        "dbProvisioned": outcome.db_provisioned,
+        "dbName": site.database_name,
+        "dbUser": outcome.db_user,
+        "dbPassword": outcome.db_password,
+        "documentRoot": outcome.doc_root.display().to_string(),
         "site": site,
-        "message": format!("Provisioned {} on {} (PHP {php_version}-FPM + WP hardening)", site_type, domain)
+        "message": format!("Provisioned {} ({mode_desc}) on https://{domain}", site_type)
     })))
 }
 
@@ -1096,7 +1491,23 @@ mod tests {
         let vhost = fs::read_to_string(dir.join("nginx-conf.d/vpanel-php-blog.vpanel.test.conf")).unwrap();
         assert!(vhost.contains("location = /xmlrpc.php"));
         assert!(vhost.contains("uploads|files"));
-        assert!(dir.join("sites/blog.vpanel.test/wp-config.php").is_file());
+        let wp_cfg = fs::read_to_string(dir.join("sites/blog.vpanel.test/wp-config.php")).unwrap();
+        assert!(wp_cfg.contains("AUTH_KEY"));
+        assert!(wp_cfg.contains("wp-settings.php"));
+        assert!(wp_cfg.contains("DISALLOW_FILE_EDIT"));
+
+        // Verify Laravel .env patching handles commented defaults cleanly
+        let env_out = patch_laravel_env(
+            "APP_NAME=Laravel\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_DATABASE=laravel\n# DB_USERNAME=root\n# DB_PASSWORD=\n",
+            "api.vpanel.test",
+            "lv_api_vpanel_test",
+            "lv_api_u",
+            "SecretPass123",
+        );
+        assert!(env_out.contains("APP_URL=https://api.vpanel.test"));
+        assert!(env_out.contains("DB_CONNECTION=mysql"));
+        assert!(env_out.contains("DB_DATABASE=lv_api_vpanel_test"));
+        assert!(env_out.contains("DB_USERNAME=lv_api_u"));
 
         // 3. Clone staging & push to production
         let stg_res = app

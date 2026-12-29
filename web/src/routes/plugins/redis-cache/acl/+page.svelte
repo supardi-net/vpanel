@@ -89,6 +89,19 @@
 		</button>
 	</div>
 
+	{#if users.length === 0}
+		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+			<KeyRound size={28} style="color: var(--accent);" />
+			<p class="mt-3 text-sm font-semibold">No Redis ACL users yet</p>
+			<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+				Create scoped Redis 7 ACL users restricted to specific key namespaces with dangerous commands disabled.
+			</p>
+			<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (modalOpen = true)}>
+				<Plus size={14} />
+				Add First ACL User
+			</button>
+		</div>
+	{:else}
 	<div class="vp-card overflow-hidden">
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 		<div class="vp-table-wrapper" role="region" aria-label="Redis ACL Users" tabindex="0">
@@ -147,6 +160,7 @@
 			</table>
 		</div>
 	</div>
+	{/if}
 
 	<div
 		class="rounded-xl border p-4 flex items-start gap-3 text-xs"

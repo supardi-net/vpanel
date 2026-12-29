@@ -35,6 +35,19 @@
 		</button>
 	</div>
 
+	{#if panelStore.mariadb.users.length === 0}
+		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+			<KeyRound size={28} style="color: var(--accent);" />
+			<p class="mt-3 text-sm font-semibold">No MariaDB users yet</p>
+			<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+				Provision least-privilege database users restricted to <code class="font-mono">127.0.0.1</code> or Unix socket.
+			</p>
+			<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (addOpen = true)}>
+				<Plus size={14} />
+				Add First User
+			</button>
+		</div>
+	{:else}
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div tabindex="0" role="region" aria-label="MariaDB users" class="vp-table-wrapper">
 		<table class="vp-table">
@@ -91,6 +104,7 @@
 			</tbody>
 		</table>
 	</div>
+	{/if}
 </div>
 
 <Modal open={addOpen} title="Add MariaDB User" onclose={() => (addOpen = false)}>

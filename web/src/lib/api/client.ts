@@ -5529,7 +5529,17 @@ export async function createLivePhpWpSite(
 		cacheMode: PhpWpSite['cacheMode'];
 	},
 	nodeId?: string
-): Promise<LiveApiMessage & { site?: PhpWpSite }> {
+): Promise<
+	LiveApiMessage & {
+		site?: PhpWpSite;
+		installerMode?: string;
+		installerNote?: string;
+		dbProvisioned?: boolean;
+		dbName?: string;
+		dbUser?: string;
+		dbPassword?: string;
+	}
+> {
 	try {
 		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/php-wordpress/proxy/sites`, {
 			method: 'POST',
@@ -5539,10 +5549,22 @@ export async function createLivePhpWpSite(
 		});
 		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
 			site?: PhpWpSite;
+			installerMode?: string;
+			installerNote?: string;
+			dbProvisioned?: boolean;
+			dbName?: string;
+			dbUser?: string;
+			dbPassword?: string;
 		};
 		return {
 			ok: res.ok && data.ok === true,
 			site: data.site,
+			installerMode: data.installerMode,
+			installerNote: data.installerNote,
+			dbProvisioned: data.dbProvisioned,
+			dbName: data.dbName,
+			dbUser: data.dbUser,
+			dbPassword: data.dbPassword,
 			message: data.message ?? (res.ok ? 'PHP/WordPress site deployed' : `Failed (HTTP ${res.status})`)
 		};
 	} catch {

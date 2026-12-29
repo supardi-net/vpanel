@@ -58,6 +58,19 @@
 		</button>
 	</div>
 
+	{#if !panelStore.isSectionLoading('cron') && panelStore.cronJobs.length === 0}
+		<div class="vp-card flex flex-col items-center justify-center p-12 text-center">
+			<FileText size={28} style="color: var(--accent);" />
+			<p class="mt-3 text-sm font-semibold">No scheduled cron jobs yet</p>
+			<p class="mt-1 max-w-md text-xs" style="color: var(--text-secondary);">
+				Automate backups, log rotation, or maintenance scripts on a reliable schedule.
+			</p>
+			<button type="button" class="vp-btn vp-btn-primary mt-4" onclick={() => (addOpen = true)}>
+				<Plus size={14} />
+				{t('cron.addJob')}
+			</button>
+		</div>
+	{:else}
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div tabindex="0" role="region" aria-label={t('cron.title')} class="vp-table-wrapper">
 		<table class="vp-table">
@@ -180,6 +193,7 @@
 			</tbody>
 		</table>
 	</div>
+	{/if}
 </div>
 
 <Modal
