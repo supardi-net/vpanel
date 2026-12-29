@@ -124,6 +124,15 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		panelStore.applyEnterpriseSecurityBaseline();
 		expect(panelStore.securityAudit.score).toBeGreaterThan(beforeScore);
 		expect(panelStore.securityAudit.checks.find((c) => c.id === 'plugin-redis')?.passed).toBe(true);
+
+		// Docker image with Critical CVE is flagged until patched explicitly
+		expect(
+			panelStore.securityAudit.checks.find((c) => c.id === 'plugin-docker-images')?.passed
+		).toBe(false);
+		panelStore.patchDockerImage('img-3');
+		expect(
+			panelStore.securityAudit.checks.find((c) => c.id === 'plugin-docker-images')?.passed
+		).toBe(true);
 		expect(panelStore.securityAudit.criticalCount).toBe(0);
 	});
 });

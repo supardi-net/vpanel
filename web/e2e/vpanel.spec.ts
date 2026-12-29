@@ -450,5 +450,25 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByLabel('Panel allowed CIDR').fill('100.64.0.0/10');
 		await page.getByRole('button', { name: /^Add$/i }).click();
 		await expect(page.getByRole('button', { name: 'Remove 100.64.0.0/10' })).toBeVisible();
+
+		// Docker Image Trivy CVE Audit flagged in Security Center -> jump to Docker Images -> inspect & patch
+		await expect(
+			page.getByText('Zero Critical CVEs or Leaked Secrets in Active Docker Images')
+		).toBeVisible();
+		await page.getByRole('link', { name: /Inspect Images & Patch/i }).click();
+		await expect(page).toHaveURL(/\/plugins\/docker-engine\/images$/);
+
+		const kumaRow = page.locator('tr', { hasText: 'louislam/uptime-kuma' });
+		await expect(kumaRow).toContainText('1 Critical');
+		await kumaRow.getByRole('button', { name: /Inspect Audit/i }).click();
+		const cveDialog = page.locator('dialog[open]');
+		await expect(cveDialog).toContainText('CVE-2025-31133');
+		await expect(cveDialog).toContainText('USER root');
+		await cveDialog.getByRole('button', { name: /Pull Patched Tag/i }).click();
+
+		await expect(page.locator('tr', { hasText: 'louislam/uptime-kuma' })).toContainText(
+			':1.23.16-alpine'
+		);
+		await expect(page.locator('tr', { hasText: 'louislam/uptime-kuma' })).toContainText('Clean');
 	});
 });

@@ -49,7 +49,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v10';
+const STORAGE_KEY = 'vpanel:mock-state:v11';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -324,6 +324,25 @@ class PanelStore {
 				fixLabel: 'Harden Docker Daemon',
 				fixHref: '/plugins/docker-engine/security',
 				autoFixable: true
+			});
+
+			const vulnerableActiveImages = srv.docker.images.filter(
+				(img) => img.inUse && img.scan && (img.scan.critical > 0 || img.scan.leakedSecrets > 0)
+			);
+			checks.push({
+				id: 'plugin-docker-images',
+				category: 'plugins',
+				standard: 'Trivy Image CVE Audit',
+				title: 'Zero Critical CVEs or Leaked Secrets in Active Docker Images',
+				description:
+					vulnerableActiveImages.length > 0
+						? `${vulnerableActiveImages.length} running image(s) (${vulnerableActiveImages.map((i) => `${i.repository}:${i.tag}`).join(', ')}) contain Critical CVEs. Pull patched tags or inspect details.`
+						: 'All active container images passed Trivy vulnerability and secret scans with 0 Critical CVEs.',
+				severity: 'critical',
+				passed: vulnerableActiveImages.length === 0,
+				fixLabel: 'Inspect Images & Patch',
+				fixHref: '/plugins/docker-engine/images',
+				autoFixable: false
 			});
 		}
 
@@ -1627,6 +1646,114 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push('Docker daemon hardening saved', { tone: 'ok' });
+	}
+
+	scanDockerImages(imageId?: string) {
+		const stamp = `Today, ${nowHHMM()}`;
+		this.updateActive((srv) => ({
+			...srv,
+			docker: {
+				...srv.docker,
+				images: srv.docker.images.map((img) => {
+					if (imageId && img.id !== imageId) return img;
+					const existing = img.scan;
+					return {
+						...img,
+						scan: existing
+							? { ...existing, scannedAt: stamp }
+							: {
+									scannedAt: stamp,
+									scanner: 'trivy',
+									critical: 0,
+									high: 0,
+									medium: 0,
+									low: 1,
+									runsAsRoot: false,
+									usesLatestTag: img.tag === 'latest',
+									leakedSecrets: 0,
+									signedCosign: true,
+									cves: []
+								}
+					};
+				})
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			imageId ? 'Completed Trivy CVE scan on Docker image' : 'Completed Trivy CVE scan across all Docker images',
+			'info'
+		);
+		this.persist();
+		const crit = this.docker.images
+			.filter((i) => !imageId || i.id === imageId)
+			.reduce((s, i) => s + (i.scan?.critical ?? 0), 0);
+		toastStore.push('Trivy image scan finished', {
+			description:
+				crit > 0
+					? `Found ${crit} Critical CVE(s). Review & pull patched tags.`
+					: 'No Critical CVEs detected.',
+			tone: crit > 0 ? 'warn' : 'ok'
+		});
+	}
+
+	patchDockerImage(imageId: string) {
+		const target = this.docker.images.find((i) => i.id === imageId);
+		if (!target || !target.scan?.recommendedTag) return;
+		const oldRef = `${target.repository}:${target.tag}`;
+		const newTag = target.scan.recommendedTag;
+		const newRef = `${target.repository}:${newTag}`;
+
+		this.updateActive((srv) => ({
+			...srv,
+			docker: {
+				...srv.docker,
+				images: srv.docker.images.map((img) =>
+					img.id === imageId
+						? {
+								...img,
+								tag: newTag,
+								createdAt: 'Just now',
+								scan: {
+									scannedAt: `Today, ${nowHHMM()}`,
+									scanner: 'trivy',
+									critical: 0,
+									high: 0,
+									medium: 1,
+									low: 2,
+									runsAsRoot: false,
+									usesLatestTag: false,
+									leakedSecrets: 0,
+									signedCosign: true,
+									recommendedTag: undefined,
+									cves: []
+								}
+							}
+						: img
+				),
+				containers: srv.docker.containers.map((c) =>
+					c.image === oldRef
+						? {
+								...c,
+								image: newRef,
+								nonRootUser: true,
+								logs: [...c.logs, `${nowFull()} INFO recreated container with patched image ${newRef}`]
+							}
+						: c
+				)
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Patched Docker image ${oldRef} → ${newRef} (0 Critical CVEs)`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Pulled patched image ${newRef}`, {
+			description: 'Critical & High CVEs resolved; container recreated cleanly.',
+			tone: 'ok'
+		});
 	}
 
 	// ==================== POWERDNS AUTHORITATIVE ====================

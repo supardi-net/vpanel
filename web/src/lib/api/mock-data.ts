@@ -2035,10 +2035,144 @@ export const INITIAL_DOCKER_DATA: DockerData = {
 		}
 	],
 	images: [
-		{ id: 'img-1', repository: 'ghcr.io/acme/api', tag: '2.4', sizeMb: 148, inUse: true, createdAt: '3d ago' },
-		{ id: 'img-2', repository: 'ghcr.io/acme/worker', tag: '2.4', sizeMb: 132, inUse: true, createdAt: '3d ago' },
-		{ id: 'img-3', repository: 'louislam/uptime-kuma', tag: '1', sizeMb: 412, inUse: true, createdAt: '12d ago' },
-		{ id: 'img-4', repository: 'ghcr.io/acme/api', tag: '2.3-old', sizeMb: 146, inUse: false, createdAt: '19d ago' }
+		{
+			id: 'img-1',
+			repository: 'ghcr.io/acme/api',
+			tag: '2.4',
+			sizeMb: 148,
+			inUse: true,
+			createdAt: '3d ago',
+			scan: {
+				scannedAt: 'Today, 10:15',
+				scanner: 'trivy',
+				critical: 0,
+				high: 0,
+				medium: 2,
+				low: 4,
+				runsAsRoot: false,
+				usesLatestTag: false,
+				leakedSecrets: 0,
+				signedCosign: true,
+				cves: [
+					{
+						id: 'CVE-2025-19042',
+						pkg: 'musl',
+						installedVersion: '1.2.4-r2',
+						fixedVersion: '1.2.5-r0',
+						severity: 'medium',
+						title: 'Minor DNS resolver buffer handling edge case in musl libc'
+					}
+				]
+			}
+		},
+		{
+			id: 'img-2',
+			repository: 'ghcr.io/acme/worker',
+			tag: '2.4',
+			sizeMb: 132,
+			inUse: true,
+			createdAt: '3d ago',
+			scan: {
+				scannedAt: 'Today, 10:15',
+				scanner: 'trivy',
+				critical: 0,
+				high: 1,
+				medium: 1,
+				low: 2,
+				runsAsRoot: false,
+				usesLatestTag: false,
+				leakedSecrets: 0,
+				signedCosign: true,
+				recommendedTag: '2.4.1',
+				cves: [
+					{
+						id: 'CVE-2025-24881',
+						pkg: 'undici',
+						installedVersion: '6.19.2',
+						fixedVersion: '6.21.1',
+						severity: 'high',
+						title: 'HTTP header CRLF injection on untrusted redirect targets'
+					}
+				]
+			}
+		},
+		{
+			id: 'img-3',
+			repository: 'louislam/uptime-kuma',
+			tag: '1',
+			sizeMb: 412,
+			inUse: true,
+			createdAt: '12d ago',
+			scan: {
+				scannedAt: 'Today, 10:15',
+				scanner: 'trivy',
+				critical: 1,
+				high: 2,
+				medium: 5,
+				low: 9,
+				runsAsRoot: true,
+				usesLatestTag: false,
+				leakedSecrets: 0,
+				signedCosign: false,
+				recommendedTag: '1.23.16-alpine',
+				cves: [
+					{
+						id: 'CVE-2025-31133',
+						pkg: 'openssl',
+						installedVersion: '3.0.13',
+						fixedVersion: '3.0.16',
+						severity: 'critical',
+						title: 'Remote memory corruption in TLS certificate chain verification'
+					},
+					{
+						id: 'CVE-2025-27210',
+						pkg: 'nodejs',
+						installedVersion: '20.14.0',
+						fixedVersion: '20.18.2',
+						severity: 'high',
+						title: 'Path traversal bypass in Windows/POSIX path normalization'
+					},
+					{
+						id: 'CVE-2025-21409',
+						pkg: 'sqlite3',
+						installedVersion: '3.45.1',
+						fixedVersion: '3.47.2',
+						severity: 'high',
+						title: 'Heap overflow via crafted FTS5 query expression'
+					}
+				]
+			}
+		},
+		{
+			id: 'img-4',
+			repository: 'ghcr.io/acme/api',
+			tag: '2.3-old',
+			sizeMb: 146,
+			inUse: false,
+			createdAt: '19d ago',
+			scan: {
+				scannedAt: '2d ago',
+				scanner: 'trivy',
+				critical: 2,
+				high: 4,
+				medium: 6,
+				low: 8,
+				runsAsRoot: false,
+				usesLatestTag: false,
+				leakedSecrets: 0,
+				signedCosign: true,
+				cves: [
+					{
+						id: 'CVE-2025-29927',
+						pkg: 'openssl',
+						installedVersion: '3.0.11',
+						fixedVersion: '3.0.16',
+						severity: 'critical',
+						title: 'Outdated base image with unpatched OpenSSL vulnerability'
+					}
+				]
+			}
+		}
 	],
 	volumes: [
 		{ name: 'kuma-data', driver: 'local', sizeMb: 84, inUse: true },

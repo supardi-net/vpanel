@@ -488,6 +488,30 @@ export interface DockerStack {
 	composeYaml: string;
 }
 
+export interface DockerImageCve {
+	id: string;
+	pkg: string;
+	installedVersion: string;
+	fixedVersion: string;
+	severity: 'critical' | 'high' | 'medium';
+	title: string;
+}
+
+export interface DockerImageScan {
+	scannedAt: string;
+	scanner: 'trivy';
+	critical: number;
+	high: number;
+	medium: number;
+	low: number;
+	runsAsRoot: boolean;
+	usesLatestTag: boolean;
+	leakedSecrets: number;
+	signedCosign: boolean;
+	recommendedTag?: string;
+	cves: DockerImageCve[];
+}
+
 export interface DockerImage {
 	id: string;
 	repository: string;
@@ -495,6 +519,7 @@ export interface DockerImage {
 	sizeMb: number;
 	inUse: boolean;
 	createdAt: string;
+	scan?: DockerImageScan;
 }
 
 export interface DockerVolume {
