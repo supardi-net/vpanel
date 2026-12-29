@@ -2278,7 +2278,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpanel-agent"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "tokio",
@@ -2291,7 +2291,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2316,8 +2316,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpanel-plugin-nginx"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "vpaneld"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "chrono",

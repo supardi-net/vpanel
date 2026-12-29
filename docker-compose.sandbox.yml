@@ -22,6 +22,7 @@ services:
     container_name: vpanel-control
     hostname: vps-jkt-01
     ports:
+      - "127.0.0.1:80:80"
       - "127.0.0.1:8443:8443"
       - "127.0.0.1:2083:2083"
     environment:
@@ -32,6 +33,8 @@ services:
       VPANEL_FILES_ROOT: "/srv/vpanel-sandbox"
       VPANEL_PLUGINS_DIR: "/srv/vpanel-sandbox/plugins"
       VPANEL_DATA_DIR: "/srv/vpanel-sandbox/data"
+      VPANEL_NGINX_CONF_DIR: "/etc/nginx/conf.d"
+      VPANEL_NGINX_SITES_ROOT: "/srv/vpanel-sandbox/sites"
       VPANEL_REQUIRE_AUTH: "true"
       VPANEL_ADMIN_USER: "supardi"
       VPANEL_ADMIN_PASSWORD: "vpanel-sandbox"

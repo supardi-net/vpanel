@@ -12,7 +12,7 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI standalone hingga
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, `vpaneld` Dual-Port + `rust-embed`, `vpanel-agent` Headless 0 KB UI) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
 | **Phase 2B** | Real Linux Core APIs (Auth Argon2id/TOTP + HttpOnly Cookie, PTY Terminal, Systemd, Safe Files, Firewall, Cron, Multi-Node Fleet Proxy) | `v0.2.0` | Selesai |
 | **Phase 3** | Plugin Engine, Signed `.vpkg` Registry (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback | `v0.3.0` | Selesai |
-| **Phase 4** | Plugin Resmi Pertama (Nginx, Mail, Postgres, Docker, Backup) | `v0.4.0` | Berikutnya |
+| **Phase 4** | Plugin Resmi Nyata Pertama (`vpanel-plugin-nginx` sidecar Unix Socket IPC + `nginx -t`/reload nyata) | `v0.4.0` | Berjalan (1/6 Selesai) |
 | **Phase 5** | Hardening Keamanan, Multi-Node, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
 
 ---
@@ -85,9 +85,9 @@ Tujuan: Mengaktifkan ekosistem plugin dinamis yang benar-benar bisa diunduh, div
 ## Phase 4: Ekosistem Plugin Resmi (`v0.4.0`)
 
 Plugin prioritas pertama yang tersedia di registry resmi:
-1. `vpanel-plugin-nginx` — Reverse Proxy, Virtual Hosts, & Auto SSL (Let's Encrypt/ACME).
-2. `vpanel-plugin-mail` — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC helper, Webmail).
-3. `vpanel-plugin-postgres` — PostgreSQL Server, Database, Roles, & Backup dump.
-4. `vpanel-plugin-docker` — Manajemen Container, Compose Stack, Images, & Volumes.
-5. `vpanel-plugin-backup` — Incremental Backup (Restic/Borg) ke S3 / Cloudflare R2 / SFTP.
-6. `vpanel-plugin-dns` — Authoritative DNS (PowerDNS / Bind9) & manajemen zone records.
+1. [x] **`vpanel-plugin-nginx`** (`crates/vpanel-plugin-nginx`) — Sidecar Rust mandiri di balik Unix Domain Socket IPC (`/api/v1/plugins/nginx-proxy/proxy/*`), generator virtual host nyata (`static`, `reverse-proxy`, `load-balancer`), header keamanan & WAF bad-bot, validasi `nginx -t` + auto-revert, dan zero-downtime `nginx -s reload`.
+2. [ ] `vpanel-plugin-mail` — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC helper, Webmail).
+3. [ ] `vpanel-plugin-postgres` — PostgreSQL Server, Database, Roles, & Backup dump.
+4. [ ] `vpanel-plugin-docker` — Manajemen Container, Compose Stack, Images, & Volumes.
+5. [ ] `vpanel-plugin-backup` — Incremental Backup (Restic/Borg) ke S3 / Cloudflare R2 / SFTP.
+6. [ ] `vpanel-plugin-dns` — Authoritative DNS (PowerDNS / Bind9) & manajemen zone records.

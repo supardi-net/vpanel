@@ -1,11 +1,12 @@
 use axum::{
+    body::Bytes,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{any, delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -126,6 +127,10 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route(
             "/api/v1/plugins/{id}/assets/{version}/{*asset_path}",
             get(plugins_ui_asset_handler),
+        )
+        .route(
+            "/api/v1/plugins/{id}/proxy/{*rest}",
+            any(plugins_sidecar_proxy_handler),
         )
         .with_state(state)
 }
@@ -736,6 +741,41 @@ async fn plugins_ui_asset_handler(
                 header::CACHE_CONTROL,
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
             );
+            Ok(res)
+        }
+        Err(err) => Ok(plugin_error_response(err)),
+    }
+}
+
+async fn plugins_sidecar_proxy_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    Path((id, rest)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let mut path_and_query = format!("/{}", rest.trim_start_matches('/'));
+    if let Some(q) = uri.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+
+    match state
+        .plugins
+        .proxy_sidecar_request(&id, method.as_str(), &path_and_query, ct, &body)
+        .await
+    {
+        Ok((code, resp_ct, resp_body)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut res = (status, resp_body).into_response();
+            if let Ok(val) = HeaderValue::from_str(&resp_ct) {
+                res.headers_mut().insert(header::CONTENT_TYPE, val);
+            }
             Ok(res)
         }
         Err(err) => Ok(plugin_error_response(err)),

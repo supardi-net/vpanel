@@ -3,13 +3,16 @@ import {
 	addLiveFirewallRule,
 	appendLiveAuditLog,
 	connectLiveMetricsWs,
+	createLiveNginxSite,
 	deleteLiveCronJob,
 	deleteLiveFirewallRule,
+	deleteLiveNginxSite,
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveCronJobs,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
+	fetchLiveNginxState,
 	fetchLivePlugins,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
@@ -26,6 +29,8 @@ import {
 	runLiveServiceAction,
 	toggleLivePlugin,
 	uninstallLivePlugin,
+	updateLiveNginxGlobalSecurity,
+	updateLiveNginxSite,
 	updateLivePlugin,
 	type LivePluginStatus
 } from '#lib/api/client';
@@ -658,6 +663,12 @@ class PanelStore {
 
 		if (summary) {
 			const template = this.servers[0] ?? createInitialPersistedState().servers[0];
+			const mergedLocalPlugins = this.mergeLivePlugins(template.plugins, livePlugins);
+			const localNginxActive = mergedLocalPlugins.some(
+				(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
+			);
+			const liveNginx = localNginxActive ? await fetchLiveNginxState(base) : null;
+
 			const localNode: ServerNodeState = {
 				...template,
 				id: 'srv-jkt-01',
@@ -666,7 +677,8 @@ class PanelStore {
 				connectionMode: 'local',
 				agentVersion: version,
 				system: summary,
-				plugins: this.mergeLivePlugins(template.plugins, livePlugins),
+				plugins: mergedLocalPlugins,
+				...(liveNginx ? { nginx: liveNginx } : {}),
 				settings: {
 					...template.settings,
 					hostname: summary.hostname,
@@ -754,6 +766,16 @@ class PanelStore {
 			plugins: this.mergeLivePlugins(srv.plugins, plugins),
 			...(auditLogs && auditLogs.length > 0 ? { auditLogs } : {})
 		}));
+
+		const nginxActive = (plugins ?? []).some(
+			(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
+		);
+		if (nginxActive) {
+			const liveNginx = await fetchLiveNginxState(base, nodeId);
+			if (liveNginx) {
+				this.updateServer(serverId, (srv) => ({ ...srv, nginx: liveNginx }));
+			}
+		}
 	}
 
 	private persist() {
@@ -1080,6 +1102,12 @@ class PanelStore {
 		});
 
 		this.syncPluginSideEffects(serverId, target);
+		if (id === 'nginx-proxy' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveNginx = await fetchLiveNginxState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveNginx) {
+				this.updateServer(serverId, (srv) => ({ ...srv, nginx: liveNginx }));
+			}
+		}
 		this.logActivity(
 			serverId,
 			'plugin',
@@ -1771,6 +1799,43 @@ class PanelStore {
 			...srv,
 			nginx: { ...srv.nginx, sites: [site, ...srv.nginx.sites] }
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void createLiveNginxSite(
+				base,
+				{
+					domain: clean,
+					type: input.type,
+					upstream: input.upstream.trim(),
+					autoSsl: input.autoSsl,
+					wafEnabled: input.wafEnabled
+				},
+				nodeId
+			).then(async (res) => {
+				if (!res.ok) {
+					this.updateActive((srv) => ({
+						...srv,
+						nginx: { ...srv.nginx, sites: srv.nginx.sites.filter((s) => s.id !== site.id) }
+					}));
+					toastStore.push(`Nginx deploy failed for ${clean}`, {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const refreshed = await fetchLiveNginxState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, nginx: refreshed }));
+				}
+				toastStore.push(`Live Nginx deployed ${clean}`, {
+					description: 'nginx -t verified & reloaded via Unix socket sidecar.',
+					tone: 'ok'
+				});
+			});
+			this.logActivity(this.activeServerId, 'plugin', `Nginx site ${clean} deployed (${input.type})`, 'ok');
+			return site;
+		}
 		this.logActivity(this.activeServerId, 'plugin', `Nginx site ${clean} deployed (${input.type})`, 'ok');
 		this.persist();
 		toastStore.push(`Site ${clean} added`, {
@@ -1788,6 +1853,22 @@ class PanelStore {
 				sites: srv.nginx.sites.map((s) => (s.id === siteId ? { ...s, ...patch } : s))
 			}
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void updateLiveNginxSite(base, siteId, patch, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Nginx config rejected', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const refreshed = await fetchLiveNginxState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, nginx: refreshed }));
+				}
+				toastStore.push('Live Nginx config reloaded', { tone: 'ok' });
+			});
+			return;
+		}
 		this.persist();
 		toastStore.push('Site configuration saved & reloaded', { tone: 'ok' });
 	}
@@ -1799,6 +1880,25 @@ class PanelStore {
 			...srv,
 			nginx: { ...srv.nginx, sites: srv.nginx.sites.filter((s) => s.id !== siteId) }
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void deleteLiveNginxSite(base, target.id, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push('Nginx remove failed', { description: res.message, tone: 'danger' });
+					return;
+				}
+				const refreshed = await fetchLiveNginxState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, nginx: refreshed }));
+				}
+				toastStore.push(`Removed live site ${target.domain}`, {
+					description: res.message,
+					tone: 'warn'
+				});
+			});
+			return;
+		}
 		this.persist();
 		toastStore.push(`Removed site ${target.domain}`, { tone: 'warn' });
 	}
@@ -1822,13 +1922,17 @@ class PanelStore {
 	}
 
 	updateNginxGlobalSecurity(patch: Partial<NginxGlobalSecurity>) {
+		const nextSec: NginxGlobalSecurity = { ...this.nginx.globalSecurity, ...patch };
 		this.updateActive((srv) => ({
 			...srv,
 			nginx: {
 				...srv.nginx,
-				globalSecurity: { ...srv.nginx.globalSecurity, ...patch }
+				globalSecurity: nextSec
 			}
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveNginxGlobalSecurity(this.liveApiBase, nextSec, this.liveNodeId());
+		}
 		this.persist();
 		toastStore.push('Nginx global security & performance updated', { tone: 'ok' });
 	}

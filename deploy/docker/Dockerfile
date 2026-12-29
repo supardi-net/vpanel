@@ -1,5 +1,6 @@
 # ==============================================================================
-# vPanel Multi-Stage Dockerfile (Control Plane `vpaneld` + Headless `vpanel-agent`)
+# vPanel Multi-Stage Dockerfile (Control Plane `vpaneld` + Headless `vpanel-agent`
+# + Official Sidecar Plugin Binary `vpanel-plugin-nginx`)
 # Builds 100% reproducibly on Debian Bookworm with zero host glibc dependency.
 # ==============================================================================
 
@@ -12,7 +13,7 @@ RUN pnpm install
 COPY web/ ./
 RUN pnpm build
 
-# ---------- Stage 2A: Build Headless Target Agent (`vpanel-agent`, 0 KB WebUI) ----------
+# ---------- Stage 2A: Build Headless Target Agent (`vpanel-agent`, 0 KB WebUI) + Nginx Sidecar ----------
 FROM rust:1-bookworm AS agent-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -20,10 +21,11 @@ COPY crates ./crates
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
-    cargo build --release --bin vpanel-agent && \
-    cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent
+    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx && \
+    cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent && \
+    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx
 
-# ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) ----------
+# ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Nginx Sidecar ----------
 FROM rust:1-bookworm AS control-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -32,10 +34,11 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
-    cargo build --release --bin vpaneld && \
-    cp /src/target/release/vpaneld /usr/local/bin/vpaneld
+    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx && \
+    cp /src/target/release/vpaneld /usr/local/bin/vpaneld && \
+    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx
 
-# ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI) ----------
+# ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx) ----------
 FROM debian:bookworm-slim AS control-plane
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -44,15 +47,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     iproute2 \
     nano \
+    nginx-light \
     procps \
     ufw \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/nginx/sites-enabled/default \
+    && mkdir -p /usr/local/lib/vpanel/plugin-bins /etc/nginx/conf.d
 
 COPY --from=control-builder /usr/local/bin/vpaneld /usr/local/bin/vpaneld
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
-RUN chmod +x /usr/local/bin/seed-sandbox.sh && /usr/local/bin/seed-sandbox.sh control-plane
+RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+    && /usr/local/bin/seed-sandbox.sh control-plane
 
-EXPOSE 8443 2083
+EXPOSE 80 8443 2083
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
     CMD curl -sf http://127.0.0.1:8443/api/v1/health || exit 1
 
@@ -66,15 +74,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cron \
     curl \
     iproute2 \
+    nginx-light \
     procps \
     ufw \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/nginx/sites-enabled/default \
+    && mkdir -p /usr/local/lib/vpanel/plugin-bins /etc/nginx/conf.d
 
 COPY --from=agent-builder /usr/local/bin/vpanel-agent /usr/local/bin/vpanel-agent
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
-RUN chmod +x /usr/local/bin/seed-sandbox.sh && /usr/local/bin/seed-sandbox.sh headless-agent
+RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+    && /usr/local/bin/seed-sandbox.sh headless-agent
 
-EXPOSE 9443
+EXPOSE 80 9443
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
     CMD curl -sf http://127.0.0.1:9443/api/v1/health || exit 1
 

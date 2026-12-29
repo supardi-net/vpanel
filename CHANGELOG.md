@@ -7,6 +7,10 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Phase 4 — Official Plugin Sidecar #1: `vpanel-plugin-nginx` & Unix Domain Socket IPC (`v0.4.0`)**:
+  - **Sidecar Supervisor & Unix Socket IPC Proxy (`crates/vpanel-core/src/plugins.rs`, `router.rs`)**: Menjalankan binary plugin sidecar secara terisolasi (`installed/<id>/current/<entrypoint>`) pada Unix Domain Socket `run/<id>.sock` dengan proxy HTTP/1.1 di `ANY /api/v1/plugins/{id}/proxy/{*rest}` (berfungsi baik lokal maupun lewat Multi-Node Fleet Proxy ke remote headless `vpanel-agent`) serta pembungkusan otomatis binary sidecar ke dalam `.vpkg` bertanda tangan Ed25519.
+  - **`crates/vpanel-plugin-nginx`**: Binary sidecar Rust resmi pertama untuk manajemen **Nginx Virtual Hosts** (`static`, `reverse-proxy`, `load-balancer`), scaffold `index.html`, security headers & WAF bad-bot (`403`), global `server_tokens off`, validasi `nginx -t` + auto-revert saat gagal, dan zero-downtime `nginx -s reload`.
+  - **WebUI Nginx Studio & Live Port 80 Sandbox**: Halaman `/plugins/nginx-proxy/*` terhubung langsung ke sidecar Unix Socket, dan Docker Sandbox mengekspose port `127.0.0.1:80:80` sehingga domain `.test` buatan vPanel (mis. `http://tokobagus.test`) langsung aktif di browser!
 - **Local Wildcard TLD Helper (`scripts/setup-local-tld.sh`)**: Skrip CLI developer untuk memasang/mengecek/menghapus split-DNS lokal `*.test -> 127.0.0.1` (`dnsmasq` + `systemd-resolved` pada dummy interface `vpanel0` + unit `systemd` persisten saat reboot tanpa mengganggu DNS internet/DoT host).
 - **SQLite Persistence & Full Live Core WebUI Wiring**:
   - **SQLite State (`crates/vpaneld/src/db.rs`)**: Persistensi permanen berbasis `rusqlite` (bundled, 0 dependensi OS) di `VPANEL_DATA_DIR/vpanel.db` untuk daftar node Multi-Server Fleet (`fleet_nodes`) dan **Immutable Audit Logs** (`/api/v1/audit`).

@@ -6,7 +6,7 @@ File ini menjadi sumber kebenaran utama (context & rules) bagi AI coding agent y
 vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit SPA (WebUI)** dengan filosofi **Micro-Core + Downloadable Plugins**:
 - Core panel harus tetap kecil, cepat, dan minim dependensi runtime.
 - Semua layanan domain besar (Mail Server, Web Server, Database, Docker, DNS, Backup, Monitoring Lanjutan) adalah **plugin terpisah** yang dapat diunduh, dipasang, diaktifkan/nonaktifkan, diperbarui, dan dicopot.
-- Tahap saat ini (**Phase 3 — v0.3.0**): WebUI Enterprise + 11 Plugin, Cargo Workspace Rust (`vpanel-core`, `vpaneld`, headless `vpanel-agent` 0 KB UI), Real Linux Core APIs, 3-Node Docker Sandbox, serta **Signed `.vpkg` Plugin Engine** (Ed25519 + SHA-256, Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback, Versioned UI Asset Server) sudah lengkap dan terhubung penuh.
+- Tahap saat ini (**Phase 4 — v0.4.0**): Core panel Rust (`vpanel-core`, `vpaneld` + SQLite, headless `vpanel-agent`), Signed `.vpkg` Plugin Engine + Unix Domain Socket Sidecar Supervisor, 3-Node Docker Sandbox, serta **plugin sidecar resmi nyata pertama (`crates/vpanel-plugin-nginx`)** yang menulis vhost Nginx, memvalidasi `nginx -t`, dan me-reload Nginx secara nyata sudah lengkap.
 
 ## 2. Struktur Direktori
 - `web/` — Proyek SvelteKit (Svelte 5 Runes, TypeScript, Tailwind CSS v4, `@sveltejs/adapter-static`).
@@ -14,6 +14,7 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
   - `crates/vpanel-core` — Shared engine (`sysinfo` metrics, Argon2id/TOTP auth, PTY terminal, systemd, safe filesystem, firewall, cron, **Signed `.vpkg` Plugin Engine**, config, tipe JSON, Axum core API/WS router).
   - `crates/vpaneld` — Control Plane daemon (dual-port `:8443` Admin & `:2083` Customer Portal, Multi-Node Fleet Proxy ke `vpanel-agent`, opsional `embed-ui` via `rust-embed` + flag `--headless`).
   - `crates/vpanel-agent` — Headless Target VPS Agent (**0 KB WebUI**, Bearer token auth, ultra-ringan untuk node target).
+  - `crates/vpanel-plugin-nginx` — Plugin sidecar resmi pertama (berjalan terisolasi di Unix Domain Socket IPC, mengelola virtual host `nginx` nyata, `nginx -t`, & reload).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).
 - `CHANGELOG.md` — Selalu perbarui bagian `[Unreleased]` atau versi rilis saat menambah/mengubah fitur signifikan.
 

@@ -4,10 +4,11 @@ members = [
     "crates/vpanel-core",
     "crates/vpaneld",
     "crates/vpanel-agent",
+    "crates/vpanel-plugin-nginx",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 

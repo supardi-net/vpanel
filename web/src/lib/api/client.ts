@@ -4,6 +4,9 @@ import type {
 	FileEntry,
 	FirewallRule,
 	LiveMetrics,
+	NginxData,
+	NginxGlobalSecurity,
+	NginxSite,
 	SystemService,
 	SystemSummary
 } from './types';
@@ -820,5 +823,119 @@ export async function uninstallLivePlugin(
 		return (await res.json()) as LivePluginActionResponse;
 	} catch {
 		return null;
+	}
+}
+
+// ---------- Phase 4: Official Sidecar Plugin Proxy (`vpanel-plugin-nginx`) ----------
+
+export async function fetchLiveNginxState(
+	base: string,
+	nodeId?: string
+): Promise<NginxData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as NginxData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveNginxSite(
+	base: string,
+	payload: {
+		domain: string;
+		type: NginxSite['type'];
+		upstream: string;
+		autoSsl: boolean;
+		wafEnabled: boolean;
+	},
+	nodeId?: string
+): Promise<{ ok: true; site: NginxSite } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<NginxSite> & { message?: string };
+		if (res.ok && data.id) {
+			return { ok: true, site: data as NginxSite };
+		}
+		return { ok: false, message: data.message ?? `Nginx sidecar rejected site (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
+
+export async function updateLiveNginxSite(
+	base: string,
+	siteId: string,
+	patch: Partial<NginxSite>,
+	nodeId?: string
+): Promise<{ ok: true; site: NginxSite } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}`,
+			{
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<NginxSite> & { message?: string };
+		if (res.ok && data.id) {
+			return { ok: true, site: data as NginxSite };
+		}
+		return { ok: false, message: data.message ?? `Nginx update failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
+
+export async function deleteLiveNginxSite(
+	base: string,
+	siteId: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/sites/${encodeURIComponent(siteId)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Removed' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
+
+export async function updateLiveNginxGlobalSecurity(
+	base: string,
+	sec: NginxGlobalSecurity,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/security`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(sec)
+		});
+		return res.ok;
+	} catch {
+		return false;
 	}
 }

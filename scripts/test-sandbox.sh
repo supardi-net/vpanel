@@ -102,4 +102,19 @@ curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/mail-su
 curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/fleet/nodes/sg-edge/proxy/plugins/redis-cache/install | grep -q '"verifiedEd25519":true'
 curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/fleet/nodes/sg-edge/proxy/plugins/redis-cache | grep -q '"ok":true'
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 PLUGIN ENGINE TESTS PASSED!"
+echo ">>> 8. Verifying Phase 4 Official Sidecar Plugin (vpanel-plugin-nginx via Unix Socket IPC)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/install | grep -q '"verifiedEd25519":true'
+curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/health | grep -q '"nginxInstalled":true'
+
+# Deploy real virtual host `tokobagus.test` -> real Nginx conf + nginx -t + reload!
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"domain":"tokobagus.test","type":"static","autoSsl":false,"wafEnabled":true}' \
+  http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/sites | grep -q '"domain":"tokobagus.test"'
+
+# Verify REAL Nginx on port 80 serves `tokobagus.test` and blocks sqlmap WAF probe with 403!
+curl -sf -H "Host: tokobagus.test" http://127.0.0.1:80/ | grep -q "vPanel Nginx Sidecar"
+WAF_CODE=$(curl -s -o /dev/null -w "%{http_code}" -A "sqlmap/1.8" -H "Host: tokobagus.test" http://127.0.0.1:80/)
+echo "Live Nginx http://tokobagus.test -> HTTP 200 | WAF sqlmap probe -> HTTP $WAF_CODE"
+test "$WAF_CODE" = "403"
+
+echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 LIVE NGINX SIDECAR TESTS PASSED!"

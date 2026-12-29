@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::process::{Child, Command as StdCommand, Stdio};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use chrono::Utc;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -13,6 +15,8 @@ use flate2::Compression;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
 pub const SDK_API_VERSION: u32 = 1;
 
@@ -239,21 +243,38 @@ impl std::fmt::Display for PluginError {
 
 // ---------- Core Plugin Engine ----------
 
+struct RunningSidecar {
+    child: Child,
+    socket_path: PathBuf,
+}
+
+impl Drop for RunningSidecar {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
 #[derive(Clone)]
 pub struct PluginEngine {
     base_dir: PathBuf,
     registry_dir: PathBuf,
     installed_dir: PathBuf,
+    run_dir: PathBuf,
     verifying_key: VerifyingKey,
     registry: Arc<RwLock<RegistryIndex>>,
+    sidecars: Arc<Mutex<HashMap<String, RunningSidecar>>>,
 }
 
 impl PluginEngine {
     pub fn init(base_dir: PathBuf) -> Self {
         let registry_dir = base_dir.join("registry");
         let installed_dir = base_dir.join("installed");
+        let run_dir = base_dir.join("run");
         let _ = fs::create_dir_all(&registry_dir);
         let _ = fs::create_dir_all(&installed_dir);
+        let _ = fs::create_dir_all(&run_dir);
 
         let (verifying_key, index) = load_or_seed_local_registry(&registry_dir);
 
@@ -261,8 +282,10 @@ impl PluginEngine {
             base_dir,
             registry_dir,
             installed_dir,
+            run_dir,
             verifying_key,
             registry: Arc::new(RwLock::new(index)),
+            sidecars: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -550,6 +573,9 @@ impl PluginEngine {
         state.enabled = next;
         state.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
         self.save_installed_state(&state)?;
+        if !next {
+            self.stop_sidecar(plugin_id);
+        }
 
         Ok(PluginActionResponse {
             ok: true,
@@ -579,6 +605,7 @@ impl PluginEngine {
         state.restart_count += 1;
         state.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
         self.save_installed_state(&state)?;
+        self.stop_sidecar(plugin_id);
 
         Ok(PluginActionResponse {
             ok: true,
@@ -603,6 +630,7 @@ impl PluginEngine {
                 "Plugin '{plugin_id}' is not installed"
             )));
         }
+        self.stop_sidecar(plugin_id);
         fs::remove_dir_all(&dir)
             .map_err(|e| PluginError::Internal(format!("Failed to clean plugin files: {e}")))?;
 
@@ -616,6 +644,128 @@ impl PluginEngine {
             message: format!("Uninstalled '{plugin_id}' and reclaimed release disk space"),
             permission_diff: None,
         })
+    }
+
+    /// Stops a running plugin sidecar process and cleans its Unix Domain Socket.
+    pub fn stop_sidecar(&self, plugin_id: &str) {
+        if let Ok(mut guard) = self.sidecars.lock() {
+            guard.remove(plugin_id);
+        }
+        let sock = self.run_dir.join(format!("{plugin_id}.sock"));
+        let _ = fs::remove_file(sock);
+    }
+
+    /// Ensures an installed & enabled plugin sidecar binary is running on its isolated
+    /// Unix Domain Socket and returns the socket path.
+    pub async fn ensure_sidecar_running(&self, plugin_id: &str) -> Result<PathBuf, PluginError> {
+        validate_plugin_id(plugin_id)?;
+        let state = self.load_installed_state(plugin_id).ok_or_else(|| {
+            PluginError::NotFound(format!("Plugin '{plugin_id}' is not installed"))
+        })?;
+        if !state.enabled {
+            return Err(PluginError::BadRequest(format!(
+                "Plugin '{plugin_id}' is disabled"
+            )));
+        }
+
+        let socket_path = self.run_dir.join(format!("{plugin_id}.sock"));
+
+        // Reuse already-running sidecar if child is still alive and socket exists
+        {
+            let mut guard = self
+                .sidecars
+                .lock()
+                .map_err(|_| PluginError::Internal("Sidecar lock poisoned".into()))?;
+            if let Some(running) = guard.get_mut(plugin_id) {
+                match running.child.try_wait() {
+                    Ok(None) if socket_path.exists() => return Ok(socket_path),
+                    _ => {
+                        guard.remove(plugin_id);
+                    }
+                }
+            }
+        }
+
+        // Locate executable sidecar binary inside `installed/<id>/current/<entrypoint>`
+        let current_dir = self.installed_dir.join(plugin_id).join("current");
+        let manifest_str = fs::read_to_string(current_dir.join("plugin.toml")).map_err(|e| {
+            PluginError::Internal(format!("Missing plugin.toml for '{plugin_id}': {e}"))
+        })?;
+        let manifest: PluginToml = toml::from_str(&manifest_str).map_err(|e| {
+            PluginError::Internal(format!("Invalid plugin.toml for '{plugin_id}': {e}"))
+        })?;
+
+        let bin_path = current_dir.join(&manifest.runtime.entrypoint);
+        let resolved_bin = if bin_path.is_file() {
+            bin_path
+        } else if let Some(fallback) = locate_sidecar_binary(plugin_id) {
+            fallback
+        } else {
+            return Err(PluginError::NotFound(format!(
+                "No executable sidecar binary bundled for plugin '{plugin_id}' yet"
+            )));
+        };
+
+        let _ = fs::create_dir_all(&self.run_dir);
+        let _ = fs::remove_file(&socket_path);
+        let data_dir = self.installed_dir.join(plugin_id).join("data");
+        let _ = fs::create_dir_all(&data_dir);
+
+        let child = StdCommand::new(&resolved_bin)
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                PluginError::Internal(format!(
+                    "Failed to spawn sidecar {}: {e}",
+                    resolved_bin.display()
+                ))
+            })?;
+
+        {
+            let mut guard = self
+                .sidecars
+                .lock()
+                .map_err(|_| PluginError::Internal("Sidecar lock poisoned".into()))?;
+            guard.insert(
+                plugin_id.to_string(),
+                RunningSidecar {
+                    child,
+                    socket_path: socket_path.clone(),
+                },
+            );
+        }
+
+        // Wait up to 3 seconds for Unix Domain Socket readiness
+        for _ in 0..60 {
+            if socket_path.exists() && UnixStream::connect(&socket_path).await.is_ok() {
+                return Ok(socket_path);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        self.stop_sidecar(plugin_id);
+        Err(PluginError::Internal(format!(
+            "Timed out waiting for plugin sidecar socket {}",
+            socket_path.display()
+        )))
+    }
+
+    /// Forwards an HTTP/1.1 request to a plugin sidecar over its isolated Unix Domain Socket.
+    pub async fn proxy_sidecar_request(
+        &self,
+        plugin_id: &str,
+        method: &str,
+        path_and_query: &str,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Result<(u16, String, Vec<u8>), PluginError> {
+        let socket_path = self.ensure_sidecar_running(plugin_id).await?;
+        proxy_unix_socket_http(&socket_path, method, path_and_query, content_type, body).await
     }
 
     /// Serves a versioned UI bundle asset (`ui/entry.js`, `ui/style.css`) for an installed release.
@@ -865,6 +1015,9 @@ pub fn safe_extract_tar_gz(bytes: &[u8], dest_dir: &Path) -> Result<(), PluginEr
                 .map_err(|e| PluginError::Internal(format!("extract read failed: {e}")))?;
             fs::write(&target_path, content)
                 .map_err(|e| PluginError::Internal(format!("extract write failed: {e}")))?;
+            if rel.starts_with("bin") {
+                let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o755));
+            }
         }
     }
     Ok(())
@@ -974,6 +1127,19 @@ pub fn pack_and_sign_vpkg(
             manifest.plugin.id, manifest.plugin.version
         );
         append_file("bin/healthcheck.sh", health_stub.as_bytes())?;
+
+        // If a real compiled sidecar binary exists for this plugin, bundle & sign it inside .vpkg!
+        if let Some(sidecar_path) = locate_sidecar_binary(&manifest.plugin.id) {
+            if let Ok(bin_bytes) = fs::read(&sidecar_path) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bin_bytes.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, &manifest.runtime.entrypoint, bin_bytes.as_slice())
+                    .map_err(|e| PluginError::Internal(format!("tar append bin failed: {e}")))?;
+            }
+        }
         builder
             .finish()
             .map_err(|e| PluginError::Internal(format!("tar finish failed: {e}")))?;
@@ -986,6 +1152,134 @@ pub fn pack_and_sign_vpkg(
     let signature = signing_key.sign(digest.as_bytes());
     let sig_hex = hex::encode(signature.to_bytes());
     Ok((archive_bytes, digest, sig_hex))
+}
+
+fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
+    let bin_name = match plugin_id {
+        "nginx-proxy" => "vpanel-plugin-nginx",
+        _ => return None,
+    };
+
+    let mut candidates = Vec::new();
+    if let Ok(dir) = std::env::var("VPANEL_PLUGIN_BINS_DIR") {
+        candidates.push(PathBuf::from(dir).join(bin_name));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(bin_name));
+        }
+    }
+    candidates.push(PathBuf::from("/usr/local/lib/vpanel/plugin-bins").join(bin_name));
+    candidates.push(PathBuf::from("/usr/local/bin").join(bin_name));
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+async fn proxy_unix_socket_http(
+    socket_path: &Path,
+    method: &str,
+    path_and_query: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Result<(u16, String, Vec<u8>), PluginError> {
+    let mut stream = UnixStream::connect(socket_path).await.map_err(|e| {
+        PluginError::Internal(format!(
+            "Failed connecting to plugin IPC socket {}: {e}",
+            socket_path.display()
+        ))
+    })?;
+
+    let target = if path_and_query.starts_with('/') {
+        path_and_query.to_string()
+    } else {
+        format!("/{path_and_query}")
+    };
+
+    let mut req = format!(
+        "{method} {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if let Some(ct) = content_type {
+        req.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    req.push_str("\r\n");
+
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| PluginError::Internal(format!("IPC write headers failed: {e}")))?;
+    if !body.is_empty() {
+        stream
+            .write_all(body)
+            .await
+            .map_err(|e| PluginError::Internal(format!("IPC write body failed: {e}")))?;
+    }
+    stream
+        .flush()
+        .await
+        .map_err(|e| PluginError::Internal(format!("IPC flush failed: {e}")))?;
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|e| PluginError::Internal(format!("IPC read failed: {e}")))?;
+
+    let split_idx = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| PluginError::Internal("Malformed HTTP response from plugin sidecar".into()))?;
+    let header_str = String::from_utf8_lossy(&raw[..split_idx]);
+    let resp_body = raw[split_idx + 4..].to_vec();
+
+    let status_code = header_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(502);
+
+    let mut resp_ct = "application/json".to_string();
+    let mut is_chunked = false;
+    for line in header_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("content-type") {
+                resp_ct = v.trim().to_string();
+            } else if k.eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+
+    let decoded_body = if is_chunked {
+        decode_chunked_body(&resp_body)
+    } else {
+        resp_body
+    };
+
+    Ok((status_code, resp_ct, decoded_body))
+}
+
+fn decode_chunked_body(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < input.len() {
+        let Some(crlf) = input[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_str = String::from_utf8_lossy(&input[pos..pos + crlf]);
+        let size = usize::from_str_radix(size_str.trim().split(';').next().unwrap_or("0"), 16)
+            .unwrap_or(0);
+        pos += crlf + 2;
+        if size == 0 || pos + size > input.len() {
+            break;
+        }
+        out.extend_from_slice(&input[pos..pos + size]);
+        pos += size + 2;
+    }
+    out
 }
 
 fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIndex) {
