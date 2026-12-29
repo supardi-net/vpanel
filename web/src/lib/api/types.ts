@@ -474,6 +474,12 @@ export interface NginxSite {
 		forceHttps: boolean;
 		hsts: boolean;
 		http3: boolean;
+		issuer?: string;
+		tlsStatus?: 'valid' | 'expiring' | 'expired' | 'san-mismatch' | 'missing-cert' | 'disabled';
+		tlsError?: string;
+		matchedSan?: string;
+		certPath?: string;
+		checkedAt?: string;
 	};
 	security: {
 		wafEnabled: boolean;

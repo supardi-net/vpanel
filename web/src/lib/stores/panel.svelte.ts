@@ -65,6 +65,7 @@ import {
 	updateLivePgTuning,
 	updateLivePlugin,
 	updateLiveSecurityPolicy,
+	verifyLiveNginxTls,
 	type LivePluginStatus
 } from '#lib/api/client';
 import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
@@ -384,6 +385,28 @@ class PanelStore {
 				fixHref: '/plugins/nginx-proxy/security',
 				autoFixable: true
 			});
+
+			const brokenTlsSites = srv.nginx.sites.filter(
+				(s) =>
+					s.ssl.enabled &&
+					(s.ssl.tlsStatus === 'san-mismatch' ||
+						s.ssl.tlsStatus === 'expired' ||
+						s.ssl.tlsStatus === 'missing-cert')
+			);
+			if (brokenTlsSites.length > 0) {
+				checks.push({
+					id: 'plugin-nginx-tls',
+					category: 'plugins',
+					standard: 'RFC 6125 / X.509 TLS',
+					title: 'All Active Nginx Sites Have Valid Matching TLS Certificates',
+					description: `${brokenTlsSites.length} site(s) have TLS errors (${brokenTlsSites.map((s) => `${s.domain}: ${s.ssl.tlsStatus}`).join(', ')}). Inspect SSL Certificates to fix SAN mismatch or renew.`,
+					severity: 'high',
+					passed: false,
+					fixLabel: 'Inspect TLS Errors',
+					fixHref: '/plugins/nginx-proxy/ssl',
+					autoFixable: false
+				});
+			}
 		}
 
 		if (isPluginActive('postgres-db')) {
@@ -2030,9 +2053,42 @@ class PanelStore {
 			}
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void this.verifyNginxTls();
+			return;
+		}
 		toastStore.push(siteId ? 'TLS certificate renewed (90 days)' : 'All TLS certificates renewed', {
 			tone: 'ok'
 		});
+	}
+
+	async verifyNginxTls() {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const fresh = await verifyLiveNginxTls(this.liveApiBase, this.liveNodeId(serverId));
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, nginx: fresh }));
+				const bad = fresh.sites.filter(
+					(s) =>
+						s.ssl.enabled &&
+						(s.ssl.tlsStatus === 'san-mismatch' ||
+							s.ssl.tlsStatus === 'expired' ||
+							s.ssl.tlsStatus === 'missing-cert')
+				);
+				if (bad.length > 0) {
+					toastStore.push(`TLS audit found ${bad.length} certificate error(s)`, {
+						description: bad.map((s) => `${s.domain} (${s.ssl.tlsStatus})`).join(', '),
+						tone: 'danger'
+					});
+				} else {
+					toastStore.push('All TLS certificates verified (X.509 & RFC 6125 SAN OK)', {
+						tone: 'ok'
+					});
+				}
+				return;
+			}
+		}
+		toastStore.push('TLS certificates checked', { tone: 'ok' });
 	}
 
 	updateNginxGlobalSecurity(patch: Partial<NginxGlobalSecurity>) {

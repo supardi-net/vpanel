@@ -953,6 +953,23 @@ export async function updateLiveNginxGlobalSecurity(
 	}
 }
 
+export async function verifyLiveNginxTls(
+	base: string,
+	nodeId?: string
+): Promise<NginxData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/tls/check`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as NginxData;
+	} catch {
+		return null;
+	}
+}
+
 // ---------- Phase 4 #2: Official Sidecar Plugin Proxy (`vpanel-plugin-docker`) ----------
 
 export async function fetchLiveDockerState(

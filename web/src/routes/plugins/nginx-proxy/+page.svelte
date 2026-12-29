@@ -5,7 +5,7 @@
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { ChevronRight, Globe, Lock, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
+	import { AlertTriangle, ChevronRight, Globe, Lock, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let domain = $state('');
@@ -123,15 +123,30 @@
 
 							<div class="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
 								{#if site.ssl.enabled}
-									<span
-										class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold"
-										style={site.ssl.expiresDays <= 21
-											? 'background: var(--warn-soft); color: var(--warn);'
-											: 'background: var(--ok-soft); color: var(--ok);'}
-									>
-										<Lock size={10} />
-										TLS ({site.ssl.expiresDays}d)
-									</span>
+									{#if site.ssl.tlsStatus === 'san-mismatch' || site.ssl.tlsStatus === 'expired' || site.ssl.tlsStatus === 'missing-cert'}
+										<span
+											class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold"
+											style="background: var(--danger-soft); color: var(--danger);"
+											title={site.ssl.tlsError ?? 'TLS certificate error'}
+										>
+											<AlertTriangle size={10} />
+											{site.ssl.tlsStatus === 'san-mismatch'
+												? 'TLS SAN Mismatch'
+												: site.ssl.tlsStatus === 'expired'
+													? 'TLS Expired'
+													: 'Cert Missing'}
+										</span>
+									{:else}
+										<span
+											class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold"
+											style={site.ssl.expiresDays <= 21 || site.ssl.tlsStatus === 'expiring'
+												? 'background: var(--warn-soft); color: var(--warn);'
+												: 'background: var(--ok-soft); color: var(--ok);'}
+										>
+											<Lock size={10} />
+											TLS ({site.ssl.expiresDays}d)
+										</span>
+									{/if}
 								{:else}
 									<span
 										class="rounded px-1.5 py-0.5 font-semibold"
@@ -158,6 +173,14 @@
 									</span>
 								{/if}
 							</div>
+							{#if site.ssl.tlsError && (site.ssl.tlsStatus === 'san-mismatch' || site.ssl.tlsStatus === 'expired' || site.ssl.tlsStatus === 'missing-cert')}
+								<p
+									class="rounded-lg px-2.5 py-1.5 text-[11px]"
+									style="background: var(--danger-soft); color: var(--danger);"
+								>
+									{site.ssl.tlsError}
+								</p>
+							{/if}
 						</div>
 
 						<div class="flex shrink-0 items-center gap-1.5">

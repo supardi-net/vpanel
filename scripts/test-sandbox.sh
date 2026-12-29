@@ -132,6 +132,16 @@ if [[ -f "deploy/docker/certs/wildcard.crt" ]]; then
   PORTAL_H=$(curl -sfk --resolve portal.vpanel.test:443:127.0.0.1 https://portal.vpanel.test/api/v1/health)
   echo "$PORTAL_H" | grep -q '"server":"vpaneld-portal"'
   echo "Live HTTPS https://panel.vpanel.test & https://portal.vpanel.test -> TLS 1.3 OK!"
+
+  # Verify Real X.509 & RFC 6125 TLS Inspector: tokobagus.test -> valid, unmatched.test -> san-mismatch!
+  TLS_OK=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/tls/check)
+  echo "$TLS_OK" | grep -q '"tlsStatus":"valid"'
+  TLS_BAD=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+    -d '{"domain":"unmatched-e2e.test","type":"static","autoSsl":true,"wafEnabled":true}' \
+    http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/sites)
+  echo "$TLS_BAD" | grep -q '"tlsStatus":"san-mismatch"'
+  curl -sf -b "$COOKIE_JAR" -X DELETE http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/sites/unmatched-e2e.test >/dev/null
+  echo "X.509 & RFC 6125 TLS Inspector -> valid & san-mismatch detected accurately!"
 else
   # Fallback HTTP-only verification when local mkcert certs are not generated
   curl -sf -H "Host: tokobagus.test" http://127.0.0.1:80/ | grep -q "vPanel Nginx Sidecar"

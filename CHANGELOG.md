@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Real X.509 TLS Certificate & RFC 6125 SAN Inspector (`vpanel-plugin-nginx` + WebUI)**:
+  - Sidecar `vpanel-plugin-nginx` kini membedah sertifikat X.509 nyata (`openssl x509`) untuk membaca **Issuer asli**, **sisa hari kadaluarsa**, dan mencocokkan **Subject Alternative Name (SAN)** secara ketat sesuai RFC 6125 (otomatis mendeteksi `san-mismatch` termasuk wildcard 1-level `*.test`, `missing-cert`, `expiring`, dan `expired`), serta menyediakan endpoint `POST /tls/check`.
+  - WebUI `/plugins/nginx-proxy`, `/plugins/nginx-proxy/ssl` (tombol **Verify TLS** + banner error diagnostik), dan **Security Center (`/security`)** langsung menampilkan peringatan jika ada domain dengan error TLS.
 - **Phase 4 — Official Plugin Sidecar #3: `vpanel-plugin-postgres` (Real PostgreSQL Studio via Unix Socket)**:
   - **`crates/vpanel-plugin-postgres`**: Sidecar Rust mandiri di balik Unix Domain Socket untuk mengelola PostgreSQL nyata (buat/hapus database, kelola ekstensi `uuid-ossp`/`pg_trgm`, buat/hapus role **SCRAM-SHA-256** dengan connection limit, eksekusi backup **`pg_dump`** asli ke disk, kelola aturan `pg_hba.conf`, dan tulis/reload `conf.d/99-vpanel-tuning.conf`), lengkap dengan validasi anti-SQL-injection ketat serta **Self-Protection Guard (`HTTP 403`)** yang melarang penghapusan database/role sistem `postgres`.
   - **Bundling `.vpkg`, Docker Sandbox PostgreSQL 15 & WebUI Live**: Otomatis dikemas ke `vpanel-plugin-postgres` di `.vpkg` Engine, `release.yml`, `scripts/install.sh`, dan Docker Sandbox (PostgreSQL 15 + `postgresql-contrib`), tersambung langsung ke `/plugins/postgres-db/*`, serta terverifikasi di Step 11 `scripts/test-sandbox.sh`.

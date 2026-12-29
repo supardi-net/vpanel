@@ -11,7 +11,7 @@ use axum::{
     routing::{get, patch, post, put},
     Json, Router,
 };
-use chrono::Utc;
+use chrono::{NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixListener;
 use tokio::process::Command;
@@ -29,6 +29,19 @@ pub struct NginxSslConfig {
     pub force_https: bool,
     pub hsts: bool,
     pub http3: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// "valid" | "expiring" | "expired" | "san-mismatch" | "missing-cert" | "disabled"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_san: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,6 +377,193 @@ pub fn resolve_ssl_cert_pair(certs_dir: &Path, domain: &str) -> Option<(PathBuf,
     None
 }
 
+/// Strict RFC 6125 DNS SAN matcher (rejects 1-level TLD wildcards like `*.test` just like Chrome/curl).
+pub fn san_matches_domain(san: &str, domain: &str) -> bool {
+    let s = san.trim().to_ascii_lowercase();
+    let d = domain.trim().to_ascii_lowercase();
+    if s.is_empty() || d.is_empty() {
+        return false;
+    }
+    if s == d {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix("*.") {
+        // Must have at least 2 domain labels after "*." (e.g., "*.vpanel.test", NOT "*.test")
+        if !rest.contains('.') {
+            return false;
+        }
+        let suffix = format!(".{rest}");
+        if let Some(prefix) = d.strip_suffix(&suffix) {
+            // Wildcard matches exactly one leftmost label (no dots in prefix)
+            return !prefix.is_empty() && !prefix.contains('.');
+        }
+    }
+    false
+}
+
+fn parse_openssl_not_after_days(not_after_raw: &str) -> Option<i64> {
+    // OpenSSL outputs e.g. "Mar 29 10:21:39 2029 GMT" or "Mar  2 10:21:39 2029 GMT"
+    let normalized = not_after_raw
+        .trim()
+        .trim_end_matches("GMT")
+        .trim()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let parsed = NaiveDateTime::parse_from_str(&normalized, "%b %e %H:%M:%S %Y").ok()?;
+    let diff = parsed.and_utc().signed_duration_since(Utc::now());
+    Some(diff.num_days())
+}
+
+fn extract_issuer_label(issuer_line: &str) -> String {
+    let body = issuer_line.trim_start_matches("issuer=").trim();
+    for key in ["CN = ", "CN=", "O = ", "O="] {
+        if let Some(idx) = body.find(key) {
+            let after = &body[idx + key.len()..];
+            let end = after.find(',').unwrap_or(after.len());
+            let val = after[..end].trim();
+            if !val.is_empty() {
+                return val.to_string();
+            }
+        }
+    }
+    body.to_string()
+}
+
+pub fn inspect_site_tls(certs_dir: &Path, site: &mut NginxSite) {
+    let checked_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    site.ssl.checked_at = Some(checked_at);
+
+    if !site.ssl.enabled {
+        site.ssl.tls_status = Some("disabled".to_string());
+        site.ssl.tls_error = None;
+        site.ssl.matched_san = None;
+        site.ssl.cert_path = None;
+        site.ssl.issuer = None;
+        return;
+    }
+
+    let Some((crt_path, _key_path)) = resolve_ssl_cert_pair(certs_dir, &site.domain) else {
+        site.ssl.tls_status = Some("missing-cert".to_string());
+        site.ssl.expires_days = 0;
+        site.ssl.issuer = None;
+        site.ssl.matched_san = None;
+        site.ssl.cert_path = None;
+        site.ssl.tls_error = Some(format!(
+            "No TLS certificate found for '{}' in {} — serving HTTP only.",
+            site.domain,
+            certs_dir.display()
+        ));
+        return;
+    };
+
+    site.ssl.cert_path = Some(crt_path.display().to_string());
+
+    let output = std::process::Command::new("openssl")
+        .args([
+            "x509",
+            "-in",
+            crt_path.to_string_lossy().as_ref(),
+            "-noout",
+            "-issuer",
+            "-enddate",
+            "-ext",
+            "subjectAltName",
+        ])
+        .output();
+
+    let Ok(out) = output else {
+        site.ssl.tls_status = Some("missing-cert".to_string());
+        site.ssl.tls_error = Some("openssl binary unavailable to inspect certificate".to_string());
+        return;
+    };
+
+    if !out.status.success() {
+        site.ssl.tls_status = Some("missing-cert".to_string());
+        site.ssl.expires_days = 0;
+        site.ssl.tls_error = Some(format!(
+            "Invalid or unreadable X.509 certificate at {}",
+            crt_path.display()
+        ));
+        return;
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut issuer = None;
+    let mut days_left: Option<i64> = None;
+    let mut dns_sans: Vec<String> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("issuer=") {
+            issuer = Some(extract_issuer_label(trimmed));
+        } else if let Some(val) = trimmed.strip_prefix("notAfter=") {
+            days_left = parse_openssl_not_after_days(val);
+        } else if trimmed.contains("DNS:") {
+            for part in trimmed.split(',') {
+                if let Some(dns) = part.trim().strip_prefix("DNS:") {
+                    let clean = dns.trim();
+                    if !clean.is_empty() {
+                        dns_sans.push(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    site.ssl.issuer = issuer;
+    if let Some(d) = days_left {
+        site.ssl.expires_days = d.max(0) as u32;
+    }
+
+    let matched = dns_sans
+        .iter()
+        .find(|san| san_matches_domain(san, &site.domain))
+        .cloned();
+
+    if matched.is_none() {
+        let has_tld_wildcard = dns_sans.iter().any(|s| {
+            s.starts_with("*.") && !s[2..].contains('.') && site.domain.ends_with(&s[1..])
+        });
+        site.ssl.tls_status = Some("san-mismatch".to_string());
+        site.ssl.matched_san = None;
+        site.ssl.tls_error = Some(if has_tld_wildcard {
+            format!(
+                "SAN mismatch for '{}': browsers reject 1-level TLD wildcards (RFC 6125). Use '*.vpanel.test' or add '{}' to your certificate SAN.",
+                site.domain, site.domain
+            )
+        } else {
+            format!(
+                "Certificate SAN ({}) does not cover '{}'.",
+                if dns_sans.is_empty() {
+                    "none".to_string()
+                } else {
+                    dns_sans.join(", ")
+                },
+                site.domain
+            )
+        });
+        return;
+    }
+
+    site.ssl.matched_san = matched;
+
+    match days_left {
+        Some(d) if d <= 0 => {
+            site.ssl.tls_status = Some("expired".to_string());
+            site.ssl.tls_error = Some("TLS certificate has expired — renew immediately.".to_string());
+        }
+        Some(d) if d <= 21 => {
+            site.ssl.tls_status = Some("expiring".to_string());
+            site.ssl.tls_error = Some(format!("TLS certificate expires in {d} day(s)."));
+        }
+        _ => {
+            site.ssl.tls_status = Some("valid".to_string());
+            site.ssl.tls_error = None;
+        }
+    }
+}
+
 fn push_site_locations(out: &mut String, site: &NginxSite, sites_root: &Path, slug: &str) {
     if site.security.security_headers {
         out.push_str("    add_header X-Frame-Options \"SAMEORIGIN\" always;\n");
@@ -557,6 +757,7 @@ fn build_router(state: AppState) -> Router {
         )
         .route("/sites/{id}/config", get(site_config_handler))
         .route("/security", put(update_security_handler))
+        .route("/tls/check", post(check_tls_handler))
         .route("/reload", post(reload_handler))
         .with_state(state)
 }
@@ -579,21 +780,43 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthReply> {
 }
 
 async fn state_handler(State(state): State<AppState>) -> Json<NginxStateData> {
-    let data = state
+    let mut data = state
         .inner
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
+    for site in &mut data.sites {
+        inspect_site_tls(&state.certs_dir, site);
+    }
     Json(data)
 }
 
 async fn list_sites_handler(State(state): State<AppState>) -> Json<Vec<NginxSite>> {
-    let sites = state
+    let mut sites = state
         .inner
         .read()
         .map(|g| g.sites.clone())
         .unwrap_or_default();
+    for site in &mut sites {
+        inspect_site_tls(&state.certs_dir, site);
+    }
     Json(sites)
+}
+
+async fn check_tls_handler(State(state): State<AppState>) -> Json<NginxStateData> {
+    let mut data = state
+        .inner
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for site in &mut data.sites {
+        inspect_site_tls(&state.certs_dir, site);
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        guard.sites = data.sites.clone();
+    }
+    state.persist();
+    Json(data)
 }
 
 async fn create_site_handler(
@@ -668,7 +891,7 @@ async fn create_site_handler(
             .into_response();
     }
 
-    let site = NginxSite {
+    let mut site = NginxSite {
         id: format!("nx-{}", Utc::now().timestamp_millis()),
         domain: domain.clone(),
         site_type,
@@ -684,6 +907,12 @@ async fn create_site_handler(
             force_https: req.auto_ssl,
             hsts: req.auto_ssl,
             http3: req.auto_ssl,
+            issuer: None,
+            tls_status: None,
+            tls_error: None,
+            matched_san: None,
+            cert_path: None,
+            checked_at: None,
         },
         security: NginxSiteSecurity {
             waf_enabled: req.waf_enabled,
@@ -695,6 +924,7 @@ async fn create_site_handler(
         traffic24h: "0 B".to_string(),
         custom_directives: String::new(),
     };
+    inspect_site_tls(&state.certs_dir, &mut site);
 
     let global_sec = state
         .inner
@@ -1060,6 +1290,17 @@ mod tests {
         assert!(validate_domain("../etc/passwd").is_err());
         assert!(validate_upstream("127.0.0.1:3000").is_ok());
         assert!(validate_upstream("127.0.0.1:3000; return 200;").is_err());
+    }
+
+    #[test]
+    fn rfc6125_san_matching_rejects_tld_wildcards() {
+        assert!(san_matches_domain("supardi.test", "supardi.test"));
+        assert!(san_matches_domain("*.vpanel.test", "panel.vpanel.test"));
+        assert!(san_matches_domain("*.vpanel.test", "supardi.vpanel.test"));
+        // RFC 6125 rejects multi-level match and 1-level TLD wildcard (*.test)
+        assert!(!san_matches_domain("*.vpanel.test", "a.b.vpanel.test"));
+        assert!(!san_matches_domain("*.vpanel.test", "vpanel.test"));
+        assert!(!san_matches_domain("*.test", "supardi.test"));
     }
 
     #[tokio::test]
