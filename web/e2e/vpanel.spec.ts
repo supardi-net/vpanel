@@ -176,12 +176,15 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 			200
 		);
 
-		// Collapse into mini icon-rail (~64px) and verify nav icons stay clickable
+		// Collapse into mini icon-rail (~64px) and verify hover tooltip appears cleanly
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		await expect
 			.poll(() => desktopAside.evaluate((el) => Math.round(el.getBoundingClientRect().width)))
 			.toBe(64);
-		await expect(desktopAside.getByRole('link', { name: 'Plugin Store' })).toBeVisible();
+		const miniPluginLink = desktopAside.getByRole('link', { name: 'Plugin Store' });
+		await expect(miniPluginLink).toBeVisible();
+		await miniPluginLink.hover();
+		await expect(page.getByRole('tooltip')).toContainText('Plugin Store');
 
 		// Expand back to full width
 		await page.getByRole('button', { name: 'Toggle sidebar' }).click();

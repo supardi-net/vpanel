@@ -24,7 +24,15 @@
 		oncloseMobile?: () => void;
 	}
 
+	interface TooltipState {
+		label: string;
+		sub?: string;
+		top: number;
+		left: number;
+	}
+
 	let { desktopOpen = true, mobileOpen = false, oncloseMobile }: Props = $props();
+	let tooltip = $state<TooltipState | null>(null);
 
 	const coreNav: Array<{
 		href: string;
@@ -52,21 +60,55 @@
 	}
 
 	function handleNavClick() {
+		tooltip = null;
 		oncloseMobile?.();
 	}
+
+	function showTip(el: HTMLElement, label: string, sub?: string) {
+		const r = el.getBoundingClientRect();
+		tooltip = {
+			label,
+			sub,
+			top: r.top + r.height / 2,
+			left: r.right + 10
+		};
+	}
+
+	function hideTip() {
+		tooltip = null;
+	}
+
+	function tipSubFor(badge?: 'plugins' | 'servers'): string | undefined {
+		if (badge === 'servers') return `${panelStore.servers.length} nodes`;
+		if (badge === 'plugins' && panelStore.updatesAvailableCount > 0) {
+			return t('topbar.updatesCount', { count: panelStore.updatesAvailableCount });
+		}
+		return undefined;
+	}
+
+	$effect(() => {
+		if (desktopOpen) tooltip = null;
+	});
 </script>
 
 {#snippet sidebarContent(compact: boolean)}
 	<div class="flex h-full flex-col">
 		<!-- Brand -->
 		<div
-			class={['flex h-14 items-center border-b', compact ? 'justify-center px-2' : 'justify-between px-4']}
+			class={[
+				'flex h-14 items-center border-b',
+				compact ? 'justify-center px-2' : 'justify-between px-4'
+			]}
 			style="border-color: var(--border-subtle);"
 		>
 			<a
 				href="/"
 				onclick={handleNavClick}
-				title="vPanel — Rust Micro-Core"
+				onmouseenter={(e) => compact && showTip(e.currentTarget, 'vPanel', 'Rust Micro-Core v0.1')}
+				onmouseleave={hideTip}
+				onfocus={(e) => compact && showTip(e.currentTarget, 'vPanel', 'Rust Micro-Core v0.1')}
+				onblur={hideTip}
+				aria-label="vPanel"
 				class="flex items-center gap-2.5"
 			>
 				<div
@@ -112,7 +154,20 @@
 				<a
 					href="/servers"
 					onclick={handleNavClick}
-					title="{panelStore.activeServer.name} ({panelStore.system.ipv4}) — {panelStore.servers.length} nodes"
+					onmouseenter={(e) =>
+						showTip(
+							e.currentTarget,
+							panelStore.activeServer.name,
+							`${panelStore.system.ipv4} · ${panelStore.servers.length} nodes`
+						)}
+					onmouseleave={hideTip}
+					onfocus={(e) =>
+						showTip(
+							e.currentTarget,
+							panelStore.activeServer.name,
+							`${panelStore.system.ipv4} · ${panelStore.servers.length} nodes`
+						)}
+					onblur={hideTip}
 					aria-label="{t('servers.switchLabel')}: {panelStore.activeServer.name}"
 					class="relative flex size-9 items-center justify-center rounded-lg border transition-colors"
 					style="background: var(--bg-surface-subtle); border-color: var(--border-subtle); color: var(--text-primary);"
@@ -158,6 +213,7 @@
 		<!-- Nav Groups -->
 		<nav
 			aria-label={t('nav.mainNavAria')}
+			onscroll={hideTip}
 			class={['flex-1 overflow-y-auto py-4', compact ? 'space-y-4 px-2' : 'space-y-6 px-3']}
 		>
 			<div>
@@ -175,7 +231,12 @@
 							<a
 								href={item.href}
 								onclick={handleNavClick}
-								title={compact ? t(item.labelKey) : undefined}
+								onmouseenter={(e) =>
+									compact && showTip(e.currentTarget, t(item.labelKey), tipSubFor(item.badge))}
+								onmouseleave={hideTip}
+								onfocus={(e) =>
+									compact && showTip(e.currentTarget, t(item.labelKey), tipSubFor(item.badge))}
+								onblur={hideTip}
 								aria-label={compact ? t(item.labelKey) : undefined}
 								aria-current={isActive(item.href) ? 'page' : undefined}
 								class={[
@@ -222,7 +283,10 @@
 			</div>
 
 			<!-- Dynamic Installed Plugins Group (per active server) -->
-			<div class={compact ? 'border-t pt-3' : undefined} style="border-color: var(--border-subtle);">
+			<div
+				class={compact ? 'border-t pt-3' : undefined}
+				style="border-color: var(--border-subtle);"
+			>
 				{#if !compact}
 					<div class="mb-1.5 flex items-center justify-between px-2.5">
 						<p
@@ -249,7 +313,10 @@
 						<a
 							href="/plugins"
 							onclick={handleNavClick}
-							title={t('nav.addPluginTooltip')}
+							onmouseenter={(e) => showTip(e.currentTarget, t('nav.addPluginTooltip'))}
+							onmouseleave={hideTip}
+							onfocus={(e) => showTip(e.currentTarget, t('nav.addPluginTooltip'))}
+							onblur={hideTip}
 							aria-label={t('nav.addPluginTooltip')}
 							class="flex items-center justify-center rounded-lg border border-dashed p-2.5"
 							style="border-color: var(--border-subtle); color: var(--text-muted);"
@@ -279,7 +346,12 @@
 								<a
 									href="/plugins/{plugin.id}"
 									onclick={handleNavClick}
-									title={compact ? plugin.shortName : undefined}
+									onmouseenter={(e) =>
+										compact && showTip(e.currentTarget, plugin.shortName, `v${plugin.version}`)}
+									onmouseleave={hideTip}
+									onfocus={(e) =>
+										compact && showTip(e.currentTarget, plugin.shortName, `v${plugin.version}`)}
+									onblur={hideTip}
 									aria-label={compact ? plugin.shortName : undefined}
 									aria-current={isActive(`/plugins/${plugin.id}`) ? 'page' : undefined}
 									class={[
@@ -322,13 +394,28 @@
 			style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
 		>
 			{#if compact}
-				<span
+				<button
+					type="button"
 					class="rounded px-1.5 py-1 font-mono text-[10px] font-semibold"
 					style="background: var(--bg-surface); color: var(--text-secondary);"
-					title="{t('nav.coreBinary')}: {panelStore.system.coreBinaryMb} MB · {t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })} ({panelStore.totalPluginDiskMb.toFixed(0)} MB)"
+					aria-label="{t('nav.coreBinary')}: {panelStore.system.coreBinaryMb} MB"
+					onmouseenter={(e) =>
+						showTip(
+							e.currentTarget,
+							`${t('nav.coreBinary')}: ${panelStore.system.coreBinaryMb} MB`,
+							`${t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })} · ${panelStore.totalPluginDiskMb.toFixed(0)} MB`
+						)}
+					onmouseleave={hideTip}
+					onfocus={(e) =>
+						showTip(
+							e.currentTarget,
+							`${t('nav.coreBinary')}: ${panelStore.system.coreBinaryMb} MB`,
+							`${t('nav.pluginsInstalled', { count: panelStore.installedPlugins.length })} · ${panelStore.totalPluginDiskMb.toFixed(0)} MB`
+						)}
+					onblur={hideTip}
 				>
 					{panelStore.system.coreBinaryMb}M
-				</span>
+				</button>
 			{:else}
 				<div class="flex items-center justify-between">
 					<span style="color: var(--text-secondary);">{t('nav.coreBinary')}</span>
@@ -369,6 +456,27 @@
 		{@render sidebarContent(!desktopOpen)}
 	</div>
 </aside>
+
+<!-- Floating Tooltip for Mini Sidebar (fixed positioning prevents scroll clipping) -->
+{#if tooltip && !desktopOpen}
+	<div
+		role="tooltip"
+		class="pointer-events-none fixed z-50 -translate-y-1/2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap"
+		style="top: {tooltip.top}px; left: {tooltip.left}px; background: var(--bg-elevated); border-color: var(--border-strong); color: var(--text-primary); box-shadow: var(--shadow-md);"
+	>
+		<span
+			class="absolute top-1/2 -left-1 size-2 -translate-y-1/2 rotate-45 border-b border-l"
+			style="background: var(--bg-elevated); border-color: var(--border-strong);"
+			aria-hidden="true"
+		></span>
+		<div class="font-medium leading-tight">{tooltip.label}</div>
+		{#if tooltip.sub}
+			<div class="mt-0.5 font-mono text-[10px]" style="color: var(--text-secondary);">
+				{tooltip.sub}
+			</div>
+		{/if}
+	</div>
+{/if}
 
 <!-- Mobile Drawer (Always full width) -->
 {#if mobileOpen}
