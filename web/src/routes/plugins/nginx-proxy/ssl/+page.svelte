@@ -68,17 +68,17 @@
 </script>
 
 <div class="space-y-4">
-	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-		<div>
+	<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+		<div class="min-w-0">
 			<h3 class="text-sm font-semibold">SSL / TLS Certificates (ACME)</h3>
 			<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-				Real-time X.509 certificate inspection (RFC 6125 SAN matching, issuer & expiry) and automated renewal.
+				Real-time X.509 certificate inspection (RFC 6125 SAN matching, issuer &amp; expiry) and automated renewal.
 			</p>
 		</div>
-		<div class="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+		<div class="flex flex-wrap items-center gap-2 shrink-0 lg:flex-nowrap lg:justify-end">
 			<button
 				type="button"
-				class="vp-btn vp-btn-secondary"
+				class="vp-btn vp-btn-secondary whitespace-nowrap text-xs"
 				onclick={() => {
 					wcResult = null;
 					wildcardOpen = true;
@@ -89,7 +89,7 @@
 			</button>
 			<button
 				type="button"
-				class="vp-btn vp-btn-secondary"
+				class="vp-btn vp-btn-secondary whitespace-nowrap text-xs"
 				onclick={() => void panelStore.verifyNginxTls()}
 			>
 				<ShieldCheck size={14} />
@@ -97,7 +97,7 @@
 			</button>
 			<button
 				type="button"
-				class="vp-btn vp-btn-primary"
+				class="vp-btn vp-btn-primary whitespace-nowrap text-xs"
 				onclick={() => panelStore.renewNginxSsl()}
 			>
 				<RefreshCw size={14} />

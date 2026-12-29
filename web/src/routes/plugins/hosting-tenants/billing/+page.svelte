@@ -1,18 +1,56 @@
 <script lang="ts">
+	import {
+		fetchLiveHostingBilling,
+		resolveLiveApiBase,
+		rotateLiveHostingBillingKey,
+		updateLiveHostingBilling,
+		type LiveBillingConfig,
+		type LiveBillingLog
+	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import { Copy, KeyRound, Play, RefreshCw, Save, ShieldCheck } from '@lucide/svelte';
 
 	let callbackUrl = $state('');
 	let rotatedSecret = $state<string | null>(null);
+	let liveBase = $state<string | null>(null);
+	let liveConfig = $state<LiveBillingConfig | null>(null);
+	let liveLogs = $state<LiveBillingLog[]>([]);
+	let cgroupV2Supported = $state(false);
+	let billingLoaded = false;
+
+	async function loadLiveBilling(base: string) {
+		const res = await fetchLiveHostingBilling(base);
+		if (!res || !res.ok) return;
+		liveBase = base;
+		liveConfig = res.config;
+		liveLogs = res.logs;
+		cgroupV2Supported = res.cgroupV2Supported;
+		callbackUrl = res.config.webhookUrl;
+	}
 
 	$effect(() => {
+		if (billingLoaded) return;
+		billingLoaded = true;
 		callbackUrl = panelStore.hosting.billingWebhookUrl;
+		const base = resolveLiveApiBase();
+		if (base !== null) {
+			void loadLiveBilling(base);
+		}
 	});
 
+	const activeKeyPrefix = $derived(
+		liveConfig ? liveConfig.apiKeyPrefix : panelStore.hosting.provisioningApiKeyPrefix
+	);
+	const cgroupDefault = $derived(
+		liveConfig ? liveConfig.cgroupIsolationDefault : panelStore.hosting.cgroupIsolationDefault
+	);
+	const displayLogs = $derived(liveConfig ? liveLogs : panelStore.hosting.billingLogs);
+
 	const endpoint = $derived(
-		`https://${panelStore.system.hostname}:${panelStore.settings.panelPort}/api/v1/plugins/hosting-tenants/proxy/provision`
+		`https://${panelStore.system.hostname}:${panelStore.settings.panelPort}/api/v1/billing/provision`
 	);
 
 	async function copyText(val: string, label: string) {
@@ -24,9 +62,56 @@
 		toastStore.push(`${label} copied`, { tone: 'ok' });
 	}
 
-	function saveBillingSettings(e: SubmitEvent) {
+	async function saveBillingSettings(e: SubmitEvent) {
 		e.preventDefault();
+		if (liveBase !== null) {
+			const res = await updateLiveHostingBilling({ webhookUrl: callbackUrl.trim() }, liveBase);
+			if (res.ok && res.config) liveConfig = res.config;
+			toastStore.push(res.ok ? 'Saved billing webhook URL' : 'Save failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			return;
+		}
 		panelStore.updateHostingBillingConfig({ billingWebhookUrl: callbackUrl.trim() });
+	}
+
+	async function handleRotateKey() {
+		const ok = await confirmStore.ask({
+			title: 'Rotate WHMCS / FOSSBilling API Key?',
+			description: 'Immediately invalidates the previous billing provisioning key.',
+			target: activeKeyPrefix,
+			consequence: 'Update your WHMCS/FOSSBilling server module with the newly generated key.',
+			confirmLabel: 'Rotate API Key'
+		});
+		if (!ok) return;
+		if (liveBase !== null) {
+			const res = await rotateLiveHostingBillingKey(liveBase);
+			if (res.ok && res.apiKey) {
+				rotatedSecret = res.apiKey;
+				await loadLiveBilling(liveBase);
+				toastStore.push(res.message, { tone: 'ok' });
+			} else {
+				toastStore.push('Rotation failed', { description: res.message, tone: 'danger' });
+			}
+			return;
+		}
+		rotatedSecret = panelStore.rotateHostingBillingKey();
+	}
+
+	async function handleToggleCgroupDefault() {
+		if (liveBase !== null) {
+			const res = await updateLiveHostingBilling(
+				{ cgroupIsolationDefault: !cgroupDefault },
+				liveBase
+			);
+			if (res.ok && res.config) liveConfig = res.config;
+			toastStore.push(res.message, { tone: res.ok ? 'ok' : 'danger' });
+			return;
+		}
+		panelStore.updateHostingBillingConfig({
+			cgroupIsolationDefault: !panelStore.hosting.cgroupIsolationDefault
+		});
 	}
 </script>
 
@@ -79,15 +164,15 @@
 		>
 			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 				<div>
-					<p class="text-xs font-semibold">WHM Provisioning API Key</p>
+					<p class="text-xs font-semibold">WHM Provisioning API Key (AES-256-GCM)</p>
 					<p class="mt-0.5 font-mono text-[11px]" style="color: var(--text-secondary);">
-						Active key prefix: {panelStore.hosting.provisioningApiKeyPrefix}
+						Active key prefix: {activeKeyPrefix} · Header: <code>X-vPanel-Billing-Key</code>
 					</p>
 				</div>
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary text-xs shrink-0"
-					onclick={() => (rotatedSecret = panelStore.rotateHostingBillingKey())}
+					onclick={() => void handleRotateKey()}
 				>
 					<RefreshCw size={13} />
 					Rotate API Key
@@ -135,17 +220,17 @@
 			<div class="flex items-center justify-between pt-2 text-xs">
 				<span class="inline-flex items-center gap-1.5" style="color: var(--ok);">
 					<ShieldCheck size={14} />
-					Mandatory cgroups v2 + chroot isolation on all API-created accounts
+					Mandatory cgroups v2 slice + hard disk quota (HTTP 507) on all API-created accounts
+					{#if liveConfig && cgroupV2Supported}
+						<Badge tone="ok">cgroupfs v2 Live</Badge>
+					{/if}
 				</span>
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary text-xs"
-					onclick={() =>
-						panelStore.updateHostingBillingConfig({
-							cgroupIsolationDefault: !panelStore.hosting.cgroupIsolationDefault
-						})}
+					onclick={() => void handleToggleCgroupDefault()}
 				>
-					{panelStore.hosting.cgroupIsolationDefault ? 'Enforced' : 'Optional'}
+					{cgroupDefault ? 'Enforced' : 'Optional'}
 				</button>
 			</div>
 		</form>
@@ -201,19 +286,27 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each panelStore.hosting.billingLogs as log (log.id)}
+					{#if displayLogs.length === 0}
 						<tr>
-							<th scope="row" class="font-mono text-xs font-medium">{log.timestamp}</th>
-							<td><Badge tone="accent">{log.provider}</Badge></td>
-							<td class="text-xs">{log.action}</td>
-							<td class="font-mono text-xs">{log.account}</td>
-							<td>
-								<Badge tone={log.status === 'ok' ? 'ok' : 'danger'} dot>
-									{log.status === 'ok' ? '200 OK' : 'Error'}
-								</Badge>
+							<td colspan="5" class="py-8 text-center text-xs" style="color: var(--text-muted);">
+								No billing API calls recorded yet. Call <code class="font-mono">POST /api/v1/billing/provision</code> with <code class="font-mono">X-vPanel-Billing-Key</code> to provision automatically.
 							</td>
 						</tr>
-					{/each}
+					{:else}
+						{#each displayLogs as log (log.id)}
+							<tr>
+								<th scope="row" class="font-mono text-xs font-medium">{log.timestamp}</th>
+								<td><Badge tone="accent">{log.provider}</Badge></td>
+								<td class="text-xs">{log.action}</td>
+								<td class="font-mono text-xs">{log.account}</td>
+								<td>
+									<Badge tone={log.status === 'ok' ? 'ok' : 'danger'} dot>
+										{log.status === 'ok' ? '200 OK' : 'Error'}
+									</Badge>
+								</td>
+							</tr>
+						{/each}
+					{/if}
 				</tbody>
 			</table>
 		</div>

@@ -169,11 +169,13 @@ pub fn build_admin_router(
 
     let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
     let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins.clone()));
-    let admin_hosting_router = build_admin_hosting_router(AdminHostingState {
+    let admin_hosting_state = AdminHostingState {
         db: db.clone(),
         auth: auth.clone(),
         files_root: files_root.clone(),
-    });
+    };
+    let admin_hosting_router = build_admin_hosting_router(admin_hosting_state.clone());
+    let billing_router = crate::billing::build_billing_router(admin_hosting_state);
     let portal_api_router = build_customer_portal_api_router(PortalState {
         db,
         collector,
@@ -186,6 +188,7 @@ pub fn build_admin_router(
         .merge(fleet_router)
         .merge(ops_router)
         .merge(admin_hosting_router)
+        .merge(billing_router)
         .merge(portal_api_router)
         .merge(webmail_api_router);
     if ui_active {

@@ -210,6 +210,40 @@ pub struct PortalSessionRecord {
     pub impersonated: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingBillingConfigRecord {
+    pub api_key_prefix: String,
+    pub webhook_url: String,
+    pub cgroup_isolation_default: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostingBillingLogRecord {
+    pub id: String,
+    pub timestamp: String,
+    pub provider: String,
+    pub action: String,
+    pub account: String,
+    pub status: String,
+    pub detail: String,
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    hex::encode(digest)
+}
+
+fn generate_billing_api_key() -> (String, String) {
+    let mut bytes = [0u8; 24];
+    OsRng.fill_bytes(&mut bytes);
+    let raw = format!("vpb_{}", hex::encode(bytes));
+    let prefix = format!("{}…{}", &raw[..10], &raw[raw.len() - 4..]);
+    (raw, prefix)
+}
+
 #[derive(Clone)]
 pub struct ControlPlaneDb {
     conn: Arc<Mutex<Connection>>,
@@ -453,6 +487,26 @@ impl ControlPlaneDb {
                 expires_at INTEGER NOT NULL,
                 used INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (tenant_id) REFERENCES hosting_tenants(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS hosting_billing_config (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                api_key_hash TEXT NOT NULL,
+                api_key_prefix TEXT NOT NULL,
+                api_key_enc TEXT NOT NULL,
+                webhook_url TEXT NOT NULL,
+                cgroup_isolation_default INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hosting_billing_logs (
+                id TEXT PRIMARY KEY,
+                timestamp TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                action TEXT NOT NULL,
+                account TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT NOT NULL
             );
             "#,
         )
@@ -1431,6 +1485,45 @@ impl ControlPlaneDb {
             .ok_or_else(|| (404, "Hosting account not found".to_string()))
     }
 
+    pub fn get_hosting_tenant_by_username(&self, username: &str) -> Option<HostingTenantRecord> {
+        let clean = username.trim().to_ascii_lowercase();
+        let guard = self.conn.lock().ok()?;
+        guard
+            .query_row(
+                "SELECT id, username, owner_email, primary_domain, addon_domains_json, package_id, disk_used_gb, bandwidth_used_gb, inodes_used, databases_count, mailboxes_count, status, suspend_reason, isolated_cgroup, created_at FROM hosting_tenants WHERE lower(username) = ?1",
+                params![clean],
+                Self::row_to_tenant,
+            )
+            .ok()
+    }
+
+    pub fn update_hosting_tenant_package(
+        &self,
+        tenant_id: &str,
+        new_package_id: &str,
+    ) -> Result<HostingTenantRecord, (u16, String)> {
+        if self.get_hosting_package(new_package_id).is_none() {
+            return Err((404, format!("Hosting package '{new_package_id}' not found")));
+        }
+        {
+            let guard = self
+                .conn
+                .lock()
+                .map_err(|_| (500, "DB lock poisoned".to_string()))?;
+            let changed = guard
+                .execute(
+                    "UPDATE hosting_tenants SET package_id = ?1 WHERE id = ?2",
+                    params![new_package_id, tenant_id],
+                )
+                .map_err(|e| (500, format!("failed updating package: {e}")))?;
+            if changed == 0 {
+                return Err((404, "Hosting account not found".to_string()));
+            }
+        }
+        self.get_hosting_tenant_by_id(tenant_id)
+            .ok_or_else(|| (404, "Hosting account not found".to_string()))
+    }
+
     pub fn delete_hosting_tenant(&self, tenant_id: &str) -> bool {
         let Ok(guard) = self.conn.lock() else {
             return false;
@@ -1439,6 +1532,157 @@ impl ControlPlaneDb {
             .execute("DELETE FROM hosting_tenants WHERE id = ?1", params![tenant_id])
             .map(|n| n > 0)
             .unwrap_or(false)
+    }
+
+    // ---------- WHMCS / FOSSBilling Provisioning Config & Logs ----------
+
+    pub fn get_billing_config(&self) -> HostingBillingConfigRecord {
+        if let Ok(guard) = self.conn.lock() {
+            if let Ok(row) = guard.query_row(
+                "SELECT api_key_prefix, webhook_url, cgroup_isolation_default, updated_at FROM hosting_billing_config WHERE id = 1",
+                [],
+                |r| {
+                    Ok(HostingBillingConfigRecord {
+                        api_key_prefix: r.get(0)?,
+                        webhook_url: r.get(1)?,
+                        cgroup_isolation_default: r.get::<_, i64>(2)? != 0,
+                        updated_at: r.get(3)?,
+                    })
+                },
+            ) {
+                return row;
+            }
+        }
+        // Seed initial random encrypted billing API key if not initialized yet
+        let (raw_key, prefix) = generate_billing_api_key();
+        let hash = sha256_hex(&raw_key);
+        let enc = self.encrypt_secret(&raw_key);
+        let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        let default_url = "https://billing.example.com/modules/servers/vpanel/callback.php".to_string();
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                "INSERT OR IGNORE INTO hosting_billing_config (id, api_key_hash, api_key_prefix, api_key_enc, webhook_url, cgroup_isolation_default, updated_at) VALUES (1, ?1, ?2, ?3, ?4, 1, ?5)",
+                params![hash, prefix, enc, default_url, now],
+            );
+        }
+        HostingBillingConfigRecord {
+            api_key_prefix: prefix,
+            webhook_url: default_url,
+            cgroup_isolation_default: true,
+            updated_at: now,
+        }
+    }
+
+    pub fn rotate_billing_api_key(&self) -> Result<(String, String), String> {
+        let _ = self.get_billing_config();
+        let (raw_key, prefix) = generate_billing_api_key();
+        let hash = sha256_hex(&raw_key);
+        let enc = self.encrypt_secret(&raw_key);
+        let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "UPDATE hosting_billing_config SET api_key_hash = ?1, api_key_prefix = ?2, api_key_enc = ?3, updated_at = ?4 WHERE id = 1",
+                params![hash, prefix, enc, now],
+            )
+            .map_err(|e| format!("failed rotating billing key: {e}"))?;
+        Ok((raw_key, prefix))
+    }
+
+    pub fn verify_billing_api_key(&self, raw_key: &str) -> bool {
+        let trimmed = raw_key.trim();
+        if !trimmed.starts_with("vpb_") || trimmed.len() < 24 {
+            return false;
+        }
+        let _ = self.get_billing_config();
+        let candidate_hash = sha256_hex(trimmed);
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        let Ok(stored_hash): Result<String, _> = guard.query_row(
+            "SELECT api_key_hash FROM hosting_billing_config WHERE id = 1",
+            [],
+            |r| r.get(0),
+        ) else {
+            return false;
+        };
+        // Constant-time byte compare
+        if candidate_hash.len() != stored_hash.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (a, b) in candidate_hash.as_bytes().iter().zip(stored_hash.as_bytes().iter()) {
+            diff |= a ^ b;
+        }
+        diff == 0
+    }
+
+    pub fn update_billing_config(
+        &self,
+        webhook_url: Option<String>,
+        cgroup_isolation_default: Option<bool>,
+    ) -> HostingBillingConfigRecord {
+        let current = self.get_billing_config();
+        let next_url = webhook_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(current.webhook_url);
+        let next_cg = cgroup_isolation_default.unwrap_or(current.cgroup_isolation_default);
+        let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                "UPDATE hosting_billing_config SET webhook_url = ?1, cgroup_isolation_default = ?2, updated_at = ?3 WHERE id = 1",
+                params![next_url, if next_cg { 1 } else { 0 }, now],
+            );
+        }
+        HostingBillingConfigRecord {
+            api_key_prefix: current.api_key_prefix,
+            webhook_url: next_url,
+            cgroup_isolation_default: next_cg,
+            updated_at: now,
+        }
+    }
+
+    pub fn append_billing_log(
+        &self,
+        provider: &str,
+        action: &str,
+        account: &str,
+        status: &str,
+        detail: &str,
+    ) {
+        let id = format!("blog-{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+        let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                "INSERT INTO hosting_billing_logs (id, timestamp, provider, action, account, status, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, ts, provider, action, account, status, detail],
+            );
+        }
+    }
+
+    pub fn list_billing_logs(&self, limit: usize) -> Vec<HostingBillingLogRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, timestamp, provider, action, account, status, detail FROM hosting_billing_logs ORDER BY rowid DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |r| {
+            Ok(HostingBillingLogRecord {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                provider: r.get(2)?,
+                action: r.get(3)?,
+                account: r.get(4)?,
+                status: r.get(5)?,
+                detail: r.get(6)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
     }
 
     // ---------- Isolated Portal Sessions (`vpanel_portal_session`) & Single-Use Tokens ----------

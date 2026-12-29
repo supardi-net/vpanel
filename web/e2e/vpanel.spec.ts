@@ -665,6 +665,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await whmNav.getByRole('link', { name: /WHMCS \/ Billing API/i }).click();
 		await expect(page.getByText('WHMCS / FOSSBilling / Blesta Provisioning API')).toBeVisible();
 		await page.getByRole('button', { name: /Rotate API Key/i }).click();
+		await page.locator('dialog[open]').getByRole('button', { name: /Rotate API Key/i }).click();
 		await expect(page.getByText(/New API Key/i)).toBeVisible();
 		await page.getByRole('button', { name: /Test CreateAccount/i }).click();
 		await expect(page.getByText(/WHMCS Invoice #4902 Paid/)).toBeVisible();

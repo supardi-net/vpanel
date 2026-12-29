@@ -457,8 +457,18 @@ pub async fn portal_install_app_handler(
             .into_response();
     }
 
-    // Enforce plan database quota
+    // Enforce plan database quota & hard disk quota
     let pkg = state.db.get_hosting_package(&tenant.package_id);
+    if let Some(p) = pkg.as_ref() {
+        if let Err((status, message)) = crate::billing::enforce_tenant_disk_quota(
+            &state.files_root,
+            &tenant,
+            p,
+            40 * 1024 * 1024,
+        ) {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    }
     let max_dbs = pkg.as_ref().map(|p| p.max_databases).unwrap_or(5);
     let existing_dbs = list_tenant_mariadb_databases(&tenant.username);
     if existing_dbs.len() as u32 >= max_dbs {

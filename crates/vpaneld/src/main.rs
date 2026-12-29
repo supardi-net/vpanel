@@ -1,3 +1,4 @@
+mod billing;
 mod db;
 mod embed;
 mod fleet;

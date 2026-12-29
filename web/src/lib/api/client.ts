@@ -6147,3 +6147,88 @@ export async function deleteLivePortalSshKey(id: string, base: string): Promise<
 		return { ok: false, message: 'Network error removing SSH key' };
 	}
 }
+
+export interface LiveBillingConfig {
+	apiKeyPrefix: string;
+	webhookUrl: string;
+	cgroupIsolationDefault: boolean;
+	updatedAt: string;
+}
+
+export interface LiveBillingLog {
+	id: string;
+	timestamp: string;
+	provider: string;
+	action: string;
+	account: string;
+	status: string;
+	detail: string;
+}
+
+export interface LiveBillingState {
+	ok: boolean;
+	config: LiveBillingConfig;
+	logs: LiveBillingLog[];
+	cgroupV2Supported: boolean;
+	endpoints: Record<string, string>;
+}
+
+export async function fetchLiveHostingBilling(base: string): Promise<LiveBillingState | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/billing`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveBillingState;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveHostingBilling(
+	payload: { webhookUrl?: string; cgroupIsolationDefault?: boolean },
+	base: string
+): Promise<LiveApiMessage & { config?: LiveBillingConfig }> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/billing`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { config?: LiveBillingConfig }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Billing config saved' : `Failed (HTTP ${res.status})`),
+			config: data.config
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating billing config' };
+	}
+}
+
+export async function rotateLiveHostingBillingKey(
+	base: string
+): Promise<LiveApiMessage & { apiKey?: string; apiKeyPrefix?: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/hosting/billing/rotate-key`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { apiKey?: string; apiKeyPrefix?: string }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Key rotated' : `Failed (HTTP ${res.status})`),
+			apiKey: data.apiKey,
+			apiKeyPrefix: data.apiKeyPrefix
+		};
+	} catch {
+		return { ok: false, message: 'Network error rotating billing key' };
+	}
+}

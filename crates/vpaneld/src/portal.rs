@@ -33,6 +33,10 @@ pub struct AdminHostingState {
 }
 
 impl AdminHostingState {
+    pub(crate) fn authorize_admin(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
+        self.authorize(headers)
+    }
+
     fn authorize(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
         if !self.auth.require_auth() {
             return Ok("admin".to_string());
@@ -187,7 +191,7 @@ fn portal_cookie_header(value: &str, clear: bool) -> HeaderValue {
     HeaderValue::from_str(&raw).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-fn enrich_tenant_real_disk(tenant: &mut HostingTenantRecord, files_root: &PathBuf) {
+pub(crate) fn enrich_tenant_real_disk(tenant: &mut HostingTenantRecord, files_root: &PathBuf) {
     let mut total_bytes: u64 = 0;
     let mut total_inodes: u64 = 0;
     for domain in std::iter::once(&tenant.primary_domain).chain(tenant.addon_domains.iter()) {
@@ -297,7 +301,7 @@ pub(crate) fn chown_tenant_path(username: &str, path: &StdPath, recursive: bool)
 /// Creates a real isolated Linux system account (`/home/<username>`, `chmod 0750`,
 /// owner `<username>:www-data`, nologin shell) so each hosting customer has true
 /// kernel-level UID isolation just like cPanel/WHM.
-fn provision_tenant_os_user(username: &str, primary_domain: &str) -> bool {
+pub(crate) fn provision_tenant_os_user(username: &str, primary_domain: &str) -> bool {
     if cfg!(test) || !is_safe_tenant_linux_user(username) {
         return false;
     }
@@ -415,7 +419,7 @@ fn reload_php_fpm_ver(ver: &str) {
 }
 
 /// Provisions or pauses an isolated per-tenant PHP-FPM pool (`pm = ondemand`, 0 MB idle RAM).
-fn sync_tenant_php_fpm_pool(username: &str, max_children: u32, suspended: bool) -> bool {
+pub(crate) fn sync_tenant_php_fpm_pool(username: &str, max_children: u32, suspended: bool) -> bool {
     if cfg!(test) || !is_safe_tenant_linux_user(username) || !linux_user_exists(username) {
         return false;
     }
@@ -463,11 +467,12 @@ fn sync_tenant_php_fpm_pool(username: &str, max_children: u32, suspended: bool) 
     sock.exists()
 }
 
-fn remove_tenant_os_user_and_pool(username: &str) {
+pub(crate) fn remove_tenant_os_user_and_pool(username: &str) {
     if cfg!(test) || !is_safe_tenant_linux_user(username) {
         return;
     }
     crate::portal_apps::cleanup_tenant_sftp_config(username);
+    crate::billing::remove_tenant_cgroup_quota(username);
     if let Some(ver) = detect_php_fpm_version() {
         let pool_path = PathBuf::from(format!("/etc/php/{ver}/fpm/pool.d/vpanel-tenant-{username}.conf"));
         if pool_path.exists() {
@@ -480,7 +485,7 @@ fn remove_tenant_os_user_and_pool(username: &str) {
     }
 }
 
-fn dir_usage_recursive(dir: &StdPath, depth: usize) -> (u64, u64) {
+pub(crate) fn dir_usage_recursive(dir: &StdPath, depth: usize) -> (u64, u64) {
     if depth > 6 {
         return (0, 0);
     }
@@ -636,7 +641,7 @@ pub(crate) fn sync_tenant_nginx_vhost(domain: &str, username: &str, doc_root: &S
     }
 }
 
-fn remove_tenant_nginx_vhost(domain: &str) {
+pub(crate) fn remove_tenant_nginx_vhost(domain: &str) {
     if cfg!(test) || !is_safe_tenant_domain(domain) {
         return;
     }
@@ -1228,6 +1233,16 @@ async fn portal_write_file_handler(
             return (status, Json(ApiMessage { ok: false, message })).into_response();
         }
     };
+    if let Some(pkg) = state.db.get_hosting_package(&tenant.package_id) {
+        if let Err((status, message)) = crate::billing::enforce_tenant_disk_quota(
+            &state.files_root,
+            &tenant,
+            &pkg,
+            body.content.len() as u64,
+        ) {
+            return (status, Json(ApiMessage { ok: false, message })).into_response();
+        }
+    }
     if let Some(parent) = target.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1908,6 +1923,9 @@ async fn admin_hosting_create_tenant_handler(
             let max_children = pkg.as_ref().map(|p| (p.ram_limit_gb * 4).clamp(4, 24)).unwrap_or(6);
             let _ = provision_tenant_os_user(&tenant.username, &tenant.primary_domain);
             let _ = sync_tenant_php_fpm_pool(&tenant.username, max_children, false);
+            if let Some(p) = pkg.as_ref() {
+                let _ = crate::billing::sync_tenant_cgroup_quota(&tenant.username, p);
+            }
 
             let site_dir = tenant_site_dir(&state.files_root, &tenant.username, &tenant.primary_domain);
             if fs::create_dir_all(&site_dir).is_ok() {
