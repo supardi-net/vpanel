@@ -1,7 +1,11 @@
 # ==============================================================================
 # vPanel Multi-Stage Dockerfile (Control Plane `vpaneld` + Headless `vpanel-agent`
-# + Official Sidecar Plugin Binary `vpanel-plugin-nginx`)
+# + 10 Official Sidecar Plugin Binaries)
 # Builds 100% reproducibly on Debian Bookworm with zero host glibc dependency.
+#
+# trivy:ignore:DS-0002 Sandbox VPS simulator stages manage system daemons
+# (nginx, postfix, dovecot, mariadb, postgresql, php-fpm, bind9, useradd) that
+# require root startup and drop privileges per-daemon and per-tenant Linux UID.
 # ==============================================================================
 
 # ---------- Stage 1: Build SvelteKit Static SPA (only needed for Control Plane) ----------
@@ -57,6 +61,7 @@ RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,shar
     cp /src/target/release/vpanel-plugin-php /usr/local/bin/vpanel-plugin-php
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx/PG/Postfix/Dovecot) ----------
+# trivy:ignore:DS-0002
 FROM debian:bookworm-slim AS control-plane
 RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     bash \
@@ -137,6 +142,7 @@ HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=6 \
 ENTRYPOINT ["/usr/local/bin/entrypoint-control.sh"]
 
 # ---------- Stage 3B: Headless Target VPS Agent Image (`vpanel-agent`, 0 KB WebUI) ----------
+# trivy:ignore:DS-0002
 FROM debian:bookworm-slim AS headless-agent
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \

@@ -1,0 +1,9 @@
+misconfigurations:
+  - id: DS-0002
+    paths:
+      - deploy/docker/Dockerfile
+    statement: "vPanel sandbox VPS simulator images (control-plane & headless-agent) manage multi-daemon system services (nginx, postfix, dovecot, mariadb, postgresql, php-fpm, bind9, fail2ban, useradd) that require root startup and drop privileges per-daemon (www-data, postgres, mysql, vmail) and per-tenant Linux UID."
+  - id: AVD-DS-0002
+    paths:
+      - deploy/docker/Dockerfile
+    statement: "Alias for DS-0002 on deploy/docker/Dockerfile multi-daemon VPS sandbox image."
