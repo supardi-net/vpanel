@@ -129,9 +129,9 @@ EOF
 cmd_status() {
   validate_tld
   echo "=== Service Status ==="
-  printf "dnsmasq            : %s\n" "$(systemctl is-active dnsmasq 2>/dev/null || echo inactive)"
-  printf "vpanel-local-tld   : %s\n" "$(systemctl is-active vpanel-local-tld.service 2>/dev/null || echo inactive)"
-  printf "systemd-resolved   : %s\n" "$(systemctl is-active systemd-resolved 2>/dev/null || echo inactive)"
+  printf "dnsmasq            : %s\n" "$(systemctl is-active dnsmasq 2>/dev/null || true)"
+  printf "vpanel-local-tld   : %s\n" "$(systemctl is-active vpanel-local-tld.service 2>/dev/null || true)"
+  printf "systemd-resolved   : %s\n" "$(systemctl is-active systemd-resolved 2>/dev/null || true)"
   echo
   echo "=== Split-DNS Interface (${IFACE}) ==="
   resolvectl status "$IFACE" 2>&1 || echo "Interface ${IFACE} belum aktif."
