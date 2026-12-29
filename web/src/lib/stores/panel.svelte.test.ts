@@ -240,5 +240,10 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		expect(panelStore.isSystemMailerReady()).toBe(true);
 		const emailReset = panelStore.resetHostingTenantPassword(tenant!.id);
 		expect(emailReset?.delivery).toBe('email');
+		expect(emailReset?.resetUrl).toContain(':2083/portal/login');
+
+		// Port separation guard: Admin port (8443) and Customer Hosting Portal port (2083) cannot collide
+		panelStore.updateSettings({ customerPortalPort: 8443 });
+		expect(panelStore.settings.customerPortalPort).toBe(2083);
 	});
 });

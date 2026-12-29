@@ -6,11 +6,13 @@
 	let hostname = $state(panelStore.settings.hostname);
 	let timezone = $state(panelStore.settings.timezone);
 	let panelPort = $state(panelStore.settings.panelPort);
+	let customerPortalPort = $state(panelStore.settings.customerPortalPort);
 
 	$effect(() => {
 		hostname = panelStore.settings.hostname;
 		timezone = panelStore.settings.timezone;
 		panelPort = panelStore.settings.panelPort;
+		customerPortalPort = panelStore.settings.customerPortalPort;
 	});
 
 	function handleSave(e: SubmitEvent) {
@@ -18,7 +20,8 @@
 		panelStore.updateSettings({
 			hostname: hostname.trim() || panelStore.settings.hostname,
 			timezone,
-			panelPort: Number(panelPort) || 8443
+			panelPort: Number(panelPort) || 8443,
+			customerPortalPort: Number(customerPortalPort) || 2083
 		});
 	}
 </script>
@@ -49,16 +52,35 @@
 		</label>
 	</div>
 
-	<label class="block max-w-[12rem] space-y-1.5 text-xs font-medium">
-		<span>{t('settings.panelPort')}</span>
-		<input
-			type="number"
-			min="1024"
-			max="65535"
-			bind:value={panelPort}
-			class="vp-input w-full font-mono"
-		/>
-	</label>
+	<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>{t('settings.panelPort')} (Admin / WHM)</span>
+			<input
+				type="number"
+				min="1024"
+				max="65535"
+				bind:value={panelPort}
+				class="vp-input w-full font-mono"
+			/>
+			<span class="block text-[11px] font-normal" style="color: var(--text-muted);">
+				Restrictable to Office IP / Tailscale VPN via Security Center.
+			</span>
+		</label>
+
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>Customer Hosting Portal Port (cPanel Mode)</span>
+			<input
+				type="number"
+				min="1024"
+				max="65535"
+				bind:value={customerPortalPort}
+				class="vp-input w-full font-mono"
+			/>
+			<span class="block text-[11px] font-normal" style="color: var(--text-muted);">
+				Dedicated public HTTPS listener isolated from Admin port (default 2083).
+			</span>
+		</label>
+	</div>
 
 	<div class="flex justify-end pt-2">
 		<button type="submit" class="vp-btn vp-btn-primary">

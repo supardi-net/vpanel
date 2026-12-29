@@ -66,7 +66,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v16';
+const STORAGE_KEY = 'vpanel:mock-state:v17';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -3406,7 +3406,7 @@ class PanelStore {
 		const target = this.hosting.tenants.find((t) => t.id === tenantId);
 		if (!target) return null;
 		const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2, 10);
-		const resetUrl = `https://${this.system.hostname}:${this.settings.panelPort}/login?reset=${token}&user=${encodeURIComponent(target.username)}`;
+		const resetUrl = `https://${this.system.hostname}:${this.settings.customerPortalPort}/portal/login?reset=${token}&user=${encodeURIComponent(target.username)}`;
 
 		if (this.isSystemMailerReady()) {
 			const via =
@@ -3844,6 +3844,15 @@ class PanelStore {
 	// ==================== SETTINGS & RESET ====================
 
 	updateSettings(patch: Partial<PanelSettings>) {
+		const nextPanelPort = patch.panelPort ?? this.settings.panelPort;
+		const nextCustomerPort = patch.customerPortalPort ?? this.settings.customerPortalPort;
+		if (nextPanelPort === nextCustomerPort) {
+			toastStore.push('Admin & Customer Portal ports must be different', {
+				description: 'Keep Admin vPanel (e.g. 8443) and Customer Hosting Portal (e.g. 2083) on separate ports for network isolation.',
+				tone: 'warn'
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			settings: { ...srv.settings, ...patch },

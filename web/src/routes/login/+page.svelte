@@ -49,7 +49,7 @@
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Sign in to vPanel</h1>
 			<p class="text-xs" style="color: var(--text-secondary);">
-				Zero-Trust Control Plane · <span class="font-mono">{panelStore.system.hostname}</span>
+				Admin Control Plane · <span class="font-mono">{panelStore.system.hostname}:{panelStore.settings.panelPort}</span>
 			</p>
 		</div>
 

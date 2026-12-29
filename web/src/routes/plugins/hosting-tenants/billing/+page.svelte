@@ -44,6 +44,20 @@
 		</p>
 
 		<div class="space-y-2">
+			<span class="block text-xs font-medium">Dedicated Port Isolation (Admin vs Customer)</span>
+			<div class="grid gap-2 sm:grid-cols-2 font-mono text-xs">
+				<div class="vp-card-subtle flex items-center justify-between p-3">
+					<span style="color: var(--text-muted);">Admin vPanel / WHM</span>
+					<Badge tone="accent">:{panelStore.settings.panelPort} (VPN/Allowlist)</Badge>
+				</div>
+				<div class="vp-card-subtle flex items-center justify-between p-3">
+					<span style="color: var(--text-muted);">Customer Hosting Portal</span>
+					<Badge tone="ok">:{panelStore.settings.customerPortalPort} (Public HTTPS)</Badge>
+				</div>
+			</div>
+		</div>
+
+		<div class="space-y-2">
 			<span class="block text-xs font-medium">Inbound Provisioning Endpoint</span>
 			<div class="flex items-center gap-2">
 				<input type="text" readonly class="vp-input flex-1 font-mono text-xs" value={endpoint} />

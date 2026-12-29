@@ -11,6 +11,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 - **Multilingual i18n (`web/src/lib/i18n/`)**: Dukungan multibahasa type-safe dengan **English (`en`)** sebagai bahasa default utama dan **Bahasa Indonesia (`id`)**, tersinkron ke `<html lang>` & `localStorage`.
 - **Categorized Settings Routes**: Memisahkan pengaturan ke sub-route dengan navigasi kategori di kiri (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`) dan menjaga Topbar tetap minimalis (tanpa shortcut plugin update atau language switcher di navbar).
 - **UI Testing Suite**: Unit & component testing cepat menggunakan **Vitest + `@testing-library/svelte` + `happy-dom`** (`pnpm test`) serta E2E browser testing headless menggunakan **Playwright** (`pnpm test:e2e`).
+- **User Account Menu, Logout Confirmation, & Admin/Hosting Port Separation (`:8443` vs `:2083`)**:
+  - Menambahkan dropdown **User Account Menu** (avatar + username) di Topbar Admin & Customer Portal lengkap dengan modal konfirmasi native `<dialog>` **Confirm Sign Out** sebelum logout.
+  - Memisahkan port jaringan **Admin vPanel/WHM (`8443` — dapat dikunci ke VPN/IP Allowlist)** dengan **Customer Hosting Portal (`2083` — public HTTPS khusus klien)** di `/settings/general`, `/login`, `/portal/login`, Firewall plugin `hosting-tenants`, URL reset password, serta validasi anti-tabrakan port.
 - **Admin Logout & Isolated Customer Hosting Portal (`/portal/login` & `/portal`)**:
   - Menambahkan tombol **Sign Out** di Topbar admin yang mencatat event audit dan mengarahkan ke `/login`.
   - Membangun halaman **Customer Hosting Login (`/portal/login`)** dengan demo quick-fill akun klien, proteksi akun *Suspended* (menampilkan alasan suspend), dan **Forgot Password** terhubung ke System Mailer.

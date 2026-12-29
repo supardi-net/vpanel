@@ -348,6 +348,7 @@ export interface PanelSettings {
 	hostname: string;
 	timezone: string;
 	panelPort: number;
+	customerPortalPort: number;
 	registryUrl: string;
 	registryChannel: 'stable' | 'beta';
 	autoVerifySignatures: boolean;

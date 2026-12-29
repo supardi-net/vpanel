@@ -649,16 +649,28 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page.locator('dialog[open]')).toContainText('SnappyMail (Recommended)');
 		await page.locator('dialog[open]').getByRole('button', { name: /Launch Webmail/i }).click();
 
-		// 5. Admin Logout in Topbar -> /login -> Customer Hosting Login (/portal/login) -> Isolated Customer Portal (/portal) -> Logout
-		await page.getByRole('button', { name: 'Sign out' }).click();
+		// 5. Admin Username Menu -> Sign Out Confirmation Modal -> /login -> Customer Hosting Login -> Isolated Portal -> Customer Menu Sign Out Confirmation
+		await page.getByRole('button', { name: /Account menu \(supardi\)/i }).click();
+		await page.getByRole('menuitem', { name: /Sign Out/i }).click();
+		const adminLogoutDialog = page.locator('dialog[open]');
+		await expect(adminLogoutDialog).toContainText('Confirm Sign Out');
+		await adminLogoutDialog.getByRole('button', { name: /^Sign Out$/i }).click();
 		await expect(page).toHaveURL(/\/login$/);
+		await expect(page.getByText(':8443')).toBeVisible();
+
 		await page.getByRole('link', { name: /Customer Portal/i }).click();
 		await expect(page).toHaveURL(/\/portal\/login$/);
+		await expect(page.getByText(':2083')).toBeVisible();
 		await page.getByRole('button', { name: /Sign in to Hosting Account/i }).click();
 		await expect(page).toHaveURL(/\/portal\?tenant=tokobagus$/);
 		await expect(page.locator('aside')).toHaveCount(0);
-		await expect(page.getByText('Hosting Portal')).toBeVisible();
-		await page.getByRole('button', { name: /Sign Out/i }).click();
+		await expect(page.getByText('Hosting Portal', { exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: /Customer account menu \(tokobagus\)/i }).click();
+		await page.getByRole('menuitem', { name: /Sign Out/i }).click();
+		const portalLogoutDialog = page.locator('dialog[open]');
+		await expect(portalLogoutDialog).toContainText('Confirm Sign Out');
+		await portalLogoutDialog.getByRole('button', { name: /^Sign Out$/i }).click();
 		await expect(page).toHaveURL(/\/portal\/login$/);
 
 		expect(errors).toEqual([]);

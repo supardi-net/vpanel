@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
+	import Modal from '#lib/components/ui/Modal.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
@@ -51,6 +52,22 @@
 
 	let activeTab = $state<'overview' | 'domains' | 'apps' | 'access'>('overview');
 	let newAddon = $state('');
+	let userMenuOpen = $state(false);
+	let logoutConfirmOpen = $state(false);
+	let menuWrapperEl = $state<HTMLDivElement | null>(null);
+
+	function handleWindowClick(e: MouseEvent) {
+		if (userMenuOpen && menuWrapperEl && !menuWrapperEl.contains(e.target as Node)) {
+			userMenuOpen = false;
+		}
+	}
+
+	async function confirmPortalLogout() {
+		logoutConfirmOpen = false;
+		userMenuOpen = false;
+		toastStore.push('Signed out of Customer Portal', { tone: 'info' });
+		await goto('/portal/login');
+	}
 
 	function pct(used: number, max: number): number {
 		return Math.min(100, Math.round((used / Math.max(1, max)) * 100));
@@ -61,11 +78,6 @@
 		if (!tenant || !newAddon.trim()) return;
 		panelStore.addTenantAddonDomain(tenant.id, newAddon);
 		newAddon = '';
-	}
-
-	async function handlePortalLogout() {
-		toastStore.push('Signed out of Customer Portal', { tone: 'info' });
-		await goto('/portal/login');
 	}
 
 	async function copySftp() {
@@ -79,6 +91,13 @@
 		toastStore.push('SFTP connection URI copied', { description: uri, tone: 'ok' });
 	}
 </script>
+
+<svelte:window
+	onclick={handleWindowClick}
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && userMenuOpen) userMenuOpen = false;
+	}}
+/>
 
 <div class="min-h-dvh flex flex-col">
 	<!-- Admin Impersonation Notice Bar -->
@@ -140,14 +159,58 @@
 					<Moon size={15} />
 				{/if}
 			</button>
-			<button
-				type="button"
-				class="vp-btn vp-btn-secondary text-xs"
-				onclick={() => void handlePortalLogout()}
-			>
-				<LogOut size={14} />
-				Sign Out
-			</button>
+
+			{#if tenant}
+				<div bind:this={menuWrapperEl} class="relative">
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary flex items-center gap-2 py-1 pr-2.5 pl-1.5 text-xs"
+						aria-haspopup="menu"
+						aria-expanded={userMenuOpen}
+						aria-label="Customer account menu ({tenant.username})"
+						onclick={() => (userMenuOpen = !userMenuOpen)}
+					>
+						<span
+							class="flex size-6 items-center justify-center rounded-full font-mono text-[11px] font-bold uppercase"
+							style="background: var(--accent-soft); color: var(--accent);"
+						>
+							{tenant.username.slice(0, 1)}
+						</span>
+						<span class="font-mono text-xs font-medium">{tenant.username}</span>
+					</button>
+
+					{#if userMenuOpen}
+						<div
+							role="menu"
+							aria-label="Customer account actions"
+							class="absolute right-0 mt-2 w-56 rounded-xl border p-1.5 shadow-xl"
+							style="background: var(--bg-surface); border-color: var(--border-strong);"
+						>
+							<div class="border-b px-3 py-2" style="border-color: var(--border-subtle);">
+								<div class="font-mono text-xs font-semibold">{tenant.username}</div>
+								<div class="truncate text-[11px]" style="color: var(--text-muted);">
+									{tenant.ownerEmail}
+								</div>
+							</div>
+							<div class="pt-1">
+								<button
+									type="button"
+									role="menuitem"
+									class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--danger-soft)]"
+									style="color: var(--danger);"
+									onclick={() => {
+										userMenuOpen = false;
+										logoutConfirmOpen = true;
+									}}
+								>
+									<LogOut size={14} />
+									<span>Sign Out</span>
+								</button>
+							</div>
+						</div>
+					{/if}
+				</div>
+			{/if}
 		</div>
 	</header>
 
@@ -480,3 +543,27 @@
 		{/if}
 	</main>
 </div>
+
+<Modal
+	open={logoutConfirmOpen}
+	title="Confirm Sign Out"
+	subtitle={tenant ? `Hosting account: ${tenant.username} (${tenant.primaryDomain})` : undefined}
+	onclose={() => (logoutConfirmOpen = false)}
+>
+	<p class="text-xs leading-relaxed" style="color: var(--text-secondary);">
+		Are you sure you want to sign out of your Customer Hosting Portal session?
+	</p>
+	{#snippet footer()}
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			onclick={() => (logoutConfirmOpen = false)}
+		>
+			Cancel
+		</button>
+		<button type="button" class="vp-btn vp-btn-danger" onclick={() => void confirmPortalLogout()}>
+			<LogOut size={14} />
+			Sign Out
+		</button>
+	{/snippet}
+</Modal>

@@ -80,7 +80,7 @@
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Customer Hosting Portal</h1>
 			<p class="text-xs" style="color: var(--text-secondary);">
-				Manage your websites, WordPress, databases, email &amp; SFTP · Isolated cPanel Mode
+				Customer Portal · <span class="font-mono">{panelStore.system.hostname}:{panelStore.settings.customerPortalPort}</span> · Isolated cPanel Mode
 			</p>
 		</div>
 

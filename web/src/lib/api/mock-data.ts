@@ -1196,7 +1196,7 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		permissions: {
 			filesystem: ['/home', '/etc/vpanel/tenants'],
 			systemdUnits: ['vpanel-tenantsd.service'],
-			networkPorts: [],
+			networkPorts: [2083],
 			osPackages: ['quota'],
 			requireRootHelper: true
 		},
@@ -2270,6 +2270,7 @@ export const INITIAL_SETTINGS: PanelSettings = {
 	hostname: 'vps-jkt-01.vpanel.dev',
 	timezone: 'Asia/Jakarta',
 	panelPort: 8443,
+	customerPortalPort: 2083,
 	registryUrl: 'https://registry.vpanel.dev/v1/index.json',
 	registryChannel: 'stable',
 	autoVerifySignatures: true,
