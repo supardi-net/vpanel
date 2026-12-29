@@ -18,7 +18,9 @@
 	let desktopSidebarOpen = $state(true);
 	let paletteOpen = $state(false);
 
-	const isAuthPage = $derived(page.url.pathname === '/login');
+	const isStandalonePage = $derived(
+		page.url.pathname === '/login' || page.url.pathname.startsWith('/portal')
+	);
 
 	$effect(() => {
 		i18n.init();
@@ -57,7 +59,7 @@
 	onkeydown={(e) => {
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
 			e.preventDefault();
-			if (!isAuthPage) paletteOpen = !paletteOpen;
+			if (!isStandalonePage) paletteOpen = !paletteOpen;
 			return;
 		}
 		if (e.key === 'Escape' && mobileMenuOpen) {
@@ -66,7 +68,7 @@
 	}}
 />
 
-{#if isAuthPage}
+{#if isStandalonePage}
 	{@render children()}
 {:else}
 	<div class="flex min-h-dvh w-full">

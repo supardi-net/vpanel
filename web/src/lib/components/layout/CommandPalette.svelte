@@ -104,10 +104,21 @@
 			{
 				id: 'act-lock',
 				group: 'Quick Actions',
-				label: 'Open Zero-Trust Login Screen (2FA / Passkey)',
+				label: 'Sign Out / Admin Login Screen (2FA & Passkey)',
 				hint: '/login',
-				keywords: 'login lock sign out passkey 2fa',
-				run: () => goto('/login')
+				keywords: 'login logout sign out lock passkey 2fa',
+				run: () => {
+					panelStore.logoutAdmin();
+					return goto('/login');
+				}
+			},
+			{
+				id: 'act-portal',
+				group: 'Quick Actions',
+				label: 'Open Customer Hosting Portal Login (cPanel Mode)',
+				hint: '/portal/login',
+				keywords: 'customer portal hosting cpanel login tenant',
+				run: () => goto('/portal/login')
 			}
 		];
 

@@ -1,9 +1,19 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { themeStore } from '#lib/stores/theme.svelte';
-	import { Command, Menu, Moon, PanelLeftClose, PanelLeftOpen, Server, Sun } from '@lucide/svelte';
+	import {
+		Command,
+		LogOut,
+		Menu,
+		Moon,
+		PanelLeftClose,
+		PanelLeftOpen,
+		Server,
+		Sun
+	} from '@lucide/svelte';
 
 	interface Props {
 		desktopSidebarOpen: boolean;
@@ -115,6 +125,20 @@
 			{:else}
 				<Moon size={15} />
 			{/if}
+		</button>
+
+		<!-- Sign Out / Lock Panel -->
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary p-2"
+			aria-label="Sign out"
+			title="Sign out of vPanel"
+			onclick={async () => {
+				panelStore.logoutAdmin();
+				await goto('/login');
+			}}
+		>
+			<LogOut size={15} />
 		</button>
 	</div>
 </header>

@@ -9,6 +9,7 @@
 		ArrowLeft,
 		CheckCircle2,
 		Copy,
+		ExternalLink,
 		Globe,
 		KeyRound,
 		Mail,
@@ -100,6 +101,16 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
+				{#if tenant.status === 'active'}
+					<a
+						href="/portal?tenant={encodeURIComponent(tenant.username)}&impersonate=1"
+						class="vp-btn vp-btn-secondary text-xs"
+						onclick={() => panelStore.recordPortalLogin(tenant.username, true)}
+					>
+						<ExternalLink size={13} />
+						Open Customer Portal
+					</a>
+				{/if}
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary text-xs"

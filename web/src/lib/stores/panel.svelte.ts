@@ -3468,6 +3468,48 @@ class PanelStore {
 		});
 	}
 
+	logoutAdmin(username = 'supardi') {
+		const auditEntry: AuditLogEntry = {
+			id: `aud-${Date.now()}`,
+			timestamp: `${nowFull()}:00`,
+			actor: username,
+			sourceIp: '114.122.41.18',
+			category: 'auth',
+			action: 'Admin signed out of vPanel Control Plane',
+			target: 'vPanel Session Revoked',
+			status: 'ok'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			auditLogs: [auditEntry, ...srv.auditLogs].slice(0, 100)
+		}));
+		this.persist();
+		toastStore.push('Signed out cleanly', {
+			description: 'Your vPanel admin session has been closed.',
+			tone: 'info'
+		});
+	}
+
+	recordPortalLogin(username: string, impersonated = false) {
+		const auditEntry: AuditLogEntry = {
+			id: `aud-${Date.now()}`,
+			timestamp: `${nowFull()}:00`,
+			actor: impersonated ? `supardi (as ${username})` : username,
+			sourceIp: '114.122.41.18',
+			category: 'auth',
+			action: impersonated
+				? `WHM Admin opened Customer Portal SSO for ${username}`
+				: `Customer signed in to Hosting Portal (${username})`,
+			target: `Customer Portal · ${username}`,
+			status: 'ok'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			auditLogs: [auditEntry, ...srv.auditLogs].slice(0, 100)
+		}));
+		this.persist();
+	}
+
 	toggleUser2FA(userId: string) {
 		this.updateActive((srv) => ({
 			...srv,

@@ -649,6 +649,18 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page.locator('dialog[open]')).toContainText('SnappyMail (Recommended)');
 		await page.locator('dialog[open]').getByRole('button', { name: /Launch Webmail/i }).click();
 
+		// 5. Admin Logout in Topbar -> /login -> Customer Hosting Login (/portal/login) -> Isolated Customer Portal (/portal) -> Logout
+		await page.getByRole('button', { name: 'Sign out' }).click();
+		await expect(page).toHaveURL(/\/login$/);
+		await page.getByRole('link', { name: /Customer Portal/i }).click();
+		await expect(page).toHaveURL(/\/portal\/login$/);
+		await page.getByRole('button', { name: /Sign in to Hosting Account/i }).click();
+		await expect(page).toHaveURL(/\/portal\?tenant=tokobagus$/);
+		await expect(page.locator('aside')).toHaveCount(0);
+		await expect(page.getByText('Hosting Portal')).toBeVisible();
+		await page.getByRole('button', { name: /Sign Out/i }).click();
+		await expect(page).toHaveURL(/\/portal\/login$/);
+
 		expect(errors).toEqual([]);
 	});
 });

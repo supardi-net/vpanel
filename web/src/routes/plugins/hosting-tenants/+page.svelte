@@ -482,8 +482,21 @@
 		</div>
 	{/if}
 	{#snippet footer()}
-		<button type="button" class="vp-btn vp-btn-primary" onclick={() => (portalPreviewTenant = null)}>
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (portalPreviewTenant = null)}>
 			Close Preview
 		</button>
+		{#if portalPreviewTenant}
+			<a
+				href="/portal?tenant={encodeURIComponent(portalPreviewTenant.username)}&impersonate=1"
+				class="vp-btn vp-btn-primary"
+				onclick={() => {
+					panelStore.recordPortalLogin(portalPreviewTenant!.username, true);
+					portalPreviewTenant = null;
+				}}
+			>
+				<ExternalLink size={13} />
+				Launch Live Customer Portal
+			</a>
+		{/if}
 	{/snippet}
 </Modal>

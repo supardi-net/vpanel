@@ -159,12 +159,17 @@
 			{/if}
 		</div>
 
-		<div class="flex flex-wrap items-center justify-center gap-2 text-[11px]" style="color: var(--text-muted);">
-			<Badge tone="ok" dot>TLS 1.3</Badge>
-			<span class="inline-flex items-center gap-1">
-				<ShieldCheck size={12} style="color: var(--ok);" />
-				Argon2id + WebAuthn + Rate-Limited
-			</span>
+		<div class="flex flex-col items-center gap-2 text-[11px]" style="color: var(--text-muted);">
+			<div class="flex flex-wrap items-center justify-center gap-2">
+				<Badge tone="ok" dot>TLS 1.3</Badge>
+				<span class="inline-flex items-center gap-1">
+					<ShieldCheck size={12} style="color: var(--ok);" />
+					Argon2id + WebAuthn + Rate-Limited
+				</span>
+			</div>
+			<a href="/portal/login" class="hover:underline" style="color: var(--accent);">
+				Hosting customer? Sign in to Customer Portal (/portal/login) →
+			</a>
 		</div>
 	</div>
 </div>
