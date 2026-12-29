@@ -4,10 +4,12 @@ import type {
 	ApiToken,
 	AuditLogEntry,
 	CronJob,
+	DeployWebhook,
 	DockerData,
 	Fail2BanData,
 	FileEntry,
 	FirewallRule,
+	FtpAccount,
 	HostSecurityConfig,
 	HostingTenantsData,
 	MailServerData,
@@ -1745,12 +1747,123 @@ export const INITIAL_ALERT_CHANNELS: AlertChannel[] = [
 	},
 	{
 		id: 'alrt-2',
+		name: 'WhatsApp On-Call (WAHA)',
+		type: 'whatsapp',
+		gateway: 'waha',
+		target: '6281234567890',
+		enabled: true,
+		events: ['server.offline', 'security.critical_cve', 'fail2ban.spike'],
+		lastTested: 'Today, 10:20'
+	},
+	{
+		id: 'alrt-3',
 		name: 'Security Webhook (SIEM)',
 		type: 'webhook',
 		target: 'https://hooks.vpanel.dev/v1/siem-ingest',
 		enabled: true,
 		events: ['security.critical_cve', 'fail2ban.spike', 'plugin.permission_diff'],
 		lastTested: 'Yesterday'
+	}
+];
+
+export const INITIAL_FTP_ACCOUNTS: FtpAccount[] = [
+	{
+		id: 'ftp-1',
+		username: 'sftp_tokobagus',
+		protocol: 'sftp-chroot',
+		rootDirectory: '/var/www/tokobagus',
+		access: 'read-write',
+		port: 22,
+		quotaGb: 10,
+		status: 'active',
+		lastConnected: 'Today, 11:18 · 114.122.41.18'
+	},
+	{
+		id: 'ftp-2',
+		username: 'sftp_assets_ro',
+		protocol: 'sftp-chroot',
+		rootDirectory: '/var/www/docs',
+		access: 'read-only',
+		port: 22,
+		quotaGb: 5,
+		status: 'active',
+		lastConnected: 'Yesterday, 19:40'
+	},
+	{
+		id: 'ftp-3',
+		username: 'ftps_legacy_client',
+		protocol: 'ftps-tls',
+		rootDirectory: '/home/kopikita/public_html',
+		access: 'read-write',
+		port: 21,
+		quotaGb: 5,
+		status: 'active',
+		lastConnected: 'Dec 27, 15:05'
+	}
+];
+
+export const INITIAL_DEPLOY_WEBHOOKS: DeployWebhook[] = [
+	{
+		id: 'wh-1',
+		name: 'GitHub Actions — API Gateway',
+		source: 'github',
+		targetType: 'docker',
+		targetName: 'api-gateway (core-saas)',
+		branch: 'main',
+		secretPrefix: 'whsec_8f2c...9a1e',
+		endpointPath: '/api/v1/webhooks/deploy/wh-1-api-gateway',
+		verifyHmac: true,
+		enabled: true,
+		lastTriggered: 'Today, 10:15',
+		lastStatus: 'ok',
+		deliveries: [
+			{
+				id: 'del-1',
+				timestamp: '2026-12-29 10:15:04',
+				source: 'GitHub Actions (140.82.115.22)',
+				branch: 'main',
+				commitSha: 'a4f92c1',
+				httpStatus: 200,
+				durationMs: 3840,
+				message: 'HMAC verified · Pulled ghcr.io/acme/api:2.4 & recreated container cleanly'
+			},
+			{
+				id: 'del-2',
+				timestamp: '2026-12-28 22:08:41',
+				source: 'Unknown (185.220.101.44)',
+				branch: 'main',
+				commitSha: '-',
+				httpStatus: 401,
+				durationMs: 12,
+				message: 'Rejected: invalid X-Hub-Signature-256 HMAC digest'
+			}
+		]
+	},
+	{
+		id: 'wh-2',
+		name: 'GitLab CI — Laravel Portal',
+		source: 'gitlab',
+		targetType: 'php-wordpress',
+		targetName: 'portal.acme.id',
+		branch: 'production',
+		secretPrefix: 'whsec_3d71...4b0c',
+		endpointPath: '/api/v1/webhooks/deploy/wh-2-laravel-portal',
+		verifyHmac: true,
+		enabled: true,
+		lastTriggered: 'Yesterday, 18:30',
+		lastStatus: 'ok',
+		deliveries: [
+			{
+				id: 'del-3',
+				timestamp: '2026-12-28 18:30:11',
+				source: 'GitLab Runner',
+				branch: 'production',
+				commitSha: '7c18e0b',
+				httpStatus: 200,
+				durationMs: 4120,
+				message: 'git pull --ff-only && php8.4 artisan optimize && reload php8.4-fpm'
+			}
+		]
 	}
 ];
 
@@ -3167,6 +3280,8 @@ export function createBlankServerNode(input: {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
+		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: input.hostname
@@ -3228,6 +3343,8 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
+		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: structuredClone(INITIAL_SETTINGS),
 		activities: structuredClone(INITIAL_ACTIVITIES)
 	};
@@ -3346,6 +3463,8 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES).slice(0, 1),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
+		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'edge-sgp-02.vpanel.dev',
@@ -3445,6 +3564,8 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
+		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'db-fra-03.vpanel.dev',
@@ -3555,6 +3676,8 @@ export function createInitialPersistedState(): PersistedPanelState {
 		auditLogs: structuredClone(INITIAL_AUDIT_LOGS),
 		osUpdates: structuredClone(INITIAL_OS_UPDATES),
 		alertChannels: structuredClone(INITIAL_ALERT_CHANNELS),
+		ftpAccounts: structuredClone(INITIAL_FTP_ACCOUNTS),
+		deployWebhooks: structuredClone(INITIAL_DEPLOY_WEBHOOKS),
 		settings: {
 			...structuredClone(INITIAL_SETTINGS),
 			hostname: 'allinone-jkt-04.vpanel.dev',

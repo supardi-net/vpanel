@@ -7,7 +7,8 @@
 
 	let addOpen = $state(false);
 	let name = $state('');
-	let type = $state<AlertChannel['type']>('telegram');
+	let type = $state<AlertChannel['type']>('whatsapp');
+	let gateway = $state<NonNullable<AlertChannel['gateway']>>('waha');
 	let target = $state('');
 	let selectedEvents = $state<string[]>([
 		'server.offline',
@@ -34,11 +35,39 @@
 	function handleAdd(e: SubmitEvent) {
 		e.preventDefault();
 		if (!name.trim() || !target.trim()) return;
-		panelStore.addAlertChannel({ name, type, target, events: selectedEvents });
+		panelStore.addAlertChannel({
+			name,
+			type,
+			gateway: type === 'whatsapp' ? gateway : undefined,
+			target,
+			events: selectedEvents
+		});
 		name = '';
 		target = '';
 		addOpen = false;
 	}
+
+	const targetLabel = $derived(
+		type === 'whatsapp'
+			? 'WhatsApp Number / Group ID (e.g. 6281234567890)'
+			: type === 'telegram'
+				? 'Telegram Bot Chat ID (e.g. -10029481022)'
+				: type === 'email'
+					? 'Recipient Email Address'
+					: 'Destination Webhook URL'
+	);
+
+	const targetPlaceholder = $derived(
+		type === 'whatsapp'
+			? '6281234567890'
+			: type === 'telegram'
+				? 'chat_id: -10029481022'
+				: type === 'discord'
+					? 'https://discord.com/api/webhooks/...'
+					: type === 'email'
+						? 'ops@vpanel.dev'
+						: 'https://hooks.slack.com/services/...'
+	);
 </script>
 
 <div class="space-y-5">
@@ -49,7 +78,7 @@
 				<h3 class="text-sm font-semibold">Alert Channels &amp; SIEM Webhooks</h3>
 			</div>
 			<p class="mt-1 text-xs" style="color: var(--text-secondary);">
-				Receive instant notifications on Telegram, Slack, Discord, Email, or custom JSON Webhooks when critical security or uptime events occur.
+				Receive instant notifications on <strong>Telegram, WhatsApp (Meta Cloud / WAHA / Fonnte), Discord, Slack, Email</strong>, or custom SIEM Webhooks when critical security or uptime events occur.
 			</p>
 		</div>
 		<button type="button" class="vp-btn vp-btn-primary shrink-0" onclick={() => (addOpen = true)}>
@@ -64,7 +93,11 @@
 				<div class="space-y-1.5 min-w-0">
 					<div class="flex flex-wrap items-center gap-2">
 						<span class="text-sm font-semibold">{ch.name}</span>
-						<Badge tone="accent">{ch.type.toUpperCase()}</Badge>
+						<Badge tone="accent">
+							{ch.type === 'whatsapp' && ch.gateway
+								? `WHATSAPP · ${ch.gateway.toUpperCase()}`
+								: ch.type.toUpperCase()}
+						</Badge>
 						<Badge tone={ch.enabled ? 'ok' : 'neutral'} dot>
 							{ch.enabled ? 'Active' : 'Paused'}
 						</Badge>
@@ -143,21 +176,33 @@
 			<label class="block space-y-1.5 text-xs font-medium">
 				<span>Provider</span>
 				<select class="vp-input w-full" bind:value={type}>
+					<option value="whatsapp">WhatsApp (Meta Cloud / WAHA / Fonnte)</option>
 					<option value="telegram">Telegram Bot</option>
-					<option value="slack">Slack Webhook</option>
 					<option value="discord">Discord Webhook</option>
+					<option value="slack">Slack Webhook</option>
 					<option value="webhook">Custom SIEM Webhook (HMAC)</option>
 					<option value="email">SMTP Email</option>
 				</select>
 			</label>
 		</div>
 
+		{#if type === 'whatsapp'}
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>WhatsApp Gateway Provider</span>
+				<select class="vp-input w-full" bind:value={gateway}>
+					<option value="waha">WAHA / Evolution API (Self-Hosted)</option>
+					<option value="meta-cloud">Meta WhatsApp Cloud API (Official)</option>
+					<option value="fonnte">Fonnte Gateway (Indonesia)</option>
+				</select>
+			</label>
+		{/if}
+
 		<label class="block space-y-1.5 text-xs font-medium">
-			<span>Destination (Webhook URL, Chat ID, or Email)</span>
+			<span>{targetLabel}</span>
 			<input
 				type="text"
 				required
-				placeholder="https://hooks.slack.com/services/..."
+				placeholder={targetPlaceholder}
 				class="vp-input w-full font-mono"
 				bind:value={target}
 			/>

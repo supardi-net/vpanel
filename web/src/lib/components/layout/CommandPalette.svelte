@@ -58,7 +58,8 @@
 			{ id: 'nav-cron', group: 'Navigation', label: 'Cron Jobs & Execution Logs', hint: '/cron', keywords: 'cron schedule tasks', run: () => goto('/cron') },
 			{ id: 'nav-users', group: 'Navigation', label: 'Users, SSH Keys & API Tokens', hint: '/users', keywords: 'users ssh sessions tokens rbac', run: () => goto('/users') },
 			{ id: 'nav-firewall', group: 'Navigation', label: 'Firewall Rules', hint: '/firewall', keywords: 'firewall ufw nftables ports', run: () => goto('/firewall') },
-			{ id: 'nav-alerts', group: 'Navigation', label: 'Alert Channels & Webhooks', hint: '/settings/notifications', keywords: 'alerts notifications telegram slack webhook', run: () => goto('/settings/notifications') },
+			{ id: 'nav-alerts', group: 'Navigation', label: 'Alert Channels (Telegram, WhatsApp, Discord)', hint: '/settings/notifications', keywords: 'alerts notifications telegram whatsapp wa discord slack webhook', run: () => goto('/settings/notifications') },
+			{ id: 'nav-webhooks', group: 'Navigation', label: 'Deploy Webhooks (GitHub Actions / CI)', hint: '/settings/webhooks', keywords: 'webhooks github actions gitlab ci deploy auto', run: () => goto('/settings/webhooks') },
 			{ id: 'nav-settings', group: 'Navigation', label: 'Settings', hint: '/settings/general', keywords: 'settings language theme registry', run: () => goto('/settings/general') }
 		];
 

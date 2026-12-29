@@ -262,11 +262,51 @@ export interface OsPackageUpdate {
 export interface AlertChannel {
 	id: string;
 	name: string;
-	type: 'telegram' | 'slack' | 'discord' | 'webhook' | 'email';
+	type: 'telegram' | 'whatsapp' | 'slack' | 'discord' | 'webhook' | 'email';
+	gateway?: 'meta-cloud' | 'waha' | 'fonnte';
 	target: string;
 	enabled: boolean;
 	events: string[];
 	lastTested?: string;
+}
+
+export interface FtpAccount {
+	id: string;
+	username: string;
+	protocol: 'sftp-chroot' | 'ftps-tls';
+	rootDirectory: string;
+	access: 'read-write' | 'read-only';
+	port: number;
+	quotaGb: number;
+	status: 'active' | 'locked';
+	lastConnected: string;
+}
+
+export interface WebhookDelivery {
+	id: string;
+	timestamp: string;
+	source: string;
+	branch: string;
+	commitSha: string;
+	httpStatus: number;
+	durationMs: number;
+	message: string;
+}
+
+export interface DeployWebhook {
+	id: string;
+	name: string;
+	source: 'github' | 'gitlab' | 'gitea' | 'custom';
+	targetType: 'docker' | 'php-wordpress' | 'nginx' | 'script';
+	targetName: string;
+	branch: string;
+	secretPrefix: string;
+	endpointPath: string;
+	verifyHmac: boolean;
+	enabled: boolean;
+	lastTriggered: string;
+	lastStatus: 'ok' | 'failed' | 'never';
+	deliveries: WebhookDelivery[];
 }
 
 export interface SshKey {
@@ -898,6 +938,8 @@ export interface ServerNodeState {
 	auditLogs: AuditLogEntry[];
 	osUpdates: OsPackageUpdate[];
 	alertChannels: AlertChannel[];
+	ftpAccounts: FtpAccount[];
+	deployWebhooks: DeployWebhook[];
 	settings: PanelSettings;
 	activities: ActivityEvent[];
 }

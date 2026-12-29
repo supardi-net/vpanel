@@ -7,6 +7,7 @@ import type {
 	BackupPolicy,
 	BackupTarget,
 	CronJob,
+	DeployWebhook,
 	DnsRecord,
 	DnsZone,
 	DockerContainer,
@@ -17,6 +18,7 @@ import type {
 	Fail2BanJail,
 	FileEntry,
 	FirewallRule,
+	FtpAccount,
 	HostSecurityConfig,
 	HostingPackage,
 	HostingTenant,
@@ -63,7 +65,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v13';
+const STORAGE_KEY = 'vpanel:mock-state:v14';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -158,6 +160,8 @@ class PanelStore {
 	auditLogs = $derived<AuditLogEntry[]>(this.activeServer.auditLogs);
 	osUpdates = $derived<OsPackageUpdate[]>(this.activeServer.osUpdates);
 	alertChannels = $derived<AlertChannel[]>(this.activeServer.alertChannels);
+	ftpAccounts = $derived<FtpAccount[]>(this.activeServer.ftpAccounts);
+	deployWebhooks = $derived<DeployWebhook[]>(this.activeServer.deployWebhooks);
 	pendingSecurityOsUpdatesCount = $derived(
 		this.activeServer.osUpdates.filter((u) => u.isSecurityCve).length
 	);
@@ -3223,12 +3227,19 @@ class PanelStore {
 		});
 	}
 
-	addAlertChannel(input: { name: string; type: AlertChannel['type']; target: string; events: string[] }) {
+	addAlertChannel(input: {
+		name: string;
+		type: AlertChannel['type'];
+		gateway?: AlertChannel['gateway'];
+		target: string;
+		events: string[];
+	}) {
 		if (!input.name.trim() || !input.target.trim()) return;
 		const next: AlertChannel = {
 			id: `alrt-${Date.now()}`,
 			name: input.name.trim(),
 			type: input.type,
+			gateway: input.type === 'whatsapp' ? input.gateway ?? 'waha' : undefined,
 			target: input.target.trim(),
 			enabled: true,
 			events: input.events.length > 0 ? input.events : ['server.offline', 'security.critical_cve']
@@ -3240,6 +3251,184 @@ class PanelStore {
 		this.logActivity(this.activeServerId, 'system', `Added alert channel "${next.name}" (${next.type})`, 'ok');
 		this.persist();
 		toastStore.push(`Alert channel "${next.name}" added`, { tone: 'ok' });
+	}
+
+	// ==================== SFTP CHROOT & FTPS ACCOUNTS ====================
+
+	addFtpAccount(input: {
+		username: string;
+		protocol: FtpAccount['protocol'];
+		rootDirectory: string;
+		access: FtpAccount['access'];
+		quotaGb: number;
+	}) {
+		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+		if (!clean || !input.rootDirectory.trim()) return;
+		const next: FtpAccount = {
+			id: `ftp-${Date.now()}`,
+			username: clean,
+			protocol: input.protocol,
+			rootDirectory: input.rootDirectory.trim(),
+			access: input.access,
+			port: input.protocol === 'sftp-chroot' ? 22 : 21,
+			quotaGb: Math.max(1, Number(input.quotaGb) || 5),
+			status: 'active',
+			lastConnected: 'Never'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			ftpAccounts: [next, ...srv.ftpAccounts]
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'security',
+			`Created ${input.protocol === 'sftp-chroot' ? 'SFTP Chroot' : 'FTPS TLS'} account "${clean}" → ${next.rootDirectory}`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Transfer account ${clean} created`, {
+			description: `Chrooted to ${next.rootDirectory} (${input.protocol === 'sftp-chroot' ? 'SFTP/22' : 'FTPS Explicit TLS/21'}).`,
+			tone: 'ok'
+		});
+	}
+
+	toggleFtpAccountStatus(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			ftpAccounts: srv.ftpAccounts.map((a) =>
+				a.id === id ? { ...a, status: a.status === 'active' ? 'locked' : 'active' } : a
+			)
+		}));
+		this.persist();
+		toastStore.push('SFTP/FTPS account status updated', { tone: 'info' });
+	}
+
+	removeFtpAccount(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			ftpAccounts: srv.ftpAccounts.filter((a) => a.id !== id)
+		}));
+		this.persist();
+		toastStore.push('SFTP/FTPS account removed', { tone: 'warn' });
+	}
+
+	// ==================== INBOUND DEPLOY WEBHOOKS (GITHUB ACTIONS / CI) ====================
+
+	addDeployWebhook(input: {
+		name: string;
+		source: DeployWebhook['source'];
+		targetType: DeployWebhook['targetType'];
+		targetName: string;
+		branch: string;
+	}) {
+		if (!input.name.trim() || !input.targetName.trim()) return null;
+		const slug = input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 20);
+		const rand = Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10);
+		const secret = `whsec_${rand}`;
+		const next: DeployWebhook = {
+			id: `wh-${Date.now()}`,
+			name: input.name.trim(),
+			source: input.source,
+			targetType: input.targetType,
+			targetName: input.targetName.trim(),
+			branch: input.branch.trim() || 'main',
+			secretPrefix: `whsec_${rand.slice(0, 4)}...${rand.slice(-4)}`,
+			endpointPath: `/api/v1/webhooks/deploy/${slug}-${rand.slice(0, 6)}`,
+			verifyHmac: true,
+			enabled: true,
+			lastTriggered: 'Never',
+			lastStatus: 'never',
+			deliveries: []
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			deployWebhooks: [next, ...srv.deployWebhooks]
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'system',
+			`Created ${input.source.toUpperCase()} deploy webhook "${next.name}" (${next.targetName})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Deploy webhook "${next.name}" created`, { tone: 'ok' });
+		return { webhook: next, secret };
+	}
+
+	toggleDeployWebhook(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			deployWebhooks: srv.deployWebhooks.map((w) =>
+				w.id === id ? { ...w, enabled: !w.enabled } : w
+			)
+		}));
+		this.persist();
+	}
+
+	triggerDeployWebhookTest(id: string) {
+		const target = this.deployWebhooks.find((w) => w.id === id);
+		if (!target) return;
+		const sha = Math.random().toString(16).slice(2, 9);
+		const durationMs = 1200 + Math.floor(Math.random() * 2400);
+		const delivery = {
+			id: `del-${Date.now()}`,
+			timestamp: `${nowFull()}:00`,
+			source: `${target.source.toUpperCase()} Test Dispatch`,
+			branch: target.branch,
+			commitSha: sha,
+			httpStatus: 200,
+			durationMs,
+			message: `HMAC-SHA256 verified · Deployed ${target.targetName} (${target.branch}@${sha}) cleanly`
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			deployWebhooks: srv.deployWebhooks.map((w) =>
+				w.id === id
+					? {
+							...w,
+							lastTriggered: `Today, ${nowHHMM()}`,
+							lastStatus: 'ok',
+							deliveries: [delivery, ...w.deliveries].slice(0, 20)
+						}
+					: w
+			)
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'service',
+			`Deploy webhook "${target.name}" executed (${target.branch}@${sha}, 200 OK)`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Webhook "${target.name}" deployed`, {
+			description: `Commit ${sha} on ${target.branch} · 200 OK (${durationMs}ms)`,
+			tone: 'ok'
+		});
+	}
+
+	rotateDeployWebhookSecret(id: string) {
+		const rand = Math.random().toString(16).slice(2, 10) + Math.random().toString(16).slice(2, 10);
+		this.updateActive((srv) => ({
+			...srv,
+			deployWebhooks: srv.deployWebhooks.map((w) =>
+				w.id === id ? { ...w, secretPrefix: `whsec_${rand.slice(0, 4)}...${rand.slice(-4)}` } : w
+			)
+		}));
+		this.logActivity(this.activeServerId, 'security', 'Rotated HMAC signing secret for deploy webhook', 'ok');
+		this.persist();
+		toastStore.push('HMAC signing secret rotated', {
+			description: `New secret prefix: whsec_${rand.slice(0, 4)}...${rand.slice(-4)}`,
+			tone: 'ok'
+		});
+	}
+
+	removeDeployWebhook(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			deployWebhooks: srv.deployWebhooks.filter((w) => w.id !== id)
+		}));
+		this.persist();
+		toastStore.push('Deploy webhook removed', { tone: 'info' });
 	}
 
 	toggleAlertChannel(id: string) {

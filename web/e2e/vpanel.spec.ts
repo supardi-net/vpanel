@@ -16,6 +16,7 @@ const CORE_ROUTES = [
 	{ path: '/settings/appearance', heading: 'Settings' },
 	{ path: '/settings/plugins', heading: 'Settings' },
 	{ path: '/settings/notifications', heading: 'Settings' },
+	{ path: '/settings/webhooks', heading: 'Settings' },
 	{ path: '/settings/advanced', heading: 'Settings' }
 ];
 
@@ -501,16 +502,25 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page).toHaveURL(/\/audit$/);
 		await expect(page.getByText('WebAuthn Passkey login verified')).toBeVisible();
 
-		// 3. Alert Channels & Webhooks (/settings/notifications)
+		// 3. Alert Channels: Add WhatsApp (WAHA) & verify existing Telegram/WhatsApp
 		await page.goto('/settings/notifications');
+		await expect(page.getByText('WhatsApp On-Call (WAHA)')).toBeVisible();
 		await page.getByRole('button', { name: /Add Channel/i }).click();
 		const alertDialog = page.locator('dialog[open]');
-		await alertDialog.getByPlaceholder('SRE Slack #alerts').fill('Ops Slack');
-		await alertDialog
-			.getByPlaceholder('https://hooks.slack.com/services/...')
-			.fill('https://hooks.slack.com/services/T00/B00/XXXX');
+		await alertDialog.getByPlaceholder('SRE Slack #alerts').fill('Ops WhatsApp');
+		await alertDialog.getByPlaceholder('6281234567890').fill('6281122334455');
 		await alertDialog.getByRole('button', { name: /Save Channel/i }).click();
-		await expect(page.getByText('Ops Slack', { exact: true })).toBeVisible();
+		await expect(page.getByText('Ops WhatsApp', { exact: true })).toBeVisible();
+
+		// 3b. Inbound Deploy Webhooks (GitHub Actions YAML + Test Deploy + Delivery History)
+		await page.goto('/settings/webhooks');
+		await page.getByRole('button', { name: /GitHub YAML/i }).first().click();
+		await expect(page.locator('dialog[open]')).toContainText('X-Hub-Signature-256');
+		await page.locator('dialog[open]').getByRole('button', { name: /^Close$/i }).click();
+		await page.getByRole('button', { name: /Test Deploy/i }).first().click();
+		await page.getByRole('button', { name: /Deliveries/i }).first().click();
+		await expect(page.locator('dialog[open]')).toContainText('HTTP 200');
+		await page.locator('dialog[open]').getByRole('button', { name: /^Close$/i }).click();
 
 		// 4. Firewall Anti-Lockout Guard
 		await page.goto('/firewall');
@@ -527,13 +537,20 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await tokDialog.getByRole('button', { name: /^Done$/i }).click();
 		await expect(page.getByText('Deploy Bot', { exact: true })).toBeVisible();
 
-		// 6. File Manager: chmod / chown modal
+		// 6. File Manager: chmod / chown modal + SFTP Chroot Account creation
 		await page.goto('/files');
 		await page.getByRole('button', { name: 'Permissions config.toml' }).click();
 		const chmodDialog = page.locator('dialog[open]');
 		await chmodDialog.getByRole('button', { name: /0600/i }).click();
 		await chmodDialog.getByRole('button', { name: /Apply chmod/i }).click();
 		await expect(page.locator('tr', { hasText: 'config.toml' })).toContainText('-rw-------');
+
+		await page.getByRole('tab', { name: /SFTP \/ FTPS Accounts/i }).click();
+		await page.getByRole('button', { name: /Add SFTP \/ FTPS Account/i }).click();
+		const ftpDialog = page.locator('dialog[open]');
+		await ftpDialog.getByPlaceholder('sftp_freelancer').fill('sftp_e2e');
+		await ftpDialog.getByRole('button', { name: /Create Account/i }).click();
+		await expect(page.getByText('sftp_e2e', { exact: true })).toBeVisible();
 
 		// 7. Services: OS Security CVE Updates (isolated from .vpkg)
 		await page.goto('/services');

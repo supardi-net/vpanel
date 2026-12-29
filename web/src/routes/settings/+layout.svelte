@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
-	import { Bell, Palette, Puzzle, Server, SlidersHorizontal } from '@lucide/svelte';
+	import { Bell, Palette, Puzzle, Server, SlidersHorizontal, Zap } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
@@ -19,6 +19,7 @@
 		{ href: '/settings/appearance', labelKey: 'settings.tabAppearance', icon: Palette },
 		{ href: '/settings/plugins', labelKey: 'settings.tabPlugins', icon: Puzzle },
 		{ href: '/settings/notifications', labelKey: 'settings.tabNotifications', icon: Bell },
+		{ href: '/settings/webhooks', labelKey: 'settings.tabWebhooks', icon: Zap },
 		{ href: '/settings/advanced', labelKey: 'settings.tabAdvanced', icon: SlidersHorizontal }
 	];
 

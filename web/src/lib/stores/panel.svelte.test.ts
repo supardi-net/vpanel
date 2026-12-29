@@ -159,12 +159,37 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		).toBe('-rw-------');
 
 		panelStore.addAlertChannel({
-			name: 'PagerDuty Webhook',
-			type: 'webhook',
-			target: 'https://events.pagerduty.com/v2/enqueue',
+			name: 'WhatsApp SRE',
+			type: 'whatsapp',
+			gateway: 'waha',
+			target: '6281299990000',
 			events: ['server.offline']
 		});
-		expect(panelStore.alertChannels.some((c) => c.name === 'PagerDuty Webhook')).toBe(true);
+		expect(
+			panelStore.alertChannels.some((c) => c.name === 'WhatsApp SRE' && c.type === 'whatsapp')
+		).toBe(true);
+
+		panelStore.addFtpAccount({
+			username: 'sftp_dev',
+			protocol: 'sftp-chroot',
+			rootDirectory: '/var/www/app',
+			access: 'read-write',
+			quotaGb: 5
+		});
+		expect(panelStore.ftpAccounts.some((f) => f.username === 'sftp_dev')).toBe(true);
+
+		const wh = panelStore.addDeployWebhook({
+			name: 'GitHub Web Deploy',
+			source: 'github',
+			targetType: 'docker',
+			targetName: 'api-gateway',
+			branch: 'main'
+		});
+		expect(wh?.secret).toMatch(/^whsec_/);
+		panelStore.triggerDeployWebhookTest(wh!.webhook.id);
+		expect(
+			panelStore.deployWebhooks.find((w) => w.id === wh!.webhook.id)?.deliveries.length
+		).toBe(1);
 	});
 
 	it('provisions cPanel/CyberPanel hosting plugins: MariaDB, WordPress/PHP, and Multi-Tenant WHM accounts', () => {

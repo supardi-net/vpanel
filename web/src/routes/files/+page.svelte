@@ -1,23 +1,31 @@
 <script lang="ts">
-	import type { FileEntry } from '#lib/api/types';
+	import type { FileEntry, FtpAccount } from '#lib/api/types';
+	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		ArrowUp,
 		ChevronRight,
+		Copy,
 		Download,
 		FileCode2,
 		FilePlus2,
 		Folder,
 		FolderPlus,
+		Lock,
+		Plus,
 		Save,
 		Search,
 		Shield,
+		ShieldCheck,
 		Trash2,
+		Unlock,
 		Upload
 	} from '@lucide/svelte';
 
+	let activeSection = $state<'explorer' | 'sftp'>('explorer');
 	let currentPath = $state('/etc/vpanel');
 	let searchQuery = $state('');
 	let editingFile = $state<FileEntry | null>(null);
@@ -26,6 +34,38 @@
 	let chmodPerm = $state('-rw-r--r--');
 	let chmodOwner = $state('root:root');
 	let uploadInputEl = $state<HTMLInputElement | null>(null);
+
+	let addFtpOpen = $state(false);
+	let ftpUser = $state('');
+	let ftpProtocol = $state<FtpAccount['protocol']>('sftp-chroot');
+	let ftpRoot = $state('/var/www/site');
+	let ftpAccess = $state<FtpAccount['access']>('read-write');
+	let ftpQuotaGb = $state(5);
+
+	function handleCreateFtp(e: SubmitEvent) {
+		e.preventDefault();
+		if (!ftpUser.trim() || !ftpRoot.trim()) return;
+		panelStore.addFtpAccount({
+			username: ftpUser,
+			protocol: ftpProtocol,
+			rootDirectory: ftpRoot,
+			access: ftpAccess,
+			quotaGb: ftpQuotaGb
+		});
+		ftpUser = '';
+		addFtpOpen = false;
+	}
+
+	async function copyFtpInfo(acc: FtpAccount) {
+		const proto = acc.protocol === 'sftp-chroot' ? 'sftp' : 'ftpes';
+		const str = `${proto}://${acc.username}@${panelStore.system.ipv4}:${acc.port} (root: ${acc.rootDirectory})`;
+		try {
+			await navigator.clipboard.writeText(str);
+		} catch {
+			// ignore in headless
+		}
+		toastStore.push('Connection details copied', { description: str, tone: 'ok' });
+	}
 
 	let createModalType = $state<'file' | 'dir' | null>(null);
 	let newName = $state('');
@@ -128,6 +168,40 @@
 </script>
 
 <div class="space-y-5">
+	<!-- File Explorer vs SFTP/FTPS Accounts Tabs -->
+	<div
+		class="inline-flex rounded-xl border p-1 text-xs"
+		style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+		role="tablist"
+		aria-label="File Manager sections"
+	>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'explorer'}
+			class="rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'explorer'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => (activeSection = 'explorer')}
+		>
+			File Explorer
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'sftp'}
+			class="rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'sftp'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => (activeSection = 'sftp')}
+		>
+			SFTP / FTPS Accounts ({panelStore.ftpAccounts.length})
+		</button>
+	</div>
+
+	{#if activeSection === 'explorer'}
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 		<div>
 			<h2 class="text-lg font-semibold tracking-tight">{t('files.title')}</h2>
@@ -320,7 +394,166 @@
 			</tbody>
 		</table>
 	</div>
+	{:else}
+	<!-- SFTP Chroot & FTPS Explicit TLS Accounts -->
+	<section class="space-y-4">
+		<div class="vp-card p-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+			<div>
+				<div class="flex items-center gap-2">
+					<ShieldCheck size={16} style="color: var(--ok);" />
+					<h2 class="text-base font-semibold tracking-tight">SFTP Chroot &amp; FTPS Accounts</h2>
+					<Badge tone="ok" dot>Plain FTP Blocked</Badge>
+				</div>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Grant developers or clients directory-jailed file transfer access (<code class="font-mono">internal-sftp</code> on port 22, or optional FTPS Explicit TLS on port 21) with zero SSH shell access.
+				</p>
+			</div>
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary shrink-0"
+				onclick={() => (addFtpOpen = true)}
+			>
+				<Plus size={14} />
+				Add SFTP / FTPS Account
+			</button>
+		</div>
+
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div tabindex="0" role="region" aria-label="SFTP and FTPS accounts" class="vp-table-wrapper">
+			<table class="vp-table">
+				<thead>
+					<tr>
+						<th>Username &amp; Protocol</th>
+						<th>Chroot Directory</th>
+						<th>Access &amp; Quota</th>
+						<th>Status</th>
+						<th class="text-right">Actions</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each panelStore.ftpAccounts as acc (acc.id)}
+						<tr>
+							<th scope="row">
+								<div class="font-mono text-xs font-semibold">{acc.username}</div>
+								<div class="mt-0.5 flex items-center gap-1.5">
+									<Badge tone={acc.protocol === 'sftp-chroot' ? 'ok' : 'accent'}>
+										{acc.protocol === 'sftp-chroot' ? 'SFTP (Port 22)' : 'FTPS TLS (Port 21)'}
+									</Badge>
+								</div>
+							</th>
+							<td class="font-mono text-xs" style="color: var(--text-secondary);">
+								{acc.rootDirectory}
+							</td>
+							<td class="font-mono text-xs">
+								<div>{acc.access === 'read-write' ? 'Read / Write' : 'Read-Only'}</div>
+								<div class="text-[11px]" style="color: var(--text-muted);">
+									Quota: {acc.quotaGb} GB · {acc.lastConnected}
+								</div>
+							</td>
+							<td>
+								<Badge tone={acc.status === 'active' ? 'ok' : 'danger'} dot>
+									{acc.status === 'active' ? 'Active' : 'Locked'}
+								</Badge>
+							</td>
+							<td>
+								<div class="flex items-center justify-end gap-1">
+									<button
+										type="button"
+										class="vp-btn vp-btn-secondary px-2 py-1 text-xs"
+										onclick={() => void copyFtpInfo(acc)}
+									>
+										<Copy size={12} />
+										FileZilla URI
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label={`Lock or unlock ${acc.username}`}
+										onclick={() => panelStore.toggleFtpAccountStatus(acc.id)}
+									>
+										{#if acc.status === 'active'}
+											<Lock size={13} style="color: var(--warn);" />
+										{:else}
+											<Unlock size={13} style="color: var(--ok);" />
+										{/if}
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										style="color: var(--danger);"
+										aria-label={`Delete ${acc.username}`}
+										onclick={() => panelStore.removeFtpAccount(acc.id)}
+									>
+										<Trash2 size={14} />
+									</button>
+								</div>
+							</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	</section>
+	{/if}
 </div>
+
+<!-- Add SFTP / FTPS Account Modal -->
+<Modal
+	open={addFtpOpen}
+	title="Add SFTP / FTPS Account"
+	subtitle="Creates a nologin user chrooted strictly inside the assigned directory."
+	onclose={() => (addFtpOpen = false)}
+>
+	<form id="add-ftp-form" class="space-y-4" onsubmit={handleCreateFtp}>
+		<div class="grid gap-3 sm:grid-cols-2">
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Username</span>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input
+					type="text"
+					required
+					autofocus
+					placeholder="sftp_freelancer"
+					class="vp-input w-full font-mono"
+					bind:value={ftpUser}
+				/>
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Protocol</span>
+				<select class="vp-input w-full" bind:value={ftpProtocol}>
+					<option value="sftp-chroot">SFTP Chroot over SSH (Port 22 · Recommended)</option>
+					<option value="ftps-tls">FTPS Explicit TLS Only (Port 21 · Legacy Clients)</option>
+				</select>
+			</label>
+		</div>
+		<label class="block space-y-1 text-xs font-medium">
+			<span>Jailed Root Directory</span>
+			<input type="text" required class="vp-input w-full font-mono" bind:value={ftpRoot} />
+		</label>
+		<div class="grid gap-3 sm:grid-cols-2">
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Access Level</span>
+				<select class="vp-input w-full" bind:value={ftpAccess}>
+					<option value="read-write">Read &amp; Write</option>
+					<option value="read-only">Read-Only</option>
+				</select>
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Disk Quota (GB)</span>
+				<input type="number" min="1" max="500" class="vp-input w-full font-mono" bind:value={ftpQuotaGb} />
+			</label>
+		</div>
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (addFtpOpen = false)}>
+			Cancel
+		</button>
+		<button type="submit" form="add-ftp-form" class="vp-btn vp-btn-primary">
+			<Plus size={14} />
+			Create Account
+		</button>
+	{/snippet}
+</Modal>
 
 <!-- Permissions (chmod / chown) Modal -->
 <Modal
