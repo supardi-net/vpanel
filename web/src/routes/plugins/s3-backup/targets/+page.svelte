@@ -3,15 +3,17 @@
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
+	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { toastStore } from '#lib/stores/toast.svelte';
-	import { CheckCircle2, HardDrive, Plus } from '@lucide/svelte';
+	import { CheckCircle2, HardDrive, Plus, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let name = $state('');
 	let provider = $state<BackupTarget['provider']>('cloudflare-r2');
 	let endpoint = $state('https://<account>.r2.cloudflarestorage.com');
 	let bucket = $state('');
+	let accessKey = $state('');
+	let secretKey = $state('');
 
 	function handleAdd(e: SubmitEvent) {
 		e.preventDefault();
@@ -19,11 +21,15 @@
 		panelStore.addBackupTarget({
 			name: name.trim(),
 			provider,
-			endpoint: endpoint.trim(),
-			bucket: bucket.trim()
+			endpoint: provider === 'local' ? 'local://disk' : endpoint.trim(),
+			bucket: bucket.trim(),
+			accessKey: accessKey.trim() || undefined,
+			secretKey: secretKey.trim() || undefined
 		});
 		name = '';
 		bucket = '';
+		accessKey = '';
+		secretKey = '';
 		addOpen = false;
 	}
 </script>
@@ -55,21 +61,35 @@
 							<p class="font-mono text-[11px]" style="color: var(--text-muted);">{tgt.provider}</p>
 						</div>
 					</div>
-					<Badge tone="ok" dot>{tgt.status}</Badge>
+					<Badge tone={tgt.status === 'connected' ? 'ok' : 'danger'} dot>{tgt.status}</Badge>
 				</div>
 				<div class="vp-card-subtle space-y-1 p-2.5 font-mono text-[11px]" style="color: var(--text-secondary);">
-					<div>Bucket: {tgt.bucket}</div>
+					<div>Bucket / Path: {tgt.bucket}</div>
 					<div class="truncate">Endpoint: {tgt.endpoint}</div>
 				</div>
-				<div class="flex justify-end">
+				<div class="flex items-center justify-end gap-1.5">
+					<button
+						type="button"
+						class="vp-btn vp-btn-ghost p-1.5"
+						style="color: var(--danger);"
+						aria-label="Remove target {tgt.name}"
+						onclick={async () => {
+							const ok = await confirmStore.ask({
+								title: 'Remove Backup Storage Target?',
+								description:
+									'Disconnects this storage target and deletes its stored credentials. Existing encrypted snapshots on the remote/disk remain untouched.',
+								target: `${tgt.name} (${tgt.bucket})`,
+								confirmLabel: 'Remove Target'
+							});
+							if (ok) panelStore.removeBackupTarget(tgt.id);
+						}}
+					>
+						<Trash2 size={14} />
+					</button>
 					<button
 						type="button"
 						class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-						onclick={() =>
-							toastStore.push(`Connection to ${tgt.name} OK`, {
-								description: 'Read/Write + TLS verified (48ms).',
-								tone: 'ok'
-							})}
+						onclick={() => panelStore.testBackupTarget(tgt.id, tgt.name)}
 					>
 						<CheckCircle2 size={12} />
 						Test Connection
@@ -94,16 +114,37 @@
 				<option value="aws-s3">Amazon S3</option>
 				<option value="backblaze-b2">Backblaze B2</option>
 				<option value="sftp">Remote SFTP</option>
+				<option value="local">Local Encrypted Restic Disk</option>
 			</select>
 		</label>
+		{#if provider !== 'local'}
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Endpoint URL</span>
+				<input type="text" required bind:value={endpoint} class="vp-input w-full font-mono text-xs" />
+			</label>
+		{/if}
 		<label class="block space-y-1 text-xs font-medium">
-			<span>Endpoint URL</span>
-			<input type="text" required bind:value={endpoint} class="vp-input w-full font-mono text-xs" />
+			<span>{provider === 'local' ? 'Local Repository Directory' : 'Bucket / Path'}</span>
+			<input
+				type="text"
+				required
+				bind:value={bucket}
+				placeholder={provider === 'local' ? '/srv/vpanel-sandbox/backups/restic-extra' : 'my-vps-backups'}
+				class="vp-input w-full font-mono"
+			/>
 		</label>
-		<label class="block space-y-1 text-xs font-medium">
-			<span>Bucket / Path</span>
-			<input type="text" required bind:value={bucket} placeholder="my-vps-backups" class="vp-input w-full font-mono" />
-		</label>
+		{#if provider === 'cloudflare-r2' || provider === 'aws-s3' || provider === 'backblaze-b2'}
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Access Key ID (Stored 0600)</span>
+					<input type="text" bind:value={accessKey} placeholder="AKIA..." class="vp-input w-full font-mono text-xs" />
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Secret Access Key</span>
+					<input type="password" bind:value={secretKey} placeholder="••••••••" class="vp-input w-full font-mono text-xs" />
+				</label>
+			</div>
+		{/if}
 	</form>
 
 	{#snippet footer()}

@@ -285,4 +285,37 @@ ME_AFTER_RESTART=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/auth/m
 echo "Session After vpanel-control Restart -> $ME_AFTER_RESTART"
 echo "$ME_AFTER_RESTART" | grep -q '"authenticated":true'
 
-echo ">>> ALL 12-STEP 3-NODE DOCKER SANDBOX + SQLITE AES-256-GCM + PERSISTENT SESSION TESTS PASSED!"
+echo ">>> 13. Verifying Phase 4 Official Sidecar Plugin #4 (vpanel-plugin-backup via Unix Socket + Real Restic)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/s3-backup/install | grep -q '"verifiedEd25519":true'
+BK_HEALTH=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/health)
+echo "Backup Sidecar Health: $BK_HEALTH"
+echo "$BK_HEALTH" | grep -q '"resticInstalled":true'
+
+# Verify Self-Protection Guard blocks kernel virtual paths (/proc) -> HTTP 403
+BK_GUARD=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
+  -d '{"name":"bad-proc","sources":"/proc/self","targetId":"tgt-local-vault"}' \
+  http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/policies)
+echo "Backup Self-Protection Guard (/proc) -> HTTP $BK_GUARD"
+test "$BK_GUARD" = "403"
+
+# Run real encrypted Restic backup on default sandbox policy -> verify snapshot -> safe sandbox restore -> restic check -> forget --prune
+BK_RUN=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/policies/pol-sandbox-default/run)
+echo "Real Restic Encrypted Backup: $BK_RUN"
+echo "$BK_RUN" | grep -q '"ok":true'
+SNAP_ID=$(echo "$BK_RUN" | sed -n 's/.*"shortId":"\([^"]*\)".*/\1/p')
+test -n "$SNAP_ID"
+
+BK_RESTORE=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
+  -d '{"mode":"sandbox"}' \
+  "http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/snapshots/${SNAP_ID}/restore")
+echo "Real Restic Safe Sandbox Restore: $BK_RESTORE"
+echo "$BK_RESTORE" | grep -q "\"destPath\":\"/tmp/vpanel-restore-${SNAP_ID}\""
+
+BK_CHECK=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/vault/check)
+echo "Real Restic Integrity Check: $BK_CHECK"
+echo "$BK_CHECK" | grep -q '"ok":true'
+
+curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/snapshots/${SNAP_ID}" | grep -q '"ok":true'
+echo "Real Restic Forget & Prune (${SNAP_ID}) -> OK!"
+
+echo ">>> ALL 13-STEP 3-NODE DOCKER SANDBOX + 4 OFFICIAL SIDECARS (NGINX + DOCKER + POSTGRES + RESTIC BACKUP) TESTS PASSED!"

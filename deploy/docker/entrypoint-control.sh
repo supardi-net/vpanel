@@ -12,7 +12,8 @@ rm -f "${PLUGINS_DIR}/run/"*.sock
 for pair in \
   "nginx-proxy:vpanel-plugin-nginx" \
   "docker-engine:vpanel-plugin-docker" \
-  "postgres-db:vpanel-plugin-postgres"; do
+  "postgres-db:vpanel-plugin-postgres" \
+  "s3-backup:vpanel-plugin-backup"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"

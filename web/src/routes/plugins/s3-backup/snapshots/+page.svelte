@@ -6,7 +6,6 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { toastStore } from '#lib/stores/toast.svelte';
 	import { RotateCcw, Trash2 } from '@lucide/svelte';
 
 	let restoring = $state<BackupSnapshot | null>(null);
@@ -14,12 +13,7 @@
 
 	function confirmRestore() {
 		if (!restoring) return;
-		const dest =
-			restoreMode === 'sandbox' ? `/tmp/vpanel-restore-${restoring.shortId}` : 'original paths';
-		toastStore.push(`Restored snapshot ${restoring.shortId}`, {
-			description: `Extracted safely to ${dest}.`,
-			tone: 'ok'
-		});
+		panelStore.restoreBackupSnapshot(restoring.id, restoring.shortId, restoreMode);
 		restoring = null;
 	}
 </script>

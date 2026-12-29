@@ -4,9 +4,12 @@ import {
 	addLivePgHbaRule,
 	appendLiveAuditLog,
 	applyLiveSecurityBaseline,
+	checkLiveBackupVault,
 	connectLiveMetricsWs,
 	controlLiveDockerContainer,
 	createLiveAlertChannel,
+	createLiveBackupPolicy,
+	createLiveBackupTarget,
 	createLiveDeployWebhook,
 	createLiveDockerContainer,
 	createLiveNginxSite,
@@ -14,6 +17,9 @@ import {
 	createLivePgDatabase,
 	createLivePgRole,
 	deleteLiveAlertChannel,
+	deleteLiveBackupPolicy,
+	deleteLiveBackupSnapshot,
+	deleteLiveBackupTarget,
 	deleteLiveCronJob,
 	deleteLiveDeployWebhook,
 	deleteLiveFirewallRule,
@@ -25,6 +31,8 @@ import {
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveAuthSessions,
+	fetchLiveBackupRecoveryKey,
+	fetchLiveBackupState,
 	fetchLiveCronJobs,
 	fetchLiveDeployWebhooks,
 	fetchLiveDockerState,
@@ -47,13 +55,16 @@ import {
 	removeLiveFleetNode,
 	resolveLiveApiBase,
 	restartLivePlugin,
+	restoreLiveBackupSnapshot,
 	revokeLiveAuthSession,
 	rollbackLivePlugin,
 	rotateLiveDeployWebhookSecret,
+	runLiveBackupPolicy,
 	runLiveServiceAction,
 	saveLiveSystemMailer,
 	scanLiveDockerImages,
 	testLiveAlertChannel,
+	testLiveBackupTarget,
 	testLiveDeployWebhook,
 	testLiveSystemMailer,
 	toggleLiveAlertChannel,
@@ -763,10 +774,14 @@ class PanelStore {
 			const localPostgresActive = mergedLocalPlugins.some(
 				(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
 			);
-			const [liveNginx, liveDocker, livePostgres] = await Promise.all([
+			const localBackupActive = mergedLocalPlugins.some(
+				(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
+			);
+			const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
 				localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
 				localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null),
-				localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null)
+				localPostgresActive ? fetchLivePostgresState(base) : Promise.resolve(null),
+				localBackupActive ? fetchLiveBackupState(base) : Promise.resolve(null)
 			]);
 
 			const localNode: ServerNodeState = {
@@ -781,6 +796,7 @@ class PanelStore {
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
 				...(livePostgres ? { postgres: livePostgres } : {}),
+				...(liveBackup ? { backup: liveBackup } : {}),
 				...(liveSecurity ? { security: liveSecurity } : {}),
 				...(liveAlerts ? { alertChannels: liveAlerts } : {}),
 				...(liveMailer ? { mailer: liveMailer } : {}),
@@ -908,17 +924,22 @@ class PanelStore {
 		const postgresActive = (plugins ?? []).some(
 			(p) => p.id === 'postgres-db' && p.status === 'installed' && p.enabled
 		);
-		const [liveNginx, liveDocker, livePostgres] = await Promise.all([
+		const backupActive = (plugins ?? []).some(
+			(p) => p.id === 's3-backup' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker, livePostgres, liveBackup] = await Promise.all([
 			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
 			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null),
-			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null)
+			postgresActive ? fetchLivePostgresState(base, nodeId) : Promise.resolve(null),
+			backupActive ? fetchLiveBackupState(base, nodeId) : Promise.resolve(null)
 		]);
-		if (liveNginx || liveDocker || livePostgres) {
+		if (liveNginx || liveDocker || livePostgres || liveBackup) {
 			this.updateServer(serverId, (srv) => ({
 				...srv,
 				...(liveNginx ? { nginx: liveNginx } : {}),
 				...(liveDocker ? { docker: liveDocker } : {}),
-				...(livePostgres ? { postgres: livePostgres } : {})
+				...(livePostgres ? { postgres: livePostgres } : {}),
+				...(liveBackup ? { backup: liveBackup } : {})
 			}));
 		}
 	}
@@ -1263,6 +1284,12 @@ class PanelStore {
 			const livePg = await fetchLivePostgresState(this.liveApiBase, this.liveNodeId(serverId));
 			if (livePg) {
 				this.updateServer(serverId, (srv) => ({ ...srv, postgres: livePg }));
+			}
+		}
+		if (id === 's3-backup' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveBk = await fetchLiveBackupState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveBk) {
+				this.updateServer(serverId, (srv) => ({ ...srv, backup: liveBk }));
 			}
 		}
 		this.logActivity(
@@ -2877,6 +2904,22 @@ class PanelStore {
 	// ==================== S3 / R2 CLOUD BACKUP ====================
 
 	addBackupPolicy(input: Omit<BackupPolicy, 'id' | 'enabled' | 'lastRun' | 'lastSizeMb'>) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void createLiveBackupPolicy(base, input, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `Backup policy "${input.name}" created` : 'Backup policy rejected',
+					{ description: res.ok ? undefined : res.message, tone: res.ok ? 'ok' : 'danger' }
+				);
+			});
+			return;
+		}
 		const next: BackupPolicy = {
 			...input,
 			id: `pol-${Date.now()}`,
@@ -2896,6 +2939,30 @@ class PanelStore {
 		const policy = this.backup.policies.find((p) => p.id === policyId);
 		if (!policy) return;
 		const target = this.backup.targets.find((t) => t.id === policy.targetId);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push(`Running encrypted Restic backup for "${policy.name}"...`, { tone: 'info' });
+			void runLiveBackupPolicy(base, policyId, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				if (res.ok) {
+					toastStore.push(`Encrypted snapshot ${res.snapshot.shortId} created`, {
+						description: res.message,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push(`Backup failed for "${policy.name}"`, {
+						description: res.message,
+						tone: 'danger'
+					});
+				}
+			});
+			return;
+		}
 		const sizeMb = policy.lastSizeMb > 0 ? policy.lastSizeMb : 380;
 		const shortId = Math.random().toString(16).slice(2, 10);
 		this.updateActive((srv) => ({
@@ -2932,10 +2999,39 @@ class PanelStore {
 			backup: { ...srv.backup, policies: srv.backup.policies.filter((p) => p.id !== id) }
 		}));
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void deleteLiveBackupPolicy(base, id, nodeId).then(async () => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+			});
+		}
 		toastStore.push('Backup policy deleted', { tone: 'info' });
 	}
 
 	removeBackupSnapshot(id: string) {
+		const target = this.backup.snapshots.find((s) => s.id === id);
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push(`Pruning snapshot ${target?.shortId ?? id}...`, { tone: 'info' });
+			void deleteLiveBackupSnapshot(base, target?.shortId ?? id, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(res.ok ? 'Snapshot pruned (restic forget --prune)' : 'Prune failed', {
+					description: res.message,
+					tone: res.ok ? 'info' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			backup: { ...srv.backup, snapshots: srv.backup.snapshots.filter((s) => s.id !== id) }
@@ -2944,9 +3040,58 @@ class PanelStore {
 		toastStore.push('Snapshot pruned', { tone: 'info' });
 	}
 
-	addBackupTarget(input: Omit<BackupTarget, 'id' | 'status' | 'encrypted'>) {
+	restoreBackupSnapshot(snapshotId: string, shortId: string, mode: 'sandbox' | 'original') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			toastStore.push(`Restoring encrypted snapshot ${shortId}...`, { tone: 'info' });
+			void restoreLiveBackupSnapshot(base, shortId || snapshotId, mode, nodeId).then((res) => {
+				toastStore.push(
+					res.ok ? `Restored snapshot ${shortId}` : `Restore failed for ${shortId}`,
+					{
+						description: res.ok
+							? `${res.message}${res.restoredFiles !== undefined && mode === 'sandbox' ? ` (${res.restoredFiles} files)` : ''}`
+							: res.message,
+						tone: res.ok ? 'ok' : 'danger'
+					}
+				);
+			});
+			return;
+		}
+		const dest = mode === 'sandbox' ? `/tmp/vpanel-restore-${shortId}` : 'original paths';
+		toastStore.push(`Restored snapshot ${shortId}`, {
+			description: `Extracted safely to ${dest}.`,
+			tone: 'ok'
+		});
+	}
+
+	addBackupTarget(
+		input: Omit<BackupTarget, 'id' | 'status' | 'encrypted'> & {
+			accessKey?: string;
+			secretKey?: string;
+		}
+	) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void createLiveBackupTarget(base, input, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `Storage target "${input.name}" connected` : 'Failed connecting target',
+					{ description: res.ok ? undefined : res.message, tone: res.ok ? 'ok' : 'danger' }
+				);
+			});
+			return;
+		}
 		const next: BackupTarget = {
-			...input,
+			name: input.name,
+			provider: input.provider,
+			endpoint: input.endpoint,
+			bucket: input.bucket,
 			id: `tgt-${Date.now()}`,
 			status: 'connected',
 			encrypted: true
@@ -2957,6 +3102,92 @@ class PanelStore {
 		}));
 		this.persist();
 		toastStore.push(`Storage target "${input.name}" connected`, { tone: 'ok' });
+	}
+
+	removeBackupTarget(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void deleteLiveBackupTarget(base, id, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(res.ok ? 'Backup target removed' : 'Cannot remove target', {
+					description: res.ok ? undefined : res.message,
+					tone: res.ok ? 'info' : 'danger'
+				});
+			});
+			return;
+		}
+		this.updateActive((srv) => ({
+			...srv,
+			backup: { ...srv.backup, targets: srv.backup.targets.filter((t) => t.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Backup target removed', { tone: 'info' });
+	}
+
+	testBackupTarget(id: string, name: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void testLiveBackupTarget(base, id, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(res.ok ? `Connection to ${name} OK` : `Connection to ${name} failed`, {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
+		toastStore.push(`Connection to ${name} OK`, {
+			description: 'Read/Write + TLS verified (48ms).',
+			tone: 'ok'
+		});
+	}
+
+	async copyBackupRecoveryKey() {
+		let keyText = this.backup.encryptionFingerprint;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveKey = await fetchLiveBackupRecoveryKey(this.liveApiBase, this.liveNodeId());
+			if (liveKey) keyText = liveKey;
+		}
+		try {
+			await navigator.clipboard.writeText(keyText);
+			toastStore.push('Recovery key copied — store in a password manager!', { tone: 'warn' });
+		} catch {
+			toastStore.push('Recovery key ready (clipboard blocked by browser)', {
+				description: keyText.slice(0, 24) + '...',
+				tone: 'warn'
+			});
+		}
+	}
+
+	verifyBackupVaultIntegrity() {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push('Running real restic check...', { tone: 'info' });
+			void checkLiveBackupVault(base, nodeId).then(async (res) => {
+				const fresh = await fetchLiveBackupState(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, backup: fresh }));
+				}
+				toastStore.push(res.ok ? 'Repository integrity verified (0 errors)' : 'Integrity check failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
+		toastStore.push('Repository integrity verified (0 corrupt chunks)', { tone: 'ok' });
 	}
 
 	// ==================== REDIS IN-MEMORY CACHE ====================

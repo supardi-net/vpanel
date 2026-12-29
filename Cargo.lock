@@ -2383,6 +2383,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpanel-plugin-backup"
+version = "0.4.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "vpanel-plugin-docker"
 version = "0.4.0"
 dependencies = [

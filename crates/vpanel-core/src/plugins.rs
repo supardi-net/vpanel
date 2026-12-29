@@ -1160,6 +1160,7 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "nginx-proxy" => "vpanel-plugin-nginx",
         "docker-engine" => "vpanel-plugin-docker",
         "postgres-db" => "vpanel-plugin-postgres",
+        "s3-backup" => "vpanel-plugin-backup",
         _ => return None,
     };
 

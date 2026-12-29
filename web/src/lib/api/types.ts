@@ -722,7 +722,7 @@ export interface BackupSnapshot {
 export interface BackupTarget {
 	id: string;
 	name: string;
-	provider: 'cloudflare-r2' | 'aws-s3' | 'backblaze-b2' | 'sftp';
+	provider: 'local' | 'cloudflare-r2' | 'aws-s3' | 'backblaze-b2' | 'sftp';
 	endpoint: string;
 	bucket: string;
 	status: 'connected' | 'error';

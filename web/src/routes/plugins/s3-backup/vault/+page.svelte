@@ -1,7 +1,6 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { toastStore } from '#lib/stores/toast.svelte';
 	import { CheckCircle2, Copy, KeyRound } from '@lucide/svelte';
 </script>
 
@@ -25,7 +24,7 @@
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-				onclick={() => toastStore.push('Recovery key copied — store in a password manager!', { tone: 'warn' })}
+				onclick={() => void panelStore.copyBackupRecoveryKey()}
 			>
 				<Copy size={12} />
 				Copy Recovery Key
@@ -39,8 +38,7 @@
 			<button
 				type="button"
 				class="vp-btn vp-btn-primary"
-				onclick={() =>
-					toastStore.push('Repository integrity verified (0 corrupt chunks)', { tone: 'ok' })}
+				onclick={() => panelStore.verifyBackupVaultIntegrity()}
 			>
 				<CheckCircle2 size={14} />
 				Verify Repo Integrity

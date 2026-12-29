@@ -6,6 +6,11 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+### Added
+- **Phase 4 — Official Plugin Sidecar #4: `vpanel-plugin-backup` (Real Encrypted Restic Backups & Safe Sandbox Restore)**:
+  - **`crates/vpanel-plugin-backup`**: Sidecar Rust mandiri di balik Unix Domain Socket untuk backup terenkripsi client-side nyata menggunakan `restic` (mendukung Local Encrypted Vault, Cloudflare R2, Amazon S3, Backblaze B2, dan SFTP), penyimpanan kunci vault (`vault.key`) & kredensial cloud (`targets-secrets.json`) dengan `chmod 0600`, **Self-Protection Guard (`HTTP 403`)** terhadap `/proc`, `/sys`, `/dev`, `/run`, & `/`, eksekusi real `restic backup --json`, safe sandbox restore ke `/tmp/vpanel-restore-<id>`, `restic check` integrity verification, serta `restic forget --prune`.
+  - **Bundling `.vpkg`, Docker Sandbox `restic` & WebUI Live**: Terdaftar di `vpanel-core`, `Dockerfile` (dengan `restic`), `entrypoint-control.sh`, `release.yml`, `install.sh`, tersambung langsung ke `/plugins/s3-backup/*`, dan terverifikasi di Step 13 `scripts/test-sandbox.sh`.
+
 ## [0.4.0] - 2026-12-29
 
 ### Added

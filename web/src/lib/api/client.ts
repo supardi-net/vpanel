@@ -1,6 +1,9 @@
 import type {
 	AlertChannel,
 	AuditLogEntry,
+	BackupPolicy,
+	BackupSnapshot,
+	BackupTarget,
 	CronJob,
 	DeployWebhook,
 	DockerData,
@@ -18,6 +21,7 @@ import type {
 	PgRole,
 	PgTuningConfig,
 	PostgresData,
+	S3BackupData,
 	SystemMailerConfig,
 	SystemService,
 	SystemSummary,
@@ -1667,5 +1671,278 @@ export async function updateLivePgTuning(
 		return (await res.json()) as PgTuningConfig;
 	} catch {
 		return null;
+	}
+}
+
+// ---------- Phase 4: Official Sidecar Plugin #4 (`vpanel-plugin-backup` / Restic) ----------
+
+export async function fetchLiveBackupState(
+	base: string,
+	nodeId?: string
+): Promise<S3BackupData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as S3BackupData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveBackupPolicy(
+	base: string,
+	input: Omit<BackupPolicy, 'id' | 'enabled' | 'lastRun' | 'lastSizeMb'>,
+	nodeId?: string
+): Promise<{ ok: true; policy: BackupPolicy } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/policies`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(input)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<BackupPolicy> & {
+			message?: string;
+		};
+		if (res.ok && data.id) {
+			return { ok: true, policy: data as BackupPolicy };
+		}
+		return { ok: false, message: data.message ?? `Create policy failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-backup sidecar' };
+	}
+}
+
+export async function deleteLiveBackupPolicy(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/policies/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function runLiveBackupPolicy(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<
+	{ ok: true; snapshot: BackupSnapshot; message: string } | { ok: false; message: string }
+> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/policies/${encodeURIComponent(id)}/run`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			snapshot?: BackupSnapshot;
+			message?: string;
+		};
+		if (res.ok && data.ok && data.snapshot) {
+			return {
+				ok: true,
+				snapshot: data.snapshot,
+				message: data.message ?? `Snapshot ${data.snapshot.shortId} created`
+			};
+		}
+		return { ok: false, message: data.message ?? `Backup run failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-backup sidecar' };
+	}
+}
+
+export async function restoreLiveBackupSnapshot(
+	base: string,
+	id: string,
+	mode: 'sandbox' | 'original',
+	nodeId?: string
+): Promise<LiveApiMessage & { destPath?: string; restoredFiles?: number }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/snapshots/${encodeURIComponent(id)}/restore`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ mode })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			destPath?: string;
+			restoredFiles?: number;
+		};
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Snapshot restored' : `Restore failed (HTTP ${res.status})`),
+			destPath: data.destPath,
+			restoredFiles: data.restoredFiles
+		};
+	} catch {
+		return { ok: false, message: 'Network error restoring snapshot' };
+	}
+}
+
+export async function deleteLiveBackupSnapshot(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/snapshots/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Snapshot pruned' : `Prune failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error pruning snapshot' };
+	}
+}
+
+export async function createLiveBackupTarget(
+	base: string,
+	input: Omit<BackupTarget, 'id' | 'status' | 'encrypted'> & {
+		accessKey?: string;
+		secretKey?: string;
+	},
+	nodeId?: string
+): Promise<{ ok: true; target: BackupTarget } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/targets`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(input)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<BackupTarget> & {
+			message?: string;
+		};
+		if (res.ok && data.id) {
+			return { ok: true, target: data as BackupTarget };
+		}
+		return { ok: false, message: data.message ?? `Add target failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-backup sidecar' };
+	}
+}
+
+export async function deleteLiveBackupTarget(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/targets/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Target removed' : `Remove failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing target' };
+	}
+}
+
+export async function testLiveBackupTarget(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { latencyMs?: number }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/targets/${encodeURIComponent(id)}/test`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			latencyMs?: number;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Connection OK' : `Test failed (HTTP ${res.status})`),
+			latencyMs: data.latencyMs
+		};
+	} catch {
+		return { ok: false, message: 'Network error testing backup target' };
+	}
+}
+
+export async function fetchLiveBackupRecoveryKey(
+	base: string,
+	nodeId?: string
+): Promise<string | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/vault/recovery-key`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		const data = (await res.json()) as { recoveryKey?: string };
+		return data.recoveryKey ?? null;
+	} catch {
+		return null;
+	}
+}
+
+export async function checkLiveBackupVault(
+	base: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { lastIntegrityCheck?: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/s3-backup/proxy/vault/check`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			lastIntegrityCheck?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			message:
+				data.message ?? (res.ok ? 'Repository integrity OK' : `Check failed (HTTP ${res.status})`),
+			lastIntegrityCheck: data.lastIntegrityCheck
+		};
+	} catch {
+		return { ok: false, message: 'Network error running restic check' };
 	}
 }
