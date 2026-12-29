@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Json, Router,
 };
 use rand::{rngs::OsRng, Rng};
@@ -150,11 +150,10 @@ fn portal_cookie_header(value: &str, clear: bool) -> HeaderValue {
 }
 
 fn enrich_tenant_real_disk(tenant: &mut HostingTenantRecord, files_root: &PathBuf) {
-    let sites_dir = files_root.join("sites");
     let mut total_bytes: u64 = 0;
     let mut total_inodes: u64 = 0;
     for domain in std::iter::once(&tenant.primary_domain).chain(tenant.addon_domains.iter()) {
-        let dir = sites_dir.join(domain);
+        let dir = tenant_site_dir(files_root, &tenant.username, domain);
         if dir.is_dir() {
             let (b, i) = dir_usage_recursive(&dir, 0);
             total_bytes = total_bytes.saturating_add(b);
@@ -170,6 +169,275 @@ fn enrich_tenant_real_disk(tenant: &mut HostingTenantRecord, files_root: &PathBu
     let live_dbs = list_tenant_mariadb_databases(&tenant.username);
     if !live_dbs.is_empty() {
         tenant.databases_count = live_dbs.len() as u32;
+    }
+}
+
+const RESERVED_LINUX_USERS: &[&str] = &[
+    "root",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "www-data",
+    "nginx",
+    "mysql",
+    "mariadb",
+    "postgres",
+    "vmail",
+    "postfix",
+    "dovecot",
+    "redis",
+    "bind",
+    "nobody",
+    "sshd",
+    "systemd-network",
+    "systemd-resolve",
+    "vpanel",
+    "admin",
+    "supardi",
+];
+
+fn is_safe_tenant_linux_user(username: &str) -> bool {
+    let clean = username.trim();
+    if clean.len() < 2 || clean.len() > 24 {
+        return false;
+    }
+    if RESERVED_LINUX_USERS.contains(&clean) {
+        return false;
+    }
+    let bytes = clean.as_bytes();
+    bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn linux_user_exists(username: &str) -> bool {
+    if cfg!(test) || !is_safe_tenant_linux_user(username) {
+        return false;
+    }
+    StdCommand::new("id")
+        .args(["-u", username])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn tenant_home_dir(username: &str) -> PathBuf {
+    PathBuf::from("/home").join(username)
+}
+
+fn tenant_site_dir(files_root: &StdPath, username: &str, domain: &str) -> PathBuf {
+    if !cfg!(test) && is_safe_tenant_linux_user(username) {
+        let home_sites = tenant_home_dir(username).join("sites");
+        if home_sites.is_dir() || linux_user_exists(username) {
+            return home_sites.join(domain);
+        }
+    }
+    files_root.join("sites").join(domain)
+}
+
+fn chown_tenant_path(username: &str, path: &StdPath, recursive: bool) {
+    if cfg!(test) || !linux_user_exists(username) {
+        return;
+    }
+    let spec = format!("{username}:www-data");
+    let mut cmd = StdCommand::new("chown");
+    if recursive {
+        cmd.arg("-R");
+    }
+    let _ = cmd.arg(&spec).arg(path).output();
+}
+
+/// Creates a real isolated Linux system account (`/home/<username>`, `chmod 0750`,
+/// owner `<username>:www-data`, nologin shell) so each hosting customer has true
+/// kernel-level UID isolation just like cPanel/WHM.
+fn provision_tenant_os_user(username: &str, primary_domain: &str) -> bool {
+    if cfg!(test) || !is_safe_tenant_linux_user(username) {
+        return false;
+    }
+    if !linux_user_exists(username) {
+        if !command_exists("useradd") {
+            return false;
+        }
+        let home = tenant_home_dir(username);
+        let out = StdCommand::new("useradd")
+            .args([
+                "--create-home",
+                "--home-dir",
+                &home.to_string_lossy(),
+                "--shell",
+                "/usr/sbin/nologin",
+                "--comment",
+                "vPanel Hosting Tenant",
+                username,
+            ])
+            .output();
+        if !out.map(|o| o.status.success()).unwrap_or(false) {
+            return false;
+        }
+    }
+
+    let home = tenant_home_dir(username);
+    let sites_dir = home.join("sites");
+    let tmp_dir = home.join("tmp");
+    let primary_dir = sites_dir.join(primary_domain);
+    let _ = fs::create_dir_all(&primary_dir);
+    let _ = fs::create_dir_all(&tmp_dir);
+
+    // Classic cPanel symlink: /home/<username>/public_html -> sites/<primary_domain>
+    let public_html = home.join("public_html");
+    if !public_html.exists() {
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(format!("sites/{primary_domain}"), &public_html);
+    }
+
+    // Kernel-enforced UID isolation: owner=<username>, group=www-data (Nginx), other=0 (NO access for other tenants!)
+    chown_tenant_path(username, &home, true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&home, fs::Permissions::from_mode(0o750));
+        let _ = fs::set_permissions(&sites_dir, fs::Permissions::from_mode(0o750));
+        let _ = fs::set_permissions(&primary_dir, fs::Permissions::from_mode(0o750));
+        let _ = fs::set_permissions(&tmp_dir, fs::Permissions::from_mode(0o700));
+    }
+    true
+}
+
+fn detect_php_fpm_version() -> Option<&'static str> {
+    if cfg!(test) {
+        return None;
+    }
+    for ver in ["8.4", "8.3", "8.2"] {
+        if StdPath::new(&format!("/etc/php/{ver}/fpm/pool.d")).is_dir() {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+fn tenant_fpm_socket_path(username: &str) -> PathBuf {
+    PathBuf::from(format!("/run/php/vpanel-tenant-{username}.sock"))
+}
+
+fn render_tenant_fpm_pool(username: &str, max_children: u32) -> String {
+    let sock = tenant_fpm_socket_path(username);
+    let home = tenant_home_dir(username);
+    format!(
+        "; Managed by vPanel Multi-Tenant Hosting — Kernel UID Isolated Pool\n\
+         [vpanel-tenant-{username}]\n\
+         user = {username}\n\
+         group = {username}\n\
+         listen = {}\n\
+         listen.owner = {username}\n\
+         listen.group = www-data\n\
+         listen.mode = 0660\n\
+         pm = ondemand\n\
+         pm.max_children = {}\n\
+         pm.process_idle_timeout = 30s\n\
+         pm.max_requests = 500\n\
+         chdir = {}\n\
+         php_admin_value[open_basedir] = {}:/tmp\n\
+         php_admin_value[sys_temp_dir] = {}/tmp\n\
+         php_admin_value[upload_tmp_dir] = {}/tmp\n\
+         php_admin_value[session.save_path] = {}/tmp\n\
+         php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen\n",
+        sock.display(),
+        max_children.clamp(2, 32),
+        home.display(),
+        home.display(),
+        home.display(),
+        home.display(),
+        home.display(),
+    )
+}
+
+fn reload_php_fpm_ver(ver: &str) {
+    let pid_file = format!("/run/php/php{ver}-fpm.pid");
+    if let Ok(raw) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            let _ = StdCommand::new("kill")
+                .args(["-USR2", &pid.to_string()])
+                .output();
+            return;
+        }
+    }
+    let fpm_bin = format!("/usr/sbin/php-fpm{ver}");
+    if StdPath::new(&fpm_bin).exists() {
+        let _ = StdCommand::new(&fpm_bin).arg("--daemonize").output();
+    }
+}
+
+/// Provisions or pauses an isolated per-tenant PHP-FPM pool (`pm = ondemand`, 0 MB idle RAM).
+fn sync_tenant_php_fpm_pool(username: &str, max_children: u32, suspended: bool) -> bool {
+    if cfg!(test) || !is_safe_tenant_linux_user(username) || !linux_user_exists(username) {
+        return false;
+    }
+    let Some(ver) = detect_php_fpm_version() else {
+        return false;
+    };
+    let pool_path = PathBuf::from(format!("/etc/php/{ver}/fpm/pool.d/vpanel-tenant-{username}.conf"));
+    if suspended {
+        if pool_path.exists() {
+            let _ = fs::remove_file(&pool_path);
+            reload_php_fpm_ver(ver);
+        }
+        return false;
+    }
+    let prev = fs::read_to_string(&pool_path).ok();
+    let body = render_tenant_fpm_pool(username, max_children);
+    if fs::write(&pool_path, &body).is_err() {
+        return false;
+    }
+    let fpm_bin = format!("/usr/sbin/php-fpm{ver}");
+    if StdPath::new(&fpm_bin).exists() {
+        let ok = StdCommand::new(&fpm_bin)
+            .arg("-t")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok {
+            if let Some(old) = prev {
+                let _ = fs::write(&pool_path, old);
+            } else {
+                let _ = fs::remove_file(&pool_path);
+            }
+            return false;
+        }
+    }
+    reload_php_fpm_ver(ver);
+    // Wait briefly (up to 1s) for isolated per-tenant FPM socket to bind
+    let sock = tenant_fpm_socket_path(username);
+    for _ in 0..20 {
+        if sock.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    sock.exists()
+}
+
+fn remove_tenant_os_user_and_pool(username: &str) {
+    if cfg!(test) || !is_safe_tenant_linux_user(username) {
+        return;
+    }
+    if let Some(ver) = detect_php_fpm_version() {
+        let pool_path = PathBuf::from(format!("/etc/php/{ver}/fpm/pool.d/vpanel-tenant-{username}.conf"));
+        if pool_path.exists() {
+            let _ = fs::remove_file(&pool_path);
+            reload_php_fpm_ver(ver);
+        }
+    }
+    if linux_user_exists(username) && command_exists("userdel") {
+        let _ = StdCommand::new("userdel").args(["-r", username]).output();
     }
 }
 
@@ -219,7 +487,7 @@ fn command_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn sync_tenant_nginx_vhost(domain: &str, doc_root: &StdPath, suspended: bool) {
+fn sync_tenant_nginx_vhost(domain: &str, username: &str, doc_root: &StdPath, suspended: bool) {
     if cfg!(test) || !is_safe_tenant_domain(domain) {
         return;
     }
@@ -241,9 +509,15 @@ fn sync_tenant_nginx_vhost(domain: &str, doc_root: &StdPath, suspended: bool) {
         if p.is_file() { p } else { certs_dir.join("wildcard.key") }
     };
     let use_ssl = crt.is_file() && key.is_file();
-    let fpm_sock = ["/run/php/php8.4-fpm.sock", "/run/php/php8.3-fpm.sock", "/run/php/php8.2-fpm.sock"]
-        .into_iter()
-        .find(|p| StdPath::new(p).exists());
+    let per_tenant_sock = tenant_fpm_socket_path(username);
+    let fpm_sock = if per_tenant_sock.exists() {
+        Some(per_tenant_sock.to_string_lossy().to_string())
+    } else {
+        ["/run/php/php8.4-fpm.sock", "/run/php/php8.3-fpm.sock", "/run/php/php8.2-fpm.sock"]
+            .into_iter()
+            .find(|p| StdPath::new(p).exists())
+            .map(String::from)
+    };
 
     let locations = if suspended {
         "    location / {\n        default_type text/html;\n        return 503 \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><title>Account Suspended</title></head><body style=\\\"font-family:system-ui;max-width:560px;margin:64px auto;text-align:center;\\\"><h1>Account Suspended</h1><p>This hosting account has been temporarily suspended by the server administrator.</p></body></html>\";\n    }\n".to_string()
@@ -477,8 +751,9 @@ fn resolve_tenant_file_path(
             format!("Domain '{domain}' does not belong to hosting account '{}'", tenant.username),
         ));
     }
-    let base_dir = files_root.join("sites").join(&clean_dom);
+    let base_dir = tenant_site_dir(files_root, &tenant.username, &clean_dom);
     let _ = fs::create_dir_all(&base_dir);
+    chown_tenant_path(&tenant.username, &base_dir, false);
     let canon_base = fs::canonicalize(&base_dir).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -907,11 +1182,14 @@ async fn portal_write_file_handler(
         let _ = fs::create_dir_all(parent);
     }
     match fs::write(&target, &body.content) {
-        Ok(()) => Json(ApiMessage {
-            ok: true,
-            message: format!("Saved {}/{}", body.domain, body.path),
-        })
-        .into_response(),
+        Ok(()) => {
+            chown_tenant_path(&tenant.username, &target, false);
+            Json(ApiMessage {
+                ok: true,
+                message: format!("Saved {}/{}", body.domain, body.path),
+            })
+            .into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiMessage {
@@ -1319,9 +1597,9 @@ async fn portal_add_domain_handler(
         .add_hosting_tenant_addon_domain(&sess.tenant_id, &body.domain)
     {
         Ok(mut tenant) => {
-            // Scaffold site directory cleanly inside sandbox sites root & provision live Nginx vhost
+            // Scaffold site directory cleanly inside tenant home & provision live Nginx vhost
             let clean = body.domain.trim().to_lowercase();
-            let site_dir = state.files_root.join("sites").join(&clean);
+            let site_dir = tenant_site_dir(&state.files_root, &tenant.username, &clean);
             if fs::create_dir_all(&site_dir).is_ok() {
                 let index = site_dir.join("index.html");
                 if !index.exists() {
@@ -1333,7 +1611,8 @@ async fn portal_add_domain_handler(
                         ),
                     );
                 }
-                sync_tenant_nginx_vhost(&clean, &site_dir, tenant.status != "active");
+                chown_tenant_path(&tenant.username, &site_dir, true);
+                sync_tenant_nginx_vhost(&clean, &tenant.username, &site_dir, tenant.status != "active");
             }
             enrich_tenant_real_disk(&mut tenant, &state.files_root);
             state.db.append_audit(
@@ -1574,26 +1853,29 @@ async fn admin_hosting_create_tenant_handler(
         &pw,
     ) {
         Ok(mut tenant) => {
-            let site_dir = state.files_root.join("sites").join(&tenant.primary_domain);
+            // 1. Provision real isolated Linux user (/home/<username>, chmod 0750) + per-tenant PHP-FPM pool
+            let pkg = state.db.get_hosting_package(&tenant.package_id);
+            let max_children = pkg.as_ref().map(|p| (p.ram_limit_gb * 4).clamp(4, 24)).unwrap_or(6);
+            let _ = provision_tenant_os_user(&tenant.username, &tenant.primary_domain);
+            let _ = sync_tenant_php_fpm_pool(&tenant.username, max_children, false);
+
+            let site_dir = tenant_site_dir(&state.files_root, &tenant.username, &tenant.primary_domain);
             if fs::create_dir_all(&site_dir).is_ok() {
                 let index = site_dir.join("index.html");
                 if !index.exists() {
                     let _ = fs::write(
                         index,
                         format!(
-                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p>Provisioned for tenant {}</p></body></html>\n",
+                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title></head><body><h1>{}</h1><p>Provisioned for isolated Linux tenant <code>{}</code></p></body></html>\n",
                             tenant.primary_domain, tenant.primary_domain, tenant.username
                         ),
                     );
                 }
-                sync_tenant_nginx_vhost(&tenant.primary_domain, &site_dir, false);
+                chown_tenant_path(&tenant.username, &site_dir, true);
+                sync_tenant_nginx_vhost(&tenant.primary_domain, &tenant.username, &site_dir, false);
             }
             // Auto-provision initial isolated MariaDB database if package allows databases
-            let max_dbs = state
-                .db
-                .get_hosting_package(&tenant.package_id)
-                .map(|p| p.max_databases)
-                .unwrap_or(0);
+            let max_dbs = pkg.map(|p| p.max_databases).unwrap_or(0);
             if max_dbs > 0 {
                 let _ = provision_tenant_mariadb_db(&tenant.username, "main");
             }
@@ -1647,9 +1929,15 @@ async fn admin_hosting_toggle_suspend_handler(
         .set_hosting_tenant_status(&id, body.suspended, body.reason)
     {
         Ok(tenant) => {
+            let max_children = state
+                .db
+                .get_hosting_package(&tenant.package_id)
+                .map(|p| (p.ram_limit_gb * 4).clamp(4, 24))
+                .unwrap_or(6);
+            let _ = sync_tenant_php_fpm_pool(&tenant.username, max_children, body.suspended);
             for dom in std::iter::once(&tenant.primary_domain).chain(tenant.addon_domains.iter()) {
-                let site_dir = state.files_root.join("sites").join(dom);
-                sync_tenant_nginx_vhost(dom, &site_dir, body.suspended);
+                let site_dir = tenant_site_dir(&state.files_root, &tenant.username, dom);
+                sync_tenant_nginx_vhost(dom, &tenant.username, &site_dir, body.suspended);
             }
             state.db.append_audit(
                 &actor,
@@ -1858,6 +2146,7 @@ async fn admin_hosting_delete_tenant_handler(
         for dom in std::iter::once(&t.primary_domain).chain(t.addon_domains.iter()) {
             remove_tenant_nginx_vhost(dom);
         }
+        remove_tenant_os_user_and_pool(&t.username);
     }
     state.db.append_audit(
         &actor,
@@ -1884,4 +2173,28 @@ fn random_portal_password(len: usize) -> String {
             ALPHABET[idx] as char
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tenant_os_user_guard_and_isolated_php_fpm_pool_rendering() {
+        assert!(!is_safe_tenant_linux_user("root"));
+        assert!(!is_safe_tenant_linux_user("www-data"));
+        assert!(!is_safe_tenant_linux_user("mysql"));
+        assert!(!is_safe_tenant_linux_user("vpanel"));
+        assert!(!is_safe_tenant_linux_user("../etc"));
+        assert!(is_safe_tenant_linux_user("acme"));
+        assert!(is_safe_tenant_linux_user("client_01"));
+
+        let pool = render_tenant_fpm_pool("acme", 8);
+        assert!(pool.contains("user = acme"));
+        assert!(pool.contains("group = acme"));
+        assert!(pool.contains("pm = ondemand"));
+        assert!(pool.contains("listen = /run/php/vpanel-tenant-acme.sock"));
+        assert!(pool.contains("php_admin_value[open_basedir] = /home/acme:/tmp"));
+        assert!(pool.contains("disable_functions"));
+    }
 }

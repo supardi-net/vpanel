@@ -698,7 +698,7 @@
 							<Badge tone="ok" dot>Active</Badge>
 						</div>
 						<p class="text-xs" style="color: var(--text-secondary);">
-							Protected by Fail2Ban, Auto-SSL, and per-account Linux cgroups v2 limits.
+							Kernel UID <code class="font-mono">{tenant.username}</code> · Isolated PHP-FPM pool (<code class="font-mono">open_basedir</code> jailed) · Fail2Ban &amp; Auto-SSL.
 						</p>
 						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => (activeTab = 'access')}>
 							View Plan Features →
@@ -932,7 +932,7 @@
 									Sandboxed File Manager
 								</h3>
 								<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-									Strictly jailed to your owned domain folders — changes go live immediately on HTTPS.
+									Strictly jailed to <code class="font-mono">/home/{tenant.username}/sites</code> (Linux UID <code class="font-mono">{tenant.username}</code>, <code class="font-mono">0750</code>) — changes go live immediately on HTTPS.
 								</p>
 							</div>
 							<div class="flex flex-wrap items-center gap-2">
