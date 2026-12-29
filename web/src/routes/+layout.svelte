@@ -8,21 +8,60 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import type { LayoutProps } from './$types';
 
+	const SIDEBAR_STORAGE_KEY = 'vpanel:sidebar-open';
+
 	let { children }: LayoutProps = $props();
 	let mobileMenuOpen = $state(false);
+	let desktopSidebarOpen = $state(true);
 
 	$effect(() => {
 		i18n.init();
 		themeStore.init();
 		panelStore.init();
+
+		try {
+			const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY);
+			if (saved === 'false') desktopSidebarOpen = false;
+		} catch {
+			// ignore storage errors
+		}
 	});
+
+	function toggleSidebar() {
+		if (typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches) {
+			desktopSidebarOpen = !desktopSidebarOpen;
+			try {
+				localStorage.setItem(SIDEBAR_STORAGE_KEY, String(desktopSidebarOpen));
+			} catch {
+				// ignore
+			}
+		} else {
+			mobileMenuOpen = !mobileMenuOpen;
+		}
+	}
 </script>
 
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && mobileMenuOpen) {
+			mobileMenuOpen = false;
+		}
+	}}
+/>
+
 <div class="flex min-h-dvh w-full">
-	<Sidebar mobileOpen={mobileMenuOpen} oncloseMobile={() => (mobileMenuOpen = false)} />
+	<Sidebar
+		desktopOpen={desktopSidebarOpen}
+		mobileOpen={mobileMenuOpen}
+		oncloseMobile={() => (mobileMenuOpen = false)}
+	/>
 
 	<div class="flex min-w-0 flex-1 flex-col">
-		<Topbar onopenMobile={() => (mobileMenuOpen = true)} />
+		<Topbar
+			desktopSidebarOpen={desktopSidebarOpen}
+			mobileMenuOpen={mobileMenuOpen}
+			ontoggleSidebar={toggleSidebar}
+		/>
 		<main class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 lg:px-8">
 			{@render children()}
 		</main>

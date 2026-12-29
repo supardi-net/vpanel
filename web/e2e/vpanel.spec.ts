@@ -76,7 +76,13 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.evaluate(() => localStorage.clear());
 		await page.reload();
 
-		await page.getByLabel('Search plugins').fill('mail');
+		const searchInput = page.getByLabel('Search plugins');
+		const paddingLeft = await searchInput.evaluate((el) =>
+			parseFloat(getComputedStyle(el).paddingLeft)
+		);
+		expect(paddingLeft).toBeGreaterThanOrEqual(34);
+
+		await searchInput.fill('mail');
 		await expect(page.getByText('Mail Server Suite')).toBeVisible();
 
 		await page.getByRole('button', { name: 'Install' }).click();
@@ -150,11 +156,33 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		);
 	});
 
-	test('mobile navigation drawer opens and navigates cleanly', async ({ page }) => {
+	test('sidebar toggle works on both desktop and mobile viewports', async ({ page }) => {
+		// Desktop collapse & expand
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.goto('/');
+		await page.evaluate(() => localStorage.removeItem('vpanel:sidebar-open'));
+		await page.reload();
+
+		const desktopAside = page.locator('aside').first();
+		expect(await desktopAside.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(
+			200
+		);
+
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+		await expect
+			.poll(() => desktopAside.evaluate((el) => Math.round(el.getBoundingClientRect().width)))
+			.toBe(0);
+
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
+		await expect
+			.poll(() => desktopAside.evaluate((el) => Math.round(el.getBoundingClientRect().width)))
+			.toBeGreaterThan(200);
+
+		// Mobile drawer open & navigate
 		await page.setViewportSize({ width: 390, height: 844 });
 		await page.goto('/');
 
-		await page.getByRole('button', { name: 'Open navigation menu' }).click();
+		await page.getByRole('button', { name: 'Toggle sidebar' }).click();
 		const mobileNavLink = page.getByRole('link', { name: 'Plugin Store' });
 		await expect(mobileNavLink).toBeVisible();
 

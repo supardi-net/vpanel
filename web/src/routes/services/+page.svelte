@@ -47,7 +47,7 @@
 					bind:value={search}
 					placeholder={t('services.searchPlaceholder')}
 					aria-label={t('services.searchAria')}
-					class="vp-input pl-8"
+					class="vp-input pl-9"
 				/>
 			</div>
 

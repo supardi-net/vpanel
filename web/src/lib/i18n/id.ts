@@ -45,6 +45,7 @@ export const id: Record<TranslationKey, string> = {
 	'nav.coreFootprintNote': 'RAM Core {ram} MB · Mode Mock API',
 	'nav.openMenu': 'Buka menu navigasi',
 	'nav.closeMenu': 'Tutup menu navigasi',
+	'nav.toggleSidebar': 'Tampilkan/sembunyikan sidebar',
 	'nav.mainNavAria': 'Navigasi utama',
 	'topbar.plugins': 'Plugin',
 	'topbar.updatesCount': '{count} update',

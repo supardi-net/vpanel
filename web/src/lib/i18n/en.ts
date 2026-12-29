@@ -43,6 +43,7 @@ export const en = {
 	'nav.coreFootprintNote': 'Core RAM {ram} MB · Mock API Mode',
 	'nav.openMenu': 'Open navigation menu',
 	'nav.closeMenu': 'Close navigation menu',
+	'nav.toggleSidebar': 'Toggle sidebar',
 	'nav.mainNavAria': 'Main navigation',
 	'topbar.plugins': 'Plugins',
 	'topbar.updatesCount': '{count} update',

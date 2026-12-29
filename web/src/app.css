@@ -120,109 +120,111 @@ dialog::backdrop {
 	overscroll-behavior: contain;
 }
 
-/* Semantic surface helpers */
-.vp-card {
-	background: var(--bg-surface);
-	border: 1px solid var(--border-subtle);
-	border-radius: 0.75rem;
-	box-shadow: var(--shadow-sm);
-}
+/* Semantic surface & control components (layered so Tailwind utilities like pl-9 / p-1.5 override cleanly) */
+@layer components {
+	.vp-card {
+		background: var(--bg-surface);
+		border: 1px solid var(--border-subtle);
+		border-radius: 0.75rem;
+		box-shadow: var(--shadow-sm);
+	}
 
-.vp-card-subtle {
-	background: var(--bg-surface-subtle);
-	border: 1px solid var(--border-subtle);
-	border-radius: 0.625rem;
-}
+	.vp-card-subtle {
+		background: var(--bg-surface-subtle);
+		border: 1px solid var(--border-subtle);
+		border-radius: 0.625rem;
+	}
 
-.vp-input {
-	background: var(--bg-surface);
-	border: 1px solid var(--border-subtle);
-	color: var(--text-primary);
-	border-radius: 0.5rem;
-	padding: 0.5rem 0.75rem;
-	font-size: 0.875rem;
-	line-height: 1.25rem;
-	transition: border-color 140ms ease, box-shadow 140ms ease;
-}
+	.vp-input {
+		background: var(--bg-surface);
+		border: 1px solid var(--border-subtle);
+		color: var(--text-primary);
+		border-radius: 0.5rem;
+		padding: 0.5rem 0.75rem;
+		font-size: 0.875rem;
+		line-height: 1.25rem;
+		transition: border-color 140ms ease, box-shadow 140ms ease;
+	}
 
-.vp-input::placeholder {
-	color: var(--text-muted);
-}
+	.vp-input::placeholder {
+		color: var(--text-muted);
+	}
 
-.vp-input:hover:not(:disabled) {
-	border-color: var(--border-strong);
-}
+	.vp-input:hover:not(:disabled) {
+		border-color: var(--border-strong);
+	}
 
-.vp-input:focus {
-	outline: none;
-	border-color: var(--accent);
-	box-shadow: 0 0 0 3px var(--accent-soft);
-}
+	.vp-input:focus {
+		outline: none;
+		border-color: var(--accent);
+		box-shadow: 0 0 0 3px var(--accent-soft);
+	}
 
-.vp-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0.45rem;
-	border-radius: 0.5rem;
-	font-size: 0.8125rem;
-	font-weight: 500;
-	line-height: 1.2;
-	padding: 0.5rem 0.875rem;
-	border: 1px solid transparent;
-	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		color 140ms ease,
-		opacity 140ms ease;
-	white-space: nowrap;
-}
+	.vp-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.45rem;
+		border-radius: 0.5rem;
+		font-size: 0.8125rem;
+		font-weight: 500;
+		line-height: 1.2;
+		padding: 0.5rem 0.875rem;
+		border: 1px solid transparent;
+		transition:
+			background-color 140ms ease,
+			border-color 140ms ease,
+			color 140ms ease,
+			opacity 140ms ease;
+		white-space: nowrap;
+	}
 
-.vp-btn:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
-}
+	.vp-btn:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
 
-.vp-btn-primary {
-	background: var(--accent);
-	color: #ffffff;
-	border-color: transparent;
-}
+	.vp-btn-primary {
+		background: var(--accent);
+		color: #ffffff;
+		border-color: transparent;
+	}
 
-.vp-btn-primary:hover:not(:disabled) {
-	background: var(--accent-hover);
-}
+	.vp-btn-primary:hover:not(:disabled) {
+		background: var(--accent-hover);
+	}
 
-.vp-btn-secondary {
-	background: var(--bg-surface);
-	color: var(--text-primary);
-	border-color: var(--border-subtle);
-}
+	.vp-btn-secondary {
+		background: var(--bg-surface);
+		color: var(--text-primary);
+		border-color: var(--border-subtle);
+	}
 
-.vp-btn-secondary:hover:not(:disabled) {
-	background: var(--bg-surface-hover);
-	border-color: var(--border-strong);
-}
+	.vp-btn-secondary:hover:not(:disabled) {
+		background: var(--bg-surface-hover);
+		border-color: var(--border-strong);
+	}
 
-.vp-btn-ghost {
-	background: transparent;
-	color: var(--text-secondary);
-}
+	.vp-btn-ghost {
+		background: transparent;
+		color: var(--text-secondary);
+	}
 
-.vp-btn-ghost:hover:not(:disabled) {
-	background: var(--bg-surface-subtle);
-	color: var(--text-primary);
-}
+	.vp-btn-ghost:hover:not(:disabled) {
+		background: var(--bg-surface-subtle);
+		color: var(--text-primary);
+	}
 
-.vp-btn-danger {
-	background: var(--danger-soft);
-	color: var(--danger);
-	border-color: color-mix(in srgb, var(--danger) 28%, transparent);
-}
+	.vp-btn-danger {
+		background: var(--danger-soft);
+		color: var(--danger);
+		border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+	}
 
-.vp-btn-danger:hover:not(:disabled) {
-	background: var(--danger);
-	color: #ffffff;
+	.vp-btn-danger:hover:not(:disabled) {
+		background: var(--danger);
+		color: #ffffff;
+	}
 }
 
 /* Responsive Data Table Wrapper (Container Query ready) */

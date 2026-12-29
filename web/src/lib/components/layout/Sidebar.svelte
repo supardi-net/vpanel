@@ -19,11 +19,12 @@
 	} from '@lucide/svelte';
 
 	interface Props {
+		desktopOpen?: boolean;
 		mobileOpen?: boolean;
 		oncloseMobile?: () => void;
 	}
 
-	let { mobileOpen = false, oncloseMobile }: Props = $props();
+	let { desktopOpen = true, mobileOpen = false, oncloseMobile }: Props = $props();
 
 	const coreNav: Array<{
 		href: string;
@@ -267,10 +268,14 @@
 
 <!-- Desktop Sidebar -->
 <aside
-	class="hidden w-64 shrink-0 border-r lg:block"
+	aria-hidden={!desktopOpen}
+	class={[
+		'hidden shrink-0 transition-[width] duration-200 ease-out lg:block',
+		desktopOpen ? 'w-64 border-r' : 'w-0 overflow-hidden border-r-0'
+	]}
 	style="background: var(--bg-surface); border-color: var(--border-subtle);"
 >
-	<div class="sticky top-0 h-dvh">
+	<div class="sticky top-0 h-dvh w-64">
 		{@render sidebarContent()}
 	</div>
 </aside>

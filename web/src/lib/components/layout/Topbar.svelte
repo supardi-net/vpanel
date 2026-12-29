@@ -3,13 +3,15 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { themeStore } from '#lib/stores/theme.svelte';
-	import { Menu, Moon, Server, Sun } from '@lucide/svelte';
+	import { Menu, Moon, PanelLeftClose, PanelLeftOpen, Server, Sun } from '@lucide/svelte';
 
 	interface Props {
-		onopenMobile: () => void;
+		desktopSidebarOpen: boolean;
+		mobileMenuOpen: boolean;
+		ontoggleSidebar: () => void;
 	}
 
-	let { onopenMobile }: Props = $props();
+	let { desktopSidebarOpen, mobileMenuOpen, ontoggleSidebar }: Props = $props();
 
 	const pageTitle = $derived.by(() => {
 		const path = page.url.pathname;
@@ -38,11 +40,22 @@
 	<div class="flex min-w-0 items-center gap-3">
 		<button
 			type="button"
-			class="vp-btn vp-btn-ghost -ml-1.5 p-2 lg:hidden"
-			aria-label={t('nav.openMenu')}
-			onclick={onopenMobile}
+			class="vp-btn vp-btn-ghost -ml-1.5 p-2"
+			aria-label={t('nav.toggleSidebar')}
+			aria-expanded={desktopSidebarOpen || mobileMenuOpen}
+			title={t('nav.toggleSidebar')}
+			onclick={ontoggleSidebar}
 		>
-			<Menu size={18} />
+			<span class="lg:hidden">
+				<Menu size={18} />
+			</span>
+			<span class="hidden lg:inline-flex">
+				{#if desktopSidebarOpen}
+					<PanelLeftClose size={18} />
+				{:else}
+					<PanelLeftOpen size={18} />
+				{/if}
+			</span>
 		</button>
 
 		<div class="flex min-w-0 items-center gap-2 text-sm">
