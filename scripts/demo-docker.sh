@@ -62,7 +62,6 @@ wait_healthy() {
 
 register_demo_agents() {
   local cookie_jar="/tmp/vpanel-demo-init-$$"
-  trap 'rm -f "$cookie_jar"' RETURN
 
   curl -sf -c "$cookie_jar" -H "Content-Type: application/json" \
     -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" \
@@ -77,6 +76,7 @@ register_demo_agents() {
     "$ADMIN_URL/api/v1/fleet/nodes" >/dev/null
 
   curl -sf -b "$cookie_jar" -X POST "$ADMIN_URL/api/v1/auth/logout" >/dev/null || true
+  rm -f "$cookie_jar"
 }
 
 cmd_up() {
