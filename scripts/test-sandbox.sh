@@ -110,6 +110,7 @@ curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy
 curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
   -d '{"domain":"tokobagus.test","type":"static","autoSsl":true,"wafEnabled":true}' \
   http://127.0.0.1:8443/api/v1/plugins/nginx-proxy/proxy/sites | grep -q '"domain":"tokobagus.test"'
+sleep 0.3
 
 if [[ -f "deploy/docker/certs/wildcard.crt" ]]; then
   # Verify HTTP -> HTTPS 301 redirect, real TLS 1.3 HTTPS 200 + HSTS, and WAF 403 over HTTPS!
@@ -139,4 +140,19 @@ else
   test "$WAF_CODE" = "403"
 fi
 
-echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 LIVE NGINX SIDECAR TESTS PASSED!"
+echo ">>> 9. Verifying Phase 4 Official Sidecar Plugin #2 (vpanel-plugin-docker via Docker Unix Socket)..."
+curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/docker-engine/install | grep -q '"verifiedEd25519":true'
+DOCKER_HEALTH=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/docker-engine/proxy/health)
+echo "Docker Sidecar Health: $DOCKER_HEALTH"
+echo "$DOCKER_HEALTH" | grep -q '"dockerConnected":true'
+DOCKER_STATE=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/docker-engine/proxy/state)
+echo "$DOCKER_STATE" | grep -q '"vpanel-control"'
+# Self-protection guard must reject stopping vpanel-control with HTTP 403
+SELF_GUARD=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8443/api/v1/plugins/docker-engine/proxy/containers/vpanel-control/stop)
+echo "Docker Self-Protection Guard (stop vpanel-control) -> HTTP $SELF_GUARD"
+test "$SELF_GUARD" = "403"
+# Run live CIS image security audit
+SCAN_OUT=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" -d '{}' http://127.0.0.1:8443/api/v1/plugins/docker-engine/proxy/images/scan)
+echo "$SCAN_OUT" | grep -q '"scannedAt"'
+
+echo ">>> ALL 3-NODE DOCKER SANDBOX + PHASE 3 + PHASE 4 (NGINX + DOCKER SIDECARS) TESTS PASSED!"

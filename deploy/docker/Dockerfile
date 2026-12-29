@@ -13,7 +13,7 @@ RUN pnpm install
 COPY web/ ./
 RUN pnpm build
 
-# ---------- Stage 2A: Build Headless Target Agent (`vpanel-agent`, 0 KB WebUI) + Nginx Sidecar ----------
+# ---------- Stage 2A: Build Headless Target Agent (`vpanel-agent`, 0 KB WebUI) + Official Sidecars ----------
 FROM rust:1-bookworm AS agent-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -21,11 +21,12 @@ COPY crates ./crates
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
-    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx && \
+    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker && \
     cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent && \
-    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx
+    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
+    cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker
 
-# ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Nginx Sidecar ----------
+# ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Official Sidecars ----------
 FROM rust:1-bookworm AS control-builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -34,9 +35,10 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
-    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx && \
+    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker && \
     cp /src/target/release/vpaneld /usr/local/bin/vpaneld && \
-    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx
+    cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
+    cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx) ----------
 FROM debian:bookworm-slim AS control-plane
@@ -56,9 +58,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=control-builder /usr/local/bin/vpaneld /usr/local/bin/vpaneld
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-docker /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 COPY deploy/docker/entrypoint-control.sh /usr/local/bin/entrypoint-control.sh
-RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker \
     && /usr/local/bin/seed-sandbox.sh control-plane
 
 EXPOSE 80 443 8443 2083
@@ -84,8 +89,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=agent-builder /usr/local/bin/vpanel-agent /usr/local/bin/vpanel-agent
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-nginx /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-docker /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
-RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+RUN chmod +x /usr/local/bin/seed-sandbox.sh \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-docker \
     && /usr/local/bin/seed-sandbox.sh headless-agent
 
 EXPOSE 80 9443

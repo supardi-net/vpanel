@@ -3,6 +3,8 @@ import {
 	addLiveFirewallRule,
 	appendLiveAuditLog,
 	connectLiveMetricsWs,
+	controlLiveDockerContainer,
+	createLiveDockerContainer,
 	createLiveNginxSite,
 	deleteLiveCronJob,
 	deleteLiveFirewallRule,
@@ -10,6 +12,7 @@ import {
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveCronJobs,
+	fetchLiveDockerState,
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
 	fetchLiveNginxState,
@@ -21,14 +24,17 @@ import {
 	installLivePlugin,
 	logoutLive,
 	probeLiveBackend,
+	pruneLiveDockerUnused,
 	registerLiveFleetNode,
 	removeLiveFleetNode,
 	resolveLiveApiBase,
 	restartLivePlugin,
 	rollbackLivePlugin,
 	runLiveServiceAction,
+	scanLiveDockerImages,
 	toggleLivePlugin,
 	uninstallLivePlugin,
+	updateLiveDockerSecurity,
 	updateLiveNginxGlobalSecurity,
 	updateLiveNginxSite,
 	updateLivePlugin,
@@ -667,7 +673,13 @@ class PanelStore {
 			const localNginxActive = mergedLocalPlugins.some(
 				(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
 			);
-			const liveNginx = localNginxActive ? await fetchLiveNginxState(base) : null;
+			const localDockerActive = mergedLocalPlugins.some(
+				(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
+			);
+			const [liveNginx, liveDocker] = await Promise.all([
+				localNginxActive ? fetchLiveNginxState(base) : Promise.resolve(null),
+				localDockerActive ? fetchLiveDockerState(base) : Promise.resolve(null)
+			]);
 
 			const localNode: ServerNodeState = {
 				...template,
@@ -679,6 +691,7 @@ class PanelStore {
 				system: summary,
 				plugins: mergedLocalPlugins,
 				...(liveNginx ? { nginx: liveNginx } : {}),
+				...(liveDocker ? { docker: liveDocker } : {}),
 				settings: {
 					...template.settings,
 					hostname: summary.hostname,
@@ -770,11 +783,19 @@ class PanelStore {
 		const nginxActive = (plugins ?? []).some(
 			(p) => p.id === 'nginx-proxy' && p.status === 'installed' && p.enabled
 		);
-		if (nginxActive) {
-			const liveNginx = await fetchLiveNginxState(base, nodeId);
-			if (liveNginx) {
-				this.updateServer(serverId, (srv) => ({ ...srv, nginx: liveNginx }));
-			}
+		const dockerActive = (plugins ?? []).some(
+			(p) => p.id === 'docker-engine' && p.status === 'installed' && p.enabled
+		);
+		const [liveNginx, liveDocker] = await Promise.all([
+			nginxActive ? fetchLiveNginxState(base, nodeId) : Promise.resolve(null),
+			dockerActive ? fetchLiveDockerState(base, nodeId) : Promise.resolve(null)
+		]);
+		if (liveNginx || liveDocker) {
+			this.updateServer(serverId, (srv) => ({
+				...srv,
+				...(liveNginx ? { nginx: liveNginx } : {}),
+				...(liveDocker ? { docker: liveDocker } : {})
+			}));
 		}
 	}
 
@@ -1106,6 +1127,12 @@ class PanelStore {
 			const liveNginx = await fetchLiveNginxState(this.liveApiBase, this.liveNodeId(serverId));
 			if (liveNginx) {
 				this.updateServer(serverId, (srv) => ({ ...srv, nginx: liveNginx }));
+			}
+		}
+		if (id === 'docker-engine' && this.backendMode === 'live' && this.liveApiBase !== null) {
+			const liveDocker = await fetchLiveDockerState(this.liveApiBase, this.liveNodeId(serverId));
+			if (liveDocker) {
+				this.updateServer(serverId, (srv) => ({ ...srv, docker: liveDocker }));
 			}
 		}
 		this.logActivity(
@@ -2109,6 +2136,29 @@ class PanelStore {
 			envVars: [{ key: 'TZ', value: 'Asia/Jakarta' }],
 			logs: [`${nowFull()} INFO container ${clean} started from ${input.image.trim()}`]
 		};
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void createLiveDockerContainer(base, { ...input, name: clean }, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push(`Docker deploy failed for ${clean}`, {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const refreshed = await fetchLiveDockerState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, docker: refreshed }));
+				}
+				toastStore.push(`Live container ${clean} deployed`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			});
+			this.logActivity(this.activeServerId, 'plugin', `Deployed Docker container "${clean}"`, 'ok');
+			return next;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			docker: { ...srv.docker, containers: [next, ...srv.docker.containers] }
@@ -2120,6 +2170,25 @@ class PanelStore {
 	}
 
 	controlDockerContainer(id: string, action: 'start' | 'stop' | 'restart' | 'remove') {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void controlLiveDockerContainer(base, id, action, nodeId).then(async (res) => {
+				if (!res.ok) {
+					toastStore.push(`Docker ${action} blocked`, {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				const refreshed = await fetchLiveDockerState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, docker: refreshed }));
+				}
+				toastStore.push(res.message, { tone: action === 'stop' || action === 'remove' ? 'warn' : 'ok' });
+			});
+			return;
+		}
 		if (action === 'remove') {
 			this.updateActive((srv) => ({
 				...srv,
@@ -2192,6 +2261,21 @@ class PanelStore {
 	}
 
 	pruneDockerUnused() {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void pruneLiveDockerUnused(base, nodeId).then(async (res) => {
+				const refreshed = await fetchLiveDockerState(base, nodeId);
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, docker: refreshed }));
+				}
+				toastStore.push('Live Docker prune complete', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'warn'
+				});
+			});
+			return;
+		}
 		const unusedImgMb = this.docker.images
 			.filter((i) => !i.inUse)
 			.reduce((s, i) => s + i.sizeMb, 0);
@@ -2214,15 +2298,33 @@ class PanelStore {
 	}
 
 	updateDockerSecurity(patch: Partial<DockerSecurityConfig>) {
+		const nextSec: DockerSecurityConfig = { ...this.docker.security, ...patch };
 		this.updateActive((srv) => ({
 			...srv,
-			docker: { ...srv.docker, security: { ...srv.docker.security, ...patch } }
+			docker: { ...srv.docker, security: nextSec }
 		}));
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			void updateLiveDockerSecurity(this.liveApiBase, nextSec, this.liveNodeId());
+		}
 		this.persist();
 		toastStore.push('Docker daemon hardening saved', { tone: 'ok' });
 	}
 
 	scanDockerImages(imageId?: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			void scanLiveDockerImages(base, imageId, nodeId).then((refreshed) => {
+				if (refreshed) {
+					this.updateActive((srv) => ({ ...srv, docker: refreshed }));
+					toastStore.push('Live CIS Docker image audit complete', {
+						description: `Audited ${refreshed.images.length} images on Docker Engine v${refreshed.engineVersion}.`,
+						tone: 'ok'
+					});
+				}
+			});
+			return;
+		}
 		const stamp = `Today, ${nowHHMM()}`;
 		this.updateActive((srv) => ({
 			...srv,

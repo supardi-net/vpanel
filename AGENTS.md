@@ -14,7 +14,8 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
   - `crates/vpanel-core` — Shared engine (`sysinfo` metrics, Argon2id/TOTP auth, PTY terminal, systemd, safe filesystem, firewall, cron, **Signed `.vpkg` Plugin Engine**, config, tipe JSON, Axum core API/WS router).
   - `crates/vpaneld` — Control Plane daemon (dual-port `:8443` Admin & `:2083` Customer Portal, Multi-Node Fleet Proxy ke `vpanel-agent`, opsional `embed-ui` via `rust-embed` + flag `--headless`).
   - `crates/vpanel-agent` — Headless Target VPS Agent (**0 KB WebUI**, Bearer token auth, ultra-ringan untuk node target).
-  - `crates/vpanel-plugin-nginx` — Plugin sidecar resmi pertama (berjalan terisolasi di Unix Domain Socket IPC, mengelola virtual host `nginx` nyata, `nginx -t`, & reload).
+  - `crates/vpanel-plugin-nginx` — Plugin sidecar resmi #1 (Unix Domain Socket IPC, mengelola virtual host `nginx` nyata, TLS 1.3/HSTS, `nginx -t`, & reload).
+  - `crates/vpanel-plugin-docker` — Plugin sidecar resmi #2 (Unix Domain Socket IPC langsung ke `/var/run/docker.sock`, manajemen container/image/volume nyata, Self-Protection Guard, & CIS Image Audit).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).
 - `CHANGELOG.md` — Selalu perbarui bagian `[Unreleased]` atau versi rilis saat menambah/mengubah fitur signifikan.
 

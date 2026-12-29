@@ -7,6 +7,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Added
+- **Phase 4 — Official Plugin Sidecar #2: `vpanel-plugin-docker` (Real Docker Engine Socket + CIS Audit)**:
+  - **`crates/vpanel-plugin-docker`**: Binary sidecar Rust mandiri tanpa dependensi CLI `docker` yang berbicara langsung ke `/var/run/docker.sock` lewat HTTP/1.1 Unix Domain Socket (listing container, Compose stacks, images, volumes, deploy container hardened `no-new-privileges` + `Memory` limit, start/stop/restart/remove dengan **Self-Protection Guard** anti-matikan `vpanel-control`, decoder multiplexed logs, prune nyata, serta **CIS Image Security Audit** yang memeriksa `USER root`, `:latest`, dan kebocoran secret di `Config.Env`).
+  - **Bundling `.vpkg` & WebUI Docker Studio Live**: Otomatis dikemas & ditandatangani Ed25519 di `vpanel-plugin-docker-engine-2.1.0.vpkg`, disambungkan ke `/plugins/docker-engine/*`, dan terverifikasi live di Docker Sandbox (`scripts/test-sandbox.sh`).
 - **Local HTTPS / TLS 1.3 Testing (`mkcert` + Port `443` + Force HTTPS/HSTS di `vpanel-plugin-nginx`)**:
   - Menambahkan subperintah `./scripts/setup-local-tld.sh tls` untuk membuat sertifikat wildcard lokal terpercaya (`*.test`, `*.vpanel.test`) via `mkcert` ke `deploy/docker/certs/` (di-gitignore agar private key tidak pernah masuk Git).
   - Mengupgrade `vpanel-plugin-nginx` untuk otomatis menghasilkan blok `listen 443 ssl http2;`, `ssl_protocols TLSv1.3;`, header `Strict-Transport-Security` (HSTS), dan redirect `301 https://` saat Auto-SSL aktif dan sertifikat domain/wildcard tersedia.

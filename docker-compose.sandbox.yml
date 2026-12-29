@@ -28,6 +28,7 @@ services:
       - "127.0.0.1:2083:2083"
     volumes:
       - "./deploy/docker/certs:/etc/vpanel/certs:ro"
+      - "/var/run/docker.sock:/var/run/docker.sock"
     environment:
       RUST_LOG: info
       VPANEL_ADMIN_ADDR: "0.0.0.0:8443"

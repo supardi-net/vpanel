@@ -1,6 +1,8 @@
 import type {
 	AuditLogEntry,
 	CronJob,
+	DockerData,
+	DockerSecurityConfig,
 	FileEntry,
 	FirewallRule,
 	LiveMetrics,
@@ -934,6 +936,151 @@ export async function updateLiveNginxGlobalSecurity(
 			credentials: 'include',
 			body: JSON.stringify(sec)
 		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+// ---------- Phase 4 #2: Official Sidecar Plugin Proxy (`vpanel-plugin-docker`) ----------
+
+export async function fetchLiveDockerState(
+	base: string,
+	nodeId?: string
+): Promise<DockerData | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as DockerData;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveDockerContainer(
+	base: string,
+	payload: {
+		name: string;
+		image: string;
+		ports?: string;
+		memoryLimitMb?: number;
+		restartPolicy?: string;
+		readOnlyRootFs?: boolean;
+		nonRootUser?: boolean;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/containers`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Container deployed' : `Deploy failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-docker sidecar' };
+	}
+}
+
+export async function controlLiveDockerContainer(
+	base: string,
+	id: string,
+	action: 'start' | 'stop' | 'restart' | 'remove',
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const url =
+			action === 'remove'
+				? `${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/containers/${encodeURIComponent(id)}`
+				: `${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/containers/${encodeURIComponent(id)}/${action}`;
+		const res = await fetch(url, {
+			method: action === 'remove' ? 'DELETE' : 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Container ${action}ed` : `Action failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-docker sidecar' };
+	}
+}
+
+export async function scanLiveDockerImages(
+	base: string,
+	imageId?: string,
+	nodeId?: string
+): Promise<DockerData | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/images/scan`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(imageId ? { imageId } : {})
+			}
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as DockerData;
+	} catch {
+		return null;
+	}
+}
+
+export async function pruneLiveDockerUnused(
+	base: string,
+	nodeId?: string
+): Promise<{ ok: boolean; reclaimedMb?: number; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/prune`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			reclaimedMb?: number;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok !== false,
+			reclaimedMb: data.reclaimedMb,
+			message: data.message ?? 'Pruned unused Docker artifacts'
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-docker sidecar' };
+	}
+}
+
+export async function updateLiveDockerSecurity(
+	base: string,
+	sec: DockerSecurityConfig,
+	nodeId?: string
+): Promise<boolean> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/security`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(sec)
+			}
+		);
 		return res.ok;
 	} catch {
 		return false;

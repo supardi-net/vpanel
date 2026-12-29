@@ -1157,6 +1157,7 @@ pub fn pack_and_sign_vpkg(
 fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
     let bin_name = match plugin_id {
         "nginx-proxy" => "vpanel-plugin-nginx",
+        "docker-engine" => "vpanel-plugin-docker",
         _ => return None,
     };
 
