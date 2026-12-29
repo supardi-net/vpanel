@@ -58,6 +58,8 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteract
     iproute2 \
     nano \
     nginx-light \
+    opendkim \
+    opendkim-tools \
     openssl \
     postfix \
     postgresql \

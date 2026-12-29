@@ -2958,6 +2958,46 @@ export async function fetchLiveMailState(
 	}
 }
 
+export interface LiveMailDeliverabilityCheck {
+	id: string;
+	title: string;
+	passed: boolean;
+	points: number;
+	maxPoints: number;
+	detail: string;
+	hint: string;
+}
+
+export interface LiveMailDeliverabilityReport {
+	score: number;
+	maxScore: number;
+	grade: string;
+	dkimMilterActive: boolean;
+	headerPrivacyActive: boolean;
+	postfixHostname: string;
+	checks: LiveMailDeliverabilityCheck[];
+	checkedAt: string;
+}
+
+export async function fetchLiveMailDeliverability(
+	base: string,
+	nodeId?: string
+): Promise<LiveMailDeliverabilityReport | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/deliverability`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as LiveMailDeliverabilityReport;
+	} catch {
+		return null;
+	}
+}
+
 export async function createLiveMailDomain(
 	base: string,
 	payload: {

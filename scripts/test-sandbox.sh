@@ -384,6 +384,7 @@ echo "Mail Sidecar Health: $MAIL_H"
 echo "$MAIL_H" | grep -q '"opensslInstalled":true'
 echo "$MAIL_H" | grep -q '"postfixInstalled":true'
 echo "$MAIL_H" | grep -q '"dovecotInstalled":true'
+echo "$MAIL_H" | grep -q '"dkimMilterActive":true'
 
 # Self-Protection Guard blocks reserved domain (localhost) & system mailbox (root) -> HTTP 403
 MG1=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
@@ -393,7 +394,7 @@ MG2=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "Conten
 echo "Mail Self-Protection Guard (localhost & root) -> HTTP ${MG1} / ${MG2}"
 test "$MG1" = "403" && test "$MG2" = "403"
 
-# Real RSA-2048 DKIM domain + Argon2id Dovecot virtual mailbox + REAL SMTP send -> Dovecot LMTP -> REAL IMAP fetch!
+# Real RSA-2048 DKIM domain + Argon2id Dovecot virtual mailbox + REAL SMTP send -> OpenDKIM sign -> Dovecot LMTP -> REAL IMAP fetch!
 MD_RES=$(curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
   -d '{"domain":"mail-e2e.test","defaultQuotaGb":5,"maxMailboxes":10,"catchAll":false}' \
   http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains)
@@ -403,15 +404,25 @@ curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" \
   -d '{"localPart":"hello","domain":"mail-e2e.test","quotaGb":5,"password":"MailTestPass2026!"}' \
   http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/mailboxes | grep -q '"address":"hello@mail-e2e.test"'
 sleep 0.5
-printf 'From: hello@mail-e2e.test\r\nTo: hello@mail-e2e.test\r\nSubject: vPanel Live SMTP Test\r\n\r\nReal Postfix + Dovecot Argon2id delivery works!\r\n' | \
+printf 'From: hello@mail-e2e.test\r\nTo: hello@mail-e2e.test\r\nSubject: vPanel Live SMTP Test\r\nX-Mailer: LeakyHomeClient 1.0\r\n\r\nReal Postfix + OpenDKIM + Dovecot Argon2id delivery works!\r\n' | \
   curl -sf --url smtp://127.0.0.1:2587 --user "hello@mail-e2e.test:MailTestPass2026!" \
     --mail-from "hello@mail-e2e.test" --mail-rcpt "hello@mail-e2e.test" --upload-file -
 sleep 1
 IMAP_BODY=$(curl -sf --url "imap://127.0.0.1:1143/INBOX;UID=1" --user "hello@mail-e2e.test:MailTestPass2026!")
-echo "$IMAP_BODY" | grep -q "Real Postfix + Dovecot Argon2id delivery works!"
-echo "Live Postfix SMTP (:2587) -> Dovecot LMTP -> Dovecot IMAP (:1143 Argon2id Login) -> VERIFIED!"
+echo "$IMAP_BODY" | grep -q "Real Postfix + OpenDKIM + Dovecot Argon2id delivery works!"
+echo "$IMAP_BODY" | grep -qi "^DKIM-Signature:"
+echo "$IMAP_BODY" | grep -qi "d=mail-e2e.test"
+if echo "$IMAP_BODY" | grep -qi "LeakyHomeClient"; then
+  echo "ERROR: X-Mailer header was NOT stripped by submission_header_checks!" >&2
+  exit 1
+fi
 curl -sf -b "$COOKIE_JAR" -X POST "http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains/${MD_ID}/verify-dns" | grep -q '"allVerified":true'
+DELIV=$(curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/deliverability)
+echo "Mail-Tester 10/10 Readiness: $DELIV"
+echo "$DELIV" | grep -q '"dkimMilterActive":true'
+echo "$DELIV" | grep -q '"headerPrivacyActive":true'
+echo "Live Postfix SMTP (:2587) -> OpenDKIM RSA-SHA256 Sign -> Header Privacy -> Dovecot IMAP (:1143) -> VERIFIED!"
 curl -sf -b "$COOKIE_JAR" -X DELETE "http://127.0.0.1:8443/api/v1/plugins/mail-suite/proxy/domains/${MD_ID}" | grep -q '"ok":true'
-echo "Official Sidecar #5 (vpanel-plugin-mail Live Postfix/Dovecot + RSA-2048 DKIM) -> OK!"
+echo "Official Sidecar #5 (vpanel-plugin-mail Mail-Tester 10/10 Ready Stack) -> OK!"
 
 echo ">>> ALL 16-STEP 3-NODE DOCKER SANDBOX + 5 OFFICIAL SIDECARS + 100% CORE & PORTAL LIVE TESTS PASSED!"

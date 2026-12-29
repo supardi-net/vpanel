@@ -117,24 +117,41 @@ if command -v pg_ctlcluster >/dev/null 2>&1; then
   fi
 fi
 
-# Configure & start real Postfix (SMTP :25/:587) + Dovecot (IMAP :143 + LMTP + SASL) wired directly
-# to vpanel-plugin-mail virtual domain/mailbox maps and Argon2id users file!
+# Configure & start real Postfix (SMTP :25/:587) + Dovecot (IMAP :143 + LMTP + SASL) + OpenDKIM (:8891)
+# wired directly to vpanel-plugin-mail virtual maps, Argon2id users, DKIM keys & header privacy!
 if command -v postfix >/dev/null 2>&1 && command -v dovecot >/dev/null 2>&1; then
   MAIL_DATA_DIR="${PLUGINS_DIR}/installed/mail-suite/data"
-  mkdir -p "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/maildirs"
+  mkdir -p "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/opendkim" \
+           "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs"
   chmod 755 "${PLUGINS_DIR}" "${PLUGINS_DIR}/installed" "${PLUGINS_DIR}/installed/mail-suite" \
-            "${MAIL_DATA_DIR}" "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
+            "${MAIL_DATA_DIR}" "${MAIL_DATA_DIR}/postfix" "${MAIL_DATA_DIR}/dovecot" \
+            "${MAIL_DATA_DIR}/opendkim" "${MAIL_DATA_DIR}/dkim" "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
   chown -R vmail:vmail "${MAIL_DATA_DIR}/maildirs" 2>/dev/null || true
 
   touch "${MAIL_DATA_DIR}/postfix/virtual_mailbox_domains" \
         "${MAIL_DATA_DIR}/postfix/virtual_mailbox_maps" \
         "${MAIL_DATA_DIR}/postfix/virtual_alias_maps" \
-        "${MAIL_DATA_DIR}/dovecot/users"
+        "${MAIL_DATA_DIR}/dovecot/users" \
+        "${MAIL_DATA_DIR}/opendkim/KeyTable" \
+        "${MAIL_DATA_DIR}/opendkim/SigningTable" \
+        "${MAIL_DATA_DIR}/opendkim/TrustedHosts"
+  if [[ ! -s "${MAIL_DATA_DIR}/postfix/submission_header_checks" ]]; then
+    cat > "${MAIL_DATA_DIR}/postfix/submission_header_checks" <<'EOF'
+/^Received: from [^[:space:]]+ \([^)]+\)(.*)$/ REPLACE Received: from [127.0.0.1] (localhost [127.0.0.1])$1
+/^[[:space:]]*User-Agent:/ IGNORE
+/^[[:space:]]*X-Mailer:/ IGNORE
+/^[[:space:]]*X-Originating-IP:/ IGNORE
+/^[[:space:]]*X-Enigmail:/ IGNORE
+EOF
+  fi
+  if [[ ! -s "${MAIL_DATA_DIR}/opendkim/TrustedHosts" ]]; then
+    printf '127.0.0.1\n::1\nlocalhost\n172.16.0.0/12\n10.0.0.0/8\n' > "${MAIL_DATA_DIR}/opendkim/TrustedHosts"
+  fi
   chown root:dovecot "${MAIL_DATA_DIR}/dovecot/users" 2>/dev/null || true
   chmod 640 "${MAIL_DATA_DIR}/dovecot/users" 2>/dev/null || true
 
   # Ensure /etc/resolv.conf is available in Postfix chroot if needed (disable chroot for simplicity in Docker)
-  postconf -e "myhostname = $(hostname -f 2>/dev/null || hostname)"
+  postconf -e "myhostname = mail.vpanel.test"
   postconf -e "mydestination = localhost"
   postconf -e "inet_interfaces = all"
   postconf -e "inet_protocols = ipv4"
@@ -148,13 +165,43 @@ if command -v postfix >/dev/null 2>&1 && command -v dovecot >/dev/null 2>&1; the
   postconf -e "smtpd_sasl_auth_enable = yes"
   postconf -e "smtpd_recipient_restrictions = permit_sasl_authenticated, permit_mynetworks, reject_unauth_destination"
   postconf -e "maillog_file = /var/log/mail.log"
+  if command -v opendkim >/dev/null 2>&1; then
+    postconf -e "milter_protocol = 6"
+    postconf -e "milter_default_action = accept"
+    postconf -e "smtpd_milters = inet:127.0.0.1:8891"
+    postconf -e "non_smtpd_milters = inet:127.0.0.1:8891"
+    cat > /etc/opendkim.conf <<EOF
+Syslog                  no
+LogWhy                  yes
+UMask                   007
+UserID                  opendkim:opendkim
+Socket                  inet:8891@127.0.0.1
+PidFile                 /run/opendkim/opendkim.pid
+Mode                    sv
+Canonicalization        relaxed/relaxed
+AutoRestart             yes
+AutoRestartRate         10/1M
+SignatureAlgorithm      rsa-sha256
+RequireSafeKeys         false
+KeyTable                file:${MAIL_DATA_DIR}/opendkim/KeyTable
+SigningTable            refile:${MAIL_DATA_DIR}/opendkim/SigningTable
+ExternalIgnoreList      refile:${MAIL_DATA_DIR}/opendkim/TrustedHosts
+InternalHosts           refile:${MAIL_DATA_DIR}/opendkim/TrustedHosts
+EOF
+    mkdir -p /run/opendkim
+    chown opendkim:opendkim /run/opendkim 2>/dev/null || true
+    opendkim -x /etc/opendkim.conf >/dev/null 2>&1 || true
+  fi
   if [[ -f "${CERTS_DIR}/wildcard.crt" && -f "${CERTS_DIR}/wildcard.key" ]]; then
     postconf -e "smtpd_tls_cert_file = ${CERTS_DIR}/wildcard.crt"
     postconf -e "smtpd_tls_key_file = ${CERTS_DIR}/wildcard.key"
     postconf -e "smtpd_tls_security_level = may"
   fi
-  # Enable SMTP Submission on port 587 (non-chrooted inside Docker)
+  # Enable SMTP Submission on port 587 with dedicated header-privacy cleanup (anti-RCVD_IN_PBL)
+  postconf -M subcleanup/unix="subcleanup unix n - n - 0 cleanup"
+  postconf -P "subcleanup/unix/header_checks=regexp:${MAIL_DATA_DIR}/postfix/submission_header_checks"
   postconf -M submission/inet="submission inet n - n - - smtpd"
+  postconf -P "submission/inet/cleanup_service_name=subcleanup"
   postconf -P "submission/inet/smtpd_sasl_auth_enable=yes"
   postconf -P "submission/inet/smtpd_tls_security_level=may"
   postconf -P "submission/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,permit_mynetworks,reject"

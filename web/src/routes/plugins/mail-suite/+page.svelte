@@ -1,17 +1,64 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
+	import {
+		fetchLiveMailDeliverability,
+		type LiveMailDeliverabilityReport
+	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { ChevronRight, Globe, Plus, ShieldCheck, Trash2 } from '@lucide/svelte';
+	import {
+		AlertTriangle,
+		CheckCircle2,
+		ChevronRight,
+		Globe,
+		Plus,
+		RefreshCw,
+		ShieldCheck,
+		Trash2
+	} from '@lucide/svelte';
 
 	let addDomainOpen = $state(false);
 	let newDomain = $state('');
 	let newDomainQuota = $state(5);
 	let newDomainMaxMailboxes = $state(25);
 	let newDomainCatchAll = $state(false);
+	let deliverability = $state<LiveMailDeliverabilityReport | null>(null);
+	let checkingDeliverability = $state(false);
+	let deliverabilityExpanded = $state(false);
+	let lastDeliverabilityKey: string | null = null;
+
+	async function runDeliverabilityAudit() {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		checkingDeliverability = true;
+		const res = await fetchLiveMailDeliverability(
+			panelStore.liveApiBase,
+			untrack(() => panelStore.liveNodeId())
+		);
+		checkingDeliverability = false;
+		if (res) deliverability = res;
+	}
+
+	$effect(() => {
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const srv = panelStore.activeServerId;
+		const domCount = panelStore.mail.domains.length;
+		if (isLive && srv) {
+			const key = `${srv}::${domCount}`;
+			if (key !== lastDeliverabilityKey) {
+				lastDeliverabilityKey = key;
+				untrack(() => {
+					void runDeliverabilityAudit();
+				});
+			}
+		} else {
+			lastDeliverabilityKey = null;
+			deliverability = null;
+		}
+	});
 
 	const totalUsedGb = $derived(
 		(panelStore.mail.mailboxes.reduce((sum, m) => sum + m.usedMb, 0) / 1024).toFixed(2)
@@ -71,6 +118,91 @@
 			</p>
 		</div>
 	</section>
+
+	<!-- Deliverability & Mail-Tester 10/10 Readiness Card (Live Sidecar) -->
+	{#if deliverability}
+		<section class="vp-card p-4 space-y-3">
+			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div class="flex items-center gap-3">
+					<div
+						class="flex size-10 shrink-0 items-center justify-center rounded-xl font-mono text-sm font-bold"
+						style={deliverability.score >= 9.0
+							? 'background: var(--ok-soft); color: var(--ok);'
+							: deliverability.score >= 7.0
+								? 'background: var(--accent-soft); color: var(--accent);'
+								: 'background: var(--warn-soft); color: var(--warn);'}
+					>
+						{deliverability.score.toFixed(1)}
+					</div>
+					<div>
+						<div class="flex flex-wrap items-center gap-2">
+							<h3 class="text-xs font-semibold">Mail-Tester 10/10 Deliverability Readiness</h3>
+							<Badge tone={deliverability.score >= 9.0 ? 'ok' : deliverability.score >= 7.0 ? 'info' : 'warn'} dot>
+								{deliverability.score.toFixed(1)} / {deliverability.maxScore} · {deliverability.grade}
+							</Badge>
+							{#if deliverability.dkimMilterActive}
+								<Badge tone="ok">OpenDKIM Signing Active</Badge>
+							{/if}
+							{#if deliverability.headerPrivacyActive}
+								<Badge tone="ok">Anti-PBL Header Privacy</Badge>
+							{/if}
+						</div>
+						<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+							HELO: <span class="font-mono">{deliverability.postfixHostname || 'unset'}</span> ·
+							Audited {deliverability.checkedAt}
+						</p>
+					</div>
+				</div>
+				<div class="flex items-center gap-2">
+					<button
+						type="button"
+						class="vp-btn vp-btn-ghost text-xs"
+						onclick={() => (deliverabilityExpanded = !deliverabilityExpanded)}
+					>
+						{deliverabilityExpanded ? 'Hide Checklist' : 'View Checklist'}
+					</button>
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary text-xs"
+						disabled={checkingDeliverability}
+						onclick={() => void runDeliverabilityAudit()}
+					>
+						<RefreshCw size={13} class={checkingDeliverability ? 'animate-spin' : ''} />
+						Re-check
+					</button>
+				</div>
+			</div>
+
+			{#if deliverabilityExpanded}
+				<div class="grid gap-2 border-t pt-3 md:grid-cols-2" style="border-color: var(--border-subtle);">
+					{#each deliverability.checks as chk (chk.id)}
+						<div
+							class="rounded-lg border p-3 text-xs space-y-1"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+						>
+							<div class="flex items-center justify-between gap-2">
+								<span class="flex items-center gap-1.5 font-medium">
+									{#if chk.passed}
+										<CheckCircle2 size={14} style="color: var(--ok);" />
+									{:else}
+										<AlertTriangle size={14} style="color: var(--warn);" />
+									{/if}
+									{chk.title}
+								</span>
+								<span class="font-mono text-[11px] font-semibold">
+									{chk.points.toFixed(1)}/{chk.maxPoints.toFixed(1)}
+								</span>
+							</div>
+							<p class="text-[11px]" style="color: var(--text-secondary);">{chk.detail}</p>
+							{#if !chk.passed}
+								<p class="text-[11px]" style="color: var(--warn);">Fix: {chk.hint}</p>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
+		</section>
+	{/if}
 
 	<!-- Domains Section Header -->
 	<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">

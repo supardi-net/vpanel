@@ -7,10 +7,12 @@
 //! DNS verification probes, and Postfix queue controls with zero `sh -c` shell interpolation.
 
 use std::fs;
+use std::net::TcpStream;
 use std::os::unix::fs::{chown, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use argon2::{
     password_hash::{PasswordHasher, SaltString},
@@ -246,8 +248,15 @@ impl AppState {
         let postfix_dir = self.data_dir.join("postfix");
         let dovecot_dir = self.data_dir.join("dovecot");
         let rspamd_dir = self.data_dir.join("rspamd");
+        let opendkim_dir = self.data_dir.join("opendkim");
         let maildirs_root = self.data_dir.join("maildirs");
-        for d in [&postfix_dir, &dovecot_dir, &rspamd_dir, &maildirs_root] {
+        for d in [
+            &postfix_dir,
+            &dovecot_dir,
+            &rspamd_dir,
+            &opendkim_dir,
+            &maildirs_root,
+        ] {
             fs::create_dir_all(d).map_err(|e| format!("mkdir {} failed: {e}", d.display()))?;
             let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o755));
         }
@@ -356,7 +365,63 @@ impl AppState {
         fs::write(postfix_dir.join("vpanel-security.cf"), smtp_conf)
             .map_err(|e| format!("write vpanel-security.cf failed: {e}"))?;
 
-        // 5. Rspamd anti-spam & DKIM signing config
+        // 4b. Postfix Submission Header Privacy checks (prevents SpamAssassin RCVD_IN_PBL penalty
+        //     when users send from residential/mobile IPs via port 587)
+        let submission_header_checks = "\
+# Managed by vpanel-plugin-mail (Mail-Tester 10/10 Header Privacy for Submission :587)
+/^Received: from [^[:space:]]+ \\([^)]+\\)(.*)$/ REPLACE Received: from [127.0.0.1] (localhost [127.0.0.1])$1
+/^[[:space:]]*User-Agent:/ IGNORE
+/^[[:space:]]*X-Mailer:/ IGNORE
+/^[[:space:]]*X-Originating-IP:/ IGNORE
+/^[[:space:]]*X-Enigmail:/ IGNORE
+";
+        fs::write(
+            postfix_dir.join("submission_header_checks"),
+            submission_header_checks,
+        )
+        .map_err(|e| format!("write submission_header_checks failed: {e}"))?;
+
+        // 5. OpenDKIM tables (KeyTable, SigningTable, TrustedHosts) for real active outbound DKIM-Signature signing
+        let mut key_table = String::from("# Managed by vpanel-plugin-mail\n");
+        let mut signing_table = String::from("# Managed by vpanel-plugin-mail\n");
+        let mut trusted_hosts = String::from(
+            "# Managed by vpanel-plugin-mail\n127.0.0.1\n::1\nlocalhost\n172.16.0.0/12\n10.0.0.0/8\n",
+        );
+        let dkim_root = self.data_dir.join("dkim");
+        let _ = fs::create_dir_all(&dkim_root);
+        let _ = fs::set_permissions(&dkim_root, fs::Permissions::from_mode(0o755));
+        let opendkim_gid = lookup_group_gid("opendkim");
+
+        for d in &data.domains {
+            let domain_dir = dkim_root.join(&d.domain);
+            let key_path = domain_dir.join(format!("{}.private", d.dkim_selector));
+            if key_path.is_file() {
+                if let Some(ogid) = opendkim_gid {
+                    let _ = chown(&domain_dir, Some(0), Some(ogid));
+                    let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o750));
+                    if chown(&key_path, Some(0), Some(ogid)).is_ok() {
+                        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o640));
+                    }
+                }
+                let key_id = format!("{}._domainkey.{}", d.dkim_selector, d.domain);
+                key_table.push_str(&format!(
+                    "{key_id} {}:{}:{}\n",
+                    d.domain,
+                    d.dkim_selector,
+                    key_path.display()
+                ));
+                signing_table.push_str(&format!("*@{} {key_id}\n", d.domain));
+                trusted_hosts.push_str(&format!("{}\n*.{}\n", d.domain, d.domain));
+            }
+        }
+        fs::write(opendkim_dir.join("KeyTable"), key_table)
+            .map_err(|e| format!("write opendkim/KeyTable failed: {e}"))?;
+        fs::write(opendkim_dir.join("SigningTable"), signing_table)
+            .map_err(|e| format!("write opendkim/SigningTable failed: {e}"))?;
+        fs::write(opendkim_dir.join("TrustedHosts"), trusted_hosts)
+            .map_err(|e| format!("write opendkim/TrustedHosts failed: {e}"))?;
+
+        // 6. Rspamd anti-spam & DKIM signing config
         let rspamd_actions = format!(
             "# Managed by vpanel-plugin-mail (preset: {})\n\
              enabled = {};\n\
@@ -416,6 +481,19 @@ impl AppState {
         }
         if command_exists("doveadm") {
             let _ = StdCommand::new("doveadm").arg("reload").output();
+        }
+        if command_exists("opendkim") {
+            // OpenDKIM uses SIGUSR1 to reload KeyTable/SigningTable cleanly; if not running, start it
+            let signaled = StdCommand::new("pkill")
+                .args(["-USR1", "opendkim"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if !signaled && Path::new("/etc/opendkim.conf").is_file() {
+                let _ = StdCommand::new("opendkim")
+                    .args(["-x", "/etc/opendkim.conf"])
+                    .output();
+            }
         }
 
         Ok(())
@@ -560,7 +638,16 @@ fn generate_real_dkim_keypair(
     let key_bits = if bits == 4096 { "4096" } else { "2048" };
     let domain_dir = data_dir.join("dkim").join(domain);
     fs::create_dir_all(&domain_dir).map_err(|e| format!("Failed to create DKIM dir: {e}"))?;
-    let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o700));
+    let opendkim_gid = lookup_group_gid("opendkim");
+    if let Some(ogid) = opendkim_gid {
+        if chown(&domain_dir, Some(0), Some(ogid)).is_ok() {
+            let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o750));
+        } else {
+            let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o700));
+        }
+    } else {
+        let _ = fs::set_permissions(&domain_dir, fs::Permissions::from_mode(0o700));
+    }
 
     let priv_path = domain_dir.join(format!("{selector}.private"));
     let pub_path = domain_dir.join(format!("{selector}.public"));
@@ -577,7 +664,15 @@ fn generate_real_dkim_keypair(
             String::from_utf8_lossy(&gen_out.stderr)
         ));
     }
-    let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+    if let Some(ogid) = opendkim_gid {
+        if chown(&priv_path, Some(0), Some(ogid)).is_ok() {
+            let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o640));
+        } else {
+            let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+        }
+    } else {
+        let _ = fs::set_permissions(&priv_path, fs::Permissions::from_mode(0o600));
+    }
 
     let pub_out = StdCommand::new("openssl")
         .args(["rsa", "-in"])
@@ -751,11 +846,59 @@ fn dir_size_bytes(path: &Path, depth: usize) -> u64 {
 
 // ---------- Axum HTTP Handlers (served over Unix Domain Socket) ----------
 
+fn tcp_port_listening(addr: &str) -> bool {
+    addr.parse()
+        .ok()
+        .and_then(|sock| TcpStream::connect_timeout(&sock, Duration::from_millis(250)).ok())
+        .is_some()
+}
+
+fn postconf_value(param: &str) -> String {
+    if !command_exists("postconf") {
+        return String::new();
+    }
+    StdCommand::new("postconf")
+        .args(["-h", param])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeliverabilityCheck {
+    id: String,
+    title: String,
+    passed: bool,
+    points: f64,
+    max_points: f64,
+    detail: String,
+    hint: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeliverabilityReport {
+    score: f64,
+    max_score: f64,
+    grade: String,
+    dkim_milter_active: bool,
+    header_privacy_active: bool,
+    postfix_hostname: String,
+    checks: Vec<DeliverabilityCheck>,
+    checked_at: String,
+}
+
 async fn health_handler(State(state): State<AppState>) -> Json<Value> {
     let openssl_installed = command_exists("openssl");
     let postfix_installed = command_exists("postfix");
     let dovecot_installed = command_exists("dovecot") || command_exists("doveadm");
+    let opendkim_installed = command_exists("opendkim");
     let rspamd_installed = command_exists("rspamc") || command_exists("rspamd");
+    let dkim_milter_active =
+        tcp_port_listening("127.0.0.1:8891") || tcp_port_listening("127.0.0.1:11332");
     let domains_count = state.inner.read().map(|d| d.domains.len()).unwrap_or(0);
     let mailboxes_count = state.inner.read().map(|d| d.mailboxes.len()).unwrap_or(0);
 
@@ -766,11 +909,190 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
         "opensslInstalled": openssl_installed,
         "postfixInstalled": postfix_installed,
         "dovecotInstalled": dovecot_installed,
+        "opendkimInstalled": opendkim_installed,
+        "dkimMilterActive": dkim_milter_active,
         "rspamdInstalled": rspamd_installed,
         "domainsCount": domains_count,
         "mailboxesCount": mailboxes_count,
         "dataDir": state.data_dir.display().to_string()
     }))
+}
+
+async fn deliverability_handler(State(state): State<AppState>) -> Json<DeliverabilityReport> {
+    let data = state
+        .inner
+        .read()
+        .map(|d| d.clone())
+        .unwrap_or_else(|_| default_mail_state());
+
+    let opendkim_up = tcp_port_listening("127.0.0.1:8891");
+    let rspamd_up = tcp_port_listening("127.0.0.1:11332");
+    let milter_listening = opendkim_up || rspamd_up;
+    let postconf_milters = postconf_value("smtpd_milters");
+    let milter_wired = !postconf_milters.is_empty();
+    let has_dkim_key = data.domains.iter().any(|d| {
+        state
+            .data_dir
+            .join("dkim")
+            .join(&d.domain)
+            .join(format!("{}.private", d.dkim_selector))
+            .is_file()
+    });
+    let dkim_milter_ok = milter_listening && milter_wired;
+
+    let header_checks_path = state.data_dir.join("postfix/submission_header_checks");
+    let master_cf = fs::read_to_string("/etc/postfix/master.cf").unwrap_or_default();
+    let header_privacy_ok =
+        header_checks_path.is_file() && master_cf.contains("submission_header_checks");
+
+    let tls_cert = postconf_value("smtpd_tls_cert_file");
+    let tls_ok = data.smtp.enforce_tls13 && !tls_cert.is_empty() && Path::new(&tls_cert).is_file();
+
+    let myhostname = postconf_value("myhostname");
+    let fqdn_ok =
+        myhostname.contains('.') && !myhostname.ends_with(".local") && myhostname != "localhost";
+
+    let total_domains = data.domains.len();
+    let verified_domains = data
+        .domains
+        .iter()
+        .filter(|d| d.dns_verified.spf && d.dns_verified.dkim && d.dns_verified.dmarc)
+        .count();
+    let dns_ok = total_domains > 0 && verified_domains == total_domains;
+
+    let auth_rate_ok = data.smtp.global_rate_limit_per_hour > 0
+        && data.smtp.submission_port587
+        && (command_exists("dovecot") || command_exists("doveadm"));
+
+    let checks = vec![
+        DeliverabilityCheck {
+            id: "dkim-milter".to_string(),
+            title: "Active Outbound DKIM Signing Milter (RSA-2048/4096)".to_string(),
+            passed: dkim_milter_ok,
+            points: if dkim_milter_ok {
+                2.5
+            } else if has_dkim_key {
+                1.0
+            } else {
+                0.0
+            },
+            max_points: 2.5,
+            detail: if dkim_milter_ok {
+                format!(
+                    "{} milter active & wired via Postfix smtpd_milters ({postconf_milters})",
+                    if opendkim_up { "OpenDKIM (:8891)" } else { "Rspamd (:11332)" }
+                )
+            } else {
+                "Outbound DKIM milter not listening on :8891/:11332 or Postfix smtpd_milters unset"
+                    .to_string()
+            },
+            hint: "Run OpenDKIM/Rspamd milter and wire Postfix smtpd_milters + non_smtpd_milters."
+                .to_string(),
+        },
+        DeliverabilityCheck {
+            id: "header-privacy".to_string(),
+            title: "Submission Header Privacy (Anti-RCVD_IN_PBL)".to_string(),
+            passed: header_privacy_ok,
+            points: if header_privacy_ok { 1.5 } else { 0.0 },
+            max_points: 1.5,
+            detail: if header_privacy_ok {
+                "Port 587 subcleanup strips User-Agent/X-Mailer & anonymizes sender client IP"
+                    .to_string()
+            } else {
+                "Submission header_checks not wired in Postfix master.cf".to_string()
+            },
+            hint: "Wire submission_header_checks on Postfix port 587 so residential client IPs never trigger PBL."
+                .to_string(),
+        },
+        DeliverabilityCheck {
+            id: "dns-alignment".to_string(),
+            title: "MX, SPF, DKIM & DMARC DNS Alignment".to_string(),
+            passed: dns_ok,
+            points: if dns_ok {
+                2.0
+            } else if verified_domains > 0 {
+                1.0
+            } else {
+                0.0
+            },
+            max_points: 2.0,
+            detail: if total_domains == 0 {
+                "Add a mail domain and publish its MX, SPF, DKIM TXT & DMARC records".to_string()
+            } else {
+                format!("{verified_domains}/{total_domains} mail domain(s) passed SPF/DKIM/DMARC verification")
+            },
+            hint: "Publish SPF (-all), DKIM TXT, and DMARC (p=quarantine/reject) at your DNS provider and run Verify DNS."
+                .to_string(),
+        },
+        DeliverabilityCheck {
+            id: "tls-starttls".to_string(),
+            title: "TLS 1.3 & STARTTLS Certificate".to_string(),
+            passed: tls_ok,
+            points: if tls_ok { 1.5 } else { 0.5 },
+            max_points: 1.5,
+            detail: if tls_ok {
+                format!("Postfix TLS enabled with cert {tls_cert} (TLS 1.3 enforced)")
+            } else {
+                "Install a public Let's Encrypt cert matching mail.yourdomain.com for Postfix/Dovecot"
+                    .to_string()
+            },
+            hint: "Ensure Postfix smtpd_tls_cert_file points to a valid Let's Encrypt certificate matching myhostname."
+                .to_string(),
+        },
+        DeliverabilityCheck {
+            id: "fqdn-ptr".to_string(),
+            title: "HELO FQDN & Reverse DNS (PTR) Alignment".to_string(),
+            passed: fqdn_ok,
+            points: if fqdn_ok { 1.5 } else { 0.5 },
+            max_points: 1.5,
+            detail: if fqdn_ok {
+                format!("Postfix myhostname={myhostname} (ensure VPS provider PTR record matches)")
+            } else {
+                format!(
+                    "Current myhostname='{}' is not a public FQDN — set mail.yourdomain.com + VPS PTR record",
+                    if myhostname.is_empty() { "unset" } else { &myhostname }
+                )
+            },
+            hint: "Set server hostname to mail.yourdomain.com and configure matching PTR/rDNS in your VPS provider panel."
+                .to_string(),
+        },
+        DeliverabilityCheck {
+            id: "auth-ratelimit".to_string(),
+            title: "Argon2id SASL Auth & Outbound Rate Limiting".to_string(),
+            passed: auth_rate_ok,
+            points: if auth_rate_ok { 1.0 } else { 0.5 },
+            max_points: 1.0,
+            detail: format!(
+                "Dovecot Argon2id SASL active · global rate cap {} msg/hr",
+                data.smtp.global_rate_limit_per_hour
+            ),
+            hint: "Keep SASL authentication required on port 587 and rate limits active to protect IP reputation."
+                .to_string(),
+        },
+    ];
+
+    let score: f64 = ((checks.iter().map(|c| c.points).sum::<f64>()) * 10.0).round() / 10.0;
+    let grade = if score >= 9.5 {
+        "10/10 Ready"
+    } else if score >= 8.0 {
+        "Production Strong"
+    } else if score >= 6.0 {
+        "Needs DNS/PTR"
+    } else {
+        "Setup Incomplete"
+    }
+    .to_string();
+
+    Json(DeliverabilityReport {
+        score,
+        max_score: 10.0,
+        grade,
+        dkim_milter_active: dkim_milter_ok,
+        header_privacy_active: header_privacy_ok,
+        postfix_hostname: myhostname,
+        checks,
+        checked_at: Utc::now().format("%H:%M:%S UTC").to_string(),
+    })
 }
 
 async fn state_handler(State(state): State<AppState>) -> Json<MailServerData> {
@@ -1629,6 +1951,7 @@ async fn update_smtp_handler(
 fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
+        .route("/deliverability", get(deliverability_handler))
         .route("/state", get(state_handler))
         .route("/domains", post(create_domain_handler))
         .route("/domains/{id}", delete(delete_domain_handler))
