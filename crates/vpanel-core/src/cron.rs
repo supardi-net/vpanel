@@ -1,9 +1,25 @@
 use std::process::Stdio;
-use serde::Deserialize;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::types::{ApiMessage, CronJob};
+
+const DISABLED_PREFIX: &str = "#vpanel-disabled: ";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronRunResult {
+    pub ok: bool,
+    pub id: String,
+    pub exit_code: i32,
+    pub output: String,
+    pub ran_at: String,
+    pub duration_ms: u64,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,23 +97,27 @@ pub fn parse_crontab(content: &str, user: &str) -> Vec<CronJob> {
             pending_name = Some(rest.trim().to_string());
             continue;
         }
-        if trimmed.starts_with('#') {
+        let (enabled, effective) = if let Some(rest) = trimmed.strip_prefix(DISABLED_PREFIX) {
+            (false, rest.trim())
+        } else if trimmed.starts_with('#') {
             continue;
-        }
+        } else {
+            (true, trimmed)
+        };
         // Skip env var assignments like MAILTO="" or PATH=...
-        if let Some((lhs, _)) = trimmed.split_once('=') {
+        if let Some((lhs, _)) = effective.split_once('=') {
             if !lhs.contains(char::is_whitespace) {
                 continue;
             }
         }
 
-        let (schedule, command) = if trimmed.starts_with('@') {
-            let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let (schedule, command) = if effective.starts_with('@') {
+            let mut parts = effective.splitn(2, char::is_whitespace);
             let Some(sched) = parts.next() else { continue };
             let Some(cmd) = parts.next() else { continue };
             (sched.to_string(), cmd.trim().to_string())
         } else {
-            let parts: Vec<&str> = trimmed.splitn(6, char::is_whitespace).collect();
+            let parts: Vec<&str> = effective.splitn(6, char::is_whitespace).collect();
             if parts.len() < 6 {
                 continue;
             }
@@ -115,10 +135,14 @@ pub fn parse_crontab(content: &str, user: &str) -> Vec<CronJob> {
             schedule,
             command,
             user: user.to_string(),
-            enabled: true,
+            enabled,
             last_run: "-".to_string(),
             last_status: "never".to_string(),
-            next_run: "Scheduled".to_string(),
+            next_run: if enabled {
+                "Scheduled".to_string()
+            } else {
+                "Paused".to_string()
+            },
         });
     }
 
@@ -207,6 +231,98 @@ pub async fn delete_cron_job(id: &str) -> Result<ApiMessage, String> {
     Ok(ApiMessage {
         ok: true,
         message: format!("Removed cron job {id}"),
+    })
+}
+
+pub async fn toggle_cron_job(id: &str) -> Result<ApiMessage, String> {
+    let line_num: usize = id
+        .strip_prefix("cron-line-")
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| "Invalid cron job ID".to_string())?;
+
+    let existing = Command::new("crontab")
+        .arg("-l")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("Failed to read crontab: {e}"))?;
+
+    if !existing.status.success() {
+        return Err("No active crontab found".to_string());
+    }
+    let content = String::from_utf8_lossy(&existing.stdout);
+    let mut lines: Vec<String> = content.lines().map(ToString::to_string).collect();
+    if line_num == 0 || line_num > lines.len() {
+        return Err("Cron job line not found".to_string());
+    }
+
+    let target = lines[line_num - 1].trim().to_string();
+    let now_enabled = if let Some(rest) = target.strip_prefix(DISABLED_PREFIX) {
+        lines[line_num - 1] = rest.trim().to_string();
+        true
+    } else {
+        lines[line_num - 1] = format!("{DISABLED_PREFIX}{target}");
+        false
+    };
+
+    let mut updated = lines.join("\n");
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    install_crontab(&updated).await?;
+    Ok(ApiMessage {
+        ok: true,
+        message: if now_enabled {
+            format!("Enabled cron job {id}")
+        } else {
+            format!("Paused cron job {id}")
+        },
+    })
+}
+
+pub async fn run_cron_job_now(id: &str) -> Result<CronRunResult, String> {
+    let jobs = list_cron_jobs().await;
+    let job = jobs
+        .into_iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| format!("Cron job '{id}' not found in crontab"))?;
+
+    let started = Instant::now();
+    let exec_future = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&job.command)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output();
+
+    let output = tokio::time::timeout(Duration::from_secs(15), exec_future)
+        .await
+        .map_err(|_| "Cron command timed out after 15 seconds".to_string())?
+        .map_err(|e| format!("Failed executing cron command: {e}"))?;
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let exit_code = output.status.code().unwrap_or(-1);
+    let mut combined = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        if !combined.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&stderr);
+    }
+    if combined.trim().is_empty() {
+        combined = "(command completed with no output)".to_string();
+    }
+    let truncated: String = combined.chars().take(8192).collect();
+
+    Ok(CronRunResult {
+        ok: output.status.success(),
+        id: id.to_string(),
+        exit_code,
+        output: truncated,
+        ran_at: Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        duration_ms,
     })
 }
 

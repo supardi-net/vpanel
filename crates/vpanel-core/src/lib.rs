@@ -4,18 +4,24 @@ pub mod cron;
 pub mod files;
 pub mod firewall;
 pub mod metrics;
+pub mod os_updates;
 pub mod plugins;
 pub mod router;
 pub mod security;
+pub mod ssh_keys;
 pub mod systemd;
 pub mod terminal;
 pub mod types;
 pub mod updater;
 
-pub use auth::AuthManager;
+pub use auth::{
+    ApiTokenView, AuthManager, CreateApiTokenRequest, CreatePanelUserRequest,
+    CreatedApiTokenResponse, CreatedPanelUserResponse, PanelUserView, ToggleTotpResponse,
+};
 pub use config::{AgentConfig, ControlPlaneConfig};
 pub use files::SafeFs;
 pub use metrics::MetricsCollector;
+pub use os_updates::{ApplyOsUpdatesRequest, ApplyOsUpdatesResponse, OsPackageUpdateRecord};
 pub use plugins::{
     PermissionDiff, PluginActionResponse, PluginEngine, PluginError, PluginStatusView,
 };
@@ -23,6 +29,7 @@ pub use router::{build_core_api_router, CoreApiState};
 pub use security::{
     HostSecurityConfig, SecurityAuditor, SecurityBaselineResult, UpdateHostSecurityRequest,
 };
+pub use ssh_keys::{AddSshKeyRequest, SshKeyRecord};
 pub use types::{
     ApiMessage, AuthMeResponse, AuthSessionInfo, CronJob, FileEntry, FileListResponse,
     FirewallRule, FirewallStatusResponse, HealthResponse, LiveMetrics, MetricSample,

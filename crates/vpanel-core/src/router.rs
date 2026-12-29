@@ -13,15 +13,23 @@ use serde::Deserialize;
 use tracing::debug;
 
 use crate::{
-    auth::AuthManager,
-    cron::{add_cron_job, delete_cron_job, list_cron_jobs, CreateCronJobRequest},
+    auth::{
+        ApiTokenView, AuthManager, CreateApiTokenRequest, CreatePanelUserRequest, PanelUserView,
+    },
+    cron::{
+        add_cron_job, delete_cron_job, list_cron_jobs, run_cron_job_now, toggle_cron_job,
+        CreateCronJobRequest,
+    },
     files::SafeFs,
     firewall::{
-        add_firewall_rule, delete_firewall_rule, get_firewall_status, CreateFirewallRuleRequest,
+        add_firewall_rule, delete_firewall_rule, get_firewall_status, toggle_firewall_global,
+        CreateFirewallRuleRequest,
     },
     metrics::MetricsCollector,
+    os_updates::{apply_os_updates, list_os_updates, ApplyOsUpdatesRequest, OsPackageUpdateRecord},
     plugins::{PluginActionResponse, PluginEngine, PluginError, PluginStatusView},
     security::{HostSecurityConfig, SecurityAuditor, UpdateHostSecurityRequest},
+    ssh_keys::{add_ssh_key, delete_ssh_key, list_ssh_keys, AddSshKeyRequest, SshKeyRecord},
     systemd::{list_services, service_action, service_logs},
     terminal::handle_terminal_socket,
     types::{
@@ -65,13 +73,24 @@ impl CoreApiState {
             };
         }
 
-        // 2. If control plane AuthManager enforces auth, require valid signed HttpOnly cookie
+        // 2. If control plane AuthManager enforces auth, accept either valid signed HttpOnly cookie
+        //    OR a valid SHA-256 verified Scoped API Bearer Token (`vpk_live_...`).
         if let Some(auth_mgr) = &self.auth {
             if auth_mgr.require_auth() {
                 let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-                if auth_mgr.verify_cookie_header(cookie).is_none() {
-                    return Err(StatusCode::UNAUTHORIZED);
+                if auth_mgr.verify_cookie_header(cookie).is_some() {
+                    return Ok(());
                 }
+                let bearer = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("Bearer "));
+                if let Some(raw) = bearer {
+                    if auth_mgr.verify_api_token(raw).is_some() {
+                        return Ok(());
+                    }
+                }
+                return Err(StatusCode::UNAUTHORIZED);
             }
         }
 
@@ -88,13 +107,31 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/system/update/check", get(system_update_check_handler))
         .route("/api/v1/system/update/apply", post(system_update_apply_handler))
         .route("/api/v1/system/update/rollback", post(system_update_rollback_handler))
+        .route("/api/v1/system/os-updates", get(os_updates_list_handler))
+        .route("/api/v1/system/os-updates/apply", post(os_updates_apply_handler))
         .route("/ws/v1/system/metrics", get(metrics_ws_handler))
-        // Auth & Sessions (Argon2id + TOTP + Signed HttpOnly Cookie)
+        // Auth, Users, SSH Keys & Scoped API Tokens
         .route("/api/v1/auth/login", post(auth_login_handler))
         .route("/api/v1/auth/logout", post(auth_logout_handler))
         .route("/api/v1/auth/me", get(auth_me_handler))
         .route("/api/v1/auth/sessions", get(auth_sessions_handler))
         .route("/api/v1/auth/sessions/{id}", delete(auth_revoke_session_handler))
+        .route(
+            "/api/v1/auth/tokens",
+            get(auth_tokens_list_handler).post(auth_tokens_create_handler),
+        )
+        .route("/api/v1/auth/tokens/{id}", delete(auth_tokens_revoke_handler))
+        .route(
+            "/api/v1/users",
+            get(users_list_handler).post(users_create_handler),
+        )
+        .route("/api/v1/users/{id}/toggle-status", post(users_toggle_status_handler))
+        .route("/api/v1/users/{id}/toggle-totp", post(users_toggle_totp_handler))
+        .route(
+            "/api/v1/ssh-keys",
+            get(ssh_keys_list_handler).post(ssh_keys_add_handler),
+        )
+        .route("/api/v1/ssh-keys/{id}", delete(ssh_keys_delete_handler))
         // Real PTY WebSocket Terminal
         .route("/ws/v1/terminal", get(terminal_ws_handler))
         // Systemd Services & Journalctl Logs
@@ -114,6 +151,7 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/files/chmod", post(files_chmod_handler))
         // Firewall (UFW / nftables + Anti-Lockout Guard)
         .route("/api/v1/firewall", get(firewall_status_handler))
+        .route("/api/v1/firewall/toggle", post(firewall_toggle_handler))
         .route("/api/v1/firewall/rules", post(firewall_add_handler))
         .route("/api/v1/firewall/rules/{id}", delete(firewall_delete_handler))
         // Cron Jobs (crontab)
@@ -122,6 +160,8 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
             get(cron_list_handler).post(cron_add_handler),
         )
         .route("/api/v1/cron/{id}", delete(cron_delete_handler))
+        .route("/api/v1/cron/{id}/toggle", post(cron_toggle_handler))
+        .route("/api/v1/cron/{id}/run", post(cron_run_handler))
         // Security Center & Live CIS Audit
         .route("/api/v1/security/audit", get(security_audit_handler))
         .route("/api/v1/security/policy", put(security_policy_handler))
@@ -866,5 +906,288 @@ async fn system_update_rollback_handler(
     match rollback_core_binary(&state.version, &state.role).await {
         Ok(res) => Ok(Json(res).into_response()),
         Err((code, message)) => Ok((code, Json(ApiMessage { ok: false, message })).into_response()),
+    }
+}
+
+// ---------- Panel Users, Scoped API Tokens & Real SSH Authorized Keys ----------
+
+async fn users_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PanelUserView>>, StatusCode> {
+    state.authorize(&headers)?;
+    let list = state
+        .auth
+        .as_ref()
+        .map(AuthManager::list_users)
+        .unwrap_or_default();
+    Ok(Json(list))
+}
+
+async fn users_create_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<CreatePanelUserRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let Some(auth) = &state.auth else {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "Auth manager not enabled on this node".into(),
+            }),
+        )
+            .into_response());
+    };
+    match auth.create_user(body) {
+        Ok(created) => Ok((StatusCode::CREATED, Json(created)).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg.to_string(),
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn users_toggle_status_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let Some(auth) = &state.auth else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    match auth.toggle_user_status(&id) {
+        Ok(user) => Ok(Json(user).into_response()),
+        Err(msg) => {
+            let code = if msg.contains("Self-Protection") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            Ok((
+                code,
+                Json(ApiMessage {
+                    ok: false,
+                    message: msg.to_string(),
+                }),
+            )
+                .into_response())
+        }
+    }
+}
+
+async fn users_toggle_totp_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let Some(auth) = &state.auth else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    match auth.toggle_user_totp(&id) {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(msg) => Ok((
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: msg.to_string(),
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn auth_tokens_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ApiTokenView>>, StatusCode> {
+    state.authorize(&headers)?;
+    let list = state
+        .auth
+        .as_ref()
+        .map(AuthManager::list_api_tokens)
+        .unwrap_or_default();
+    Ok(Json(list))
+}
+
+async fn auth_tokens_create_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateApiTokenRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let Some(auth) = &state.auth else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    match auth.create_api_token(body) {
+        Ok(created) => Ok((StatusCode::CREATED, Json(created)).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg.to_string(),
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn auth_tokens_revoke_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ApiMessage>, StatusCode> {
+    state.authorize(&headers)?;
+    let ok = state
+        .auth
+        .as_ref()
+        .map(|a| a.revoke_api_token(&id))
+        .unwrap_or(false);
+    Ok(Json(ApiMessage {
+        ok,
+        message: if ok {
+            "API token revoked".into()
+        } else {
+            "API token not found".into()
+        },
+    }))
+}
+
+async fn ssh_keys_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<SshKeyRecord>>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(list_ssh_keys()))
+}
+
+async fn ssh_keys_add_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<AddSshKeyRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match add_ssh_key(body) {
+        Ok(rec) => Ok((StatusCode::CREATED, Json(rec)).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+async fn ssh_keys_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match delete_ssh_key(&id) {
+        Ok(true) => Ok(Json(ApiMessage {
+            ok: true,
+            message: "SSH public key removed from authorized_keys".into(),
+        })
+        .into_response()),
+        Ok(false) => Ok((
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: "SSH key not found".into(),
+            }),
+        )
+            .into_response()),
+        Err(message) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+// ---------- Live Cron Toggle / Run, Firewall Global Toggle & Real OS Updates ----------
+
+async fn cron_toggle_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match toggle_cron_job(&id).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+async fn cron_run_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match run_cron_job_now(&id).await {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FirewallToggleBody {
+    enabled: bool,
+}
+
+async fn firewall_toggle_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<FirewallToggleBody>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match toggle_firewall_global(body.enabled).await {
+        Ok(msg) => Ok(Json(msg).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+async fn os_updates_list_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<OsPackageUpdateRecord>>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(list_os_updates().await))
+}
+
+async fn os_updates_apply_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    body: Option<Json<ApplyOsUpdatesRequest>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    match apply_os_updates(req.security_only).await {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(message) => Ok((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
     }
 }

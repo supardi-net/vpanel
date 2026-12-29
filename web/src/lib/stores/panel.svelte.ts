@@ -2,12 +2,15 @@ import {
 	addLiveCronJob,
 	addLiveFirewallRule,
 	addLivePgHbaRule,
+	addLiveSshKey,
 	appendLiveAuditLog,
+	applyLiveOsUpdates,
 	applyLiveSecurityBaseline,
 	checkLiveBackupVault,
 	connectLiveMetricsWs,
 	controlLiveDockerContainer,
 	createLiveAlertChannel,
+	createLiveApiToken,
 	createLiveBackupPolicy,
 	createLiveBackupTarget,
 	createLiveDeployWebhook,
@@ -16,6 +19,7 @@ import {
 	createLivePgBackup,
 	createLivePgDatabase,
 	createLivePgRole,
+	createLiveUser,
 	deleteLiveAlertChannel,
 	deleteLiveBackupPolicy,
 	deleteLiveBackupSnapshot,
@@ -25,9 +29,11 @@ import {
 	deleteLiveFirewallRule,
 	deleteLiveNginxSite,
 	deleteLivePgHbaRule,
+	deleteLiveSshKey,
 	dropLivePgDatabase,
 	dropLivePgRole,
 	fetchLiveAlertChannels,
+	fetchLiveApiTokens,
 	fetchLiveAuditLogs,
 	fetchLiveAuthMe,
 	fetchLiveAuthSessions,
@@ -39,14 +45,17 @@ import {
 	fetchLiveFirewall,
 	fetchLiveFleetNodes,
 	fetchLiveNginxState,
+	fetchLiveOsUpdates,
 	fetchLivePlugins,
 	fetchLivePostgresState,
 	fetchLiveSecurityAudit,
 	fetchLiveServiceLogs,
 	fetchLiveServices,
+	fetchLiveSshKeys,
 	fetchLiveSystemMailer,
 	fetchLiveSystemMetrics,
 	fetchLiveSystemSummary,
+	fetchLiveUsers,
 	installLivePlugin,
 	logoutLive,
 	probeLiveBackend,
@@ -56,10 +65,12 @@ import {
 	resolveLiveApiBase,
 	restartLivePlugin,
 	restoreLiveBackupSnapshot,
+	revokeLiveApiToken,
 	revokeLiveAuthSession,
 	rollbackLivePlugin,
 	rotateLiveDeployWebhookSecret,
 	runLiveBackupPolicy,
+	runLiveCronJob,
 	runLiveServiceAction,
 	saveLiveSystemMailer,
 	scanLiveDockerImages,
@@ -68,9 +79,13 @@ import {
 	testLiveDeployWebhook,
 	testLiveSystemMailer,
 	toggleLiveAlertChannel,
+	toggleLiveCronJob,
 	toggleLiveDeployWebhook,
+	toggleLiveFirewallGlobal,
 	toggleLivePgExtension,
 	toggleLivePlugin,
+	toggleLiveUserStatus,
+	toggleLiveUserTotp,
 	uninstallLivePlugin,
 	updateLiveDockerSecurity,
 	updateLiveNginxGlobalSecurity,
@@ -733,7 +748,11 @@ class PanelStore {
 			liveAlerts,
 			liveMailer,
 			liveWebhooks,
-			liveSessions
+			liveSessions,
+			liveUsers,
+			liveApiTokens,
+			liveSshKeys,
+			liveOsUpdates
 		] = await Promise.all([
 			fetchLiveSystemSummary(base),
 			fetchLiveServices(base, 40),
@@ -746,7 +765,11 @@ class PanelStore {
 			fetchLiveAlertChannels(base),
 			fetchLiveSystemMailer(base),
 			fetchLiveDeployWebhooks(base),
-			fetchLiveAuthSessions(base)
+			fetchLiveAuthSessions(base),
+			fetchLiveUsers(base),
+			fetchLiveApiTokens(base),
+			fetchLiveSshKeys(base),
+			fetchLiveOsUpdates(base)
 		]);
 
 		const mappedSessions: PanelSession[] | null = liveSessions
@@ -802,6 +825,10 @@ class PanelStore {
 				...(liveMailer ? { mailer: liveMailer } : {}),
 				...(liveWebhooks ? { deployWebhooks: liveWebhooks } : {}),
 				...(mappedSessions ? { sessions: mappedSessions } : {}),
+				...(liveUsers ? { users: liveUsers } : {}),
+				...(liveApiTokens ? { apiTokens: liveApiTokens } : {}),
+				...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
+				...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
 				settings: {
 					...template.settings,
 					hostname: summary.hostname,
@@ -885,7 +912,9 @@ class PanelStore {
 			liveSecurity,
 			liveAlerts,
 			liveMailer,
-			liveWebhooks
+			liveWebhooks,
+			liveSshKeys,
+			liveOsUpdates
 		] = await Promise.all([
 			fetchLiveSystemSummary(base, nodeId),
 			fetchLiveSystemMetrics(base, nodeId),
@@ -897,12 +926,16 @@ class PanelStore {
 			fetchLiveSecurityAudit(base, nodeId),
 			fetchLiveAlertChannels(base),
 			fetchLiveSystemMailer(base),
-			fetchLiveDeployWebhooks(base)
+			fetchLiveDeployWebhooks(base),
+			fetchLiveSshKeys(base, nodeId),
+			fetchLiveOsUpdates(base, nodeId)
 		]);
 
 		this.updateServer(serverId, (srv) => ({
 			...srv,
 			...(summary ? { system: summary, status: 'online' as const } : {}),
+			...(liveSshKeys ? { sshKeys: liveSshKeys } : {}),
+			...(liveOsUpdates ? { osUpdates: liveOsUpdates } : {}),
 			...(metrics ? { metrics } : {}),
 			...(services && services.length > 0 ? { services } : {}),
 			...(firewall ? { firewallRules: firewall.rules } : {}),
@@ -3601,6 +3634,22 @@ class PanelStore {
 	}
 
 	toggleCronJob(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void toggleLiveCronJob(base, id, nodeId).then(async (res) => {
+				const refreshed = await fetchLiveCronJobs(base, nodeId);
+				if (refreshed) {
+					this.updateServer(serverId, (srv) => ({ ...srv, cronJobs: refreshed }));
+				}
+				toastStore.push(res.ok ? res.message : 'Failed toggling cron job', {
+					description: res.ok ? undefined : res.message,
+					tone: res.ok ? 'info' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			cronJobs: srv.cronJobs.map((c) =>
@@ -3615,6 +3664,37 @@ class PanelStore {
 	runCronJobNow(id: string) {
 		const target = this.cronJobs.find((c) => c.id === id);
 		if (!target) return;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push(`Running "${target.name}"...`, { tone: 'info' });
+			void runLiveCronJob(base, id, nodeId).then((res) => {
+				this.updateServer(serverId, (srv) => ({
+					...srv,
+					cronJobs: srv.cronJobs.map((c) =>
+						c.id === id
+							? {
+									...c,
+									lastRun: res.ranAt,
+									lastStatus: res.ok ? 'success' : 'failed',
+									lastExitCode: res.exitCode,
+									lastDurationMs: res.durationMs,
+									lastOutput: res.output
+								}
+							: c
+					)
+				}));
+				toastStore.push(
+					res.ok ? `Executed "${target.name}"` : `"${target.name}" failed`,
+					{
+						description: `Exit code: ${res.exitCode} (${res.durationMs}ms)`,
+						tone: res.ok ? 'ok' : 'danger'
+					}
+				);
+			});
+			return;
+		}
 		const durationMs = 180 + Math.floor(Math.random() * 620);
 		const output = `[${nowFull()}] Executing as ${target.user}: ${target.command}\n[${nowFull()}] Completed cleanly in ${durationMs}ms (exit code 0).`;
 		this.updateActive((srv) => ({
@@ -3669,7 +3749,28 @@ class PanelStore {
 
 	// ==================== USERS & SSH KEYS ====================
 
-	addUser(user: Omit<PanelUser, 'id' | 'lastLogin' | 'status'>) {
+	addUser(user: Omit<PanelUser, 'id' | 'lastLogin' | 'status'> & { password?: string }) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			void createLiveUser(base, user).then(async (res) => {
+				const fresh = await fetchLiveUsers(base);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
+				}
+				if (res.ok) {
+					toastStore.push(`User ${res.user.username} created (Argon2id)`, {
+						description: res.generatedPassword
+							? `Generated password: ${res.generatedPassword}`
+							: undefined,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push('Failed creating user', { description: res.message, tone: 'danger' });
+				}
+			});
+			return;
+		}
 		const next: PanelUser = {
 			...user,
 			id: `usr-${Date.now()}`,
@@ -3688,6 +3789,21 @@ class PanelStore {
 	}
 
 	toggleUserStatus(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			void toggleLiveUserStatus(base, id).then(async (res) => {
+				const fresh = await fetchLiveUsers(base);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
+				}
+				toastStore.push(
+					res.ok ? `User ${res.user.username} is now ${res.user.status}` : 'Action blocked',
+					{ description: res.ok ? undefined : res.message, tone: res.ok ? 'info' : 'danger' }
+				);
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			users: srv.users.map((u) =>
@@ -3698,6 +3814,22 @@ class PanelStore {
 	}
 
 	addSshKey(input: { label: string; username: string; publicKey: string }) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void addLiveSshKey(base, input, nodeId).then(async (res) => {
+				const fresh = await fetchLiveSshKeys(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, sshKeys: fresh }));
+				}
+				toastStore.push(
+					res.ok ? 'SSH public key written to authorized_keys' : 'Invalid SSH public key',
+					{ description: res.ok ? res.key.fingerprint : res.message, tone: res.ok ? 'ok' : 'danger' }
+				);
+			});
+			return;
+		}
 		const trimmed = input.publicKey.trim();
 		const algo: SshKey['algorithm'] = trimmed.startsWith('ssh-rsa')
 			? 'ssh-rsa'
@@ -3727,6 +3859,22 @@ class PanelStore {
 	}
 
 	deleteSshKey(id: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void deleteLiveSshKey(base, id, nodeId).then(async (res) => {
+				const fresh = await fetchLiveSshKeys(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, sshKeys: fresh }));
+				}
+				toastStore.push(res.ok ? 'SSH key removed from authorized_keys' : 'Delete failed', {
+					description: res.message,
+					tone: res.ok ? 'warn' : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			sshKeys: srv.sshKeys.filter((k) => k.id !== id)
@@ -3739,6 +3887,26 @@ class PanelStore {
 
 	toggleFirewallGlobal() {
 		const nextEnabled = !this.settings.firewallEnabled;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			void toggleLiveFirewallGlobal(base, nextEnabled, nodeId).then(async (res) => {
+				const fresh = await fetchLiveFirewall(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({
+						...srv,
+						firewallRules: fresh.rules,
+						settings: { ...srv.settings, firewallEnabled: fresh.active }
+					}));
+				}
+				toastStore.push(res.ok ? res.message : 'Firewall toggle failed', {
+					description: res.ok ? undefined : res.message,
+					tone: res.ok ? (nextEnabled ? 'ok' : 'warn') : 'danger'
+				});
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			settings: { ...srv.settings, firewallEnabled: nextEnabled }
@@ -4880,6 +5048,28 @@ class PanelStore {
 	}
 
 	toggleUser2FA(userId: string) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			void toggleLiveUserTotp(base, userId).then(async (res) => {
+				const fresh = await fetchLiveUsers(base);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
+				}
+				if (res.ok) {
+					toastStore.push(
+						res.totpSecret ? '2FA TOTP enabled (Base32 secret generated)' : '2FA TOTP disabled',
+						{
+							description: res.totpSecret ? `Secret: ${res.totpSecret}` : undefined,
+							tone: res.totpSecret ? 'ok' : 'warn'
+						}
+					);
+				} else {
+					toastStore.push('2FA update failed', { description: res.message, tone: 'danger' });
+				}
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			users: srv.users.map((u) =>
@@ -4944,6 +5134,25 @@ class PanelStore {
 		return { token, secret };
 	}
 
+	async createApiTokenAsync(input: { name: string; scopes: string[]; expiresDays: number }) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			const res = await createLiveApiToken(base, input);
+			const fresh = await fetchLiveApiTokens(base);
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, apiTokens: fresh }));
+			}
+			if (res.ok) {
+				toastStore.push(`API token "${res.token.name}" issued (SHA-256 stored)`, { tone: 'ok' });
+				return { token: res.token, secret: res.secret };
+			}
+			toastStore.push('Failed issuing API token', { description: res.message, tone: 'danger' });
+			return null;
+		}
+		return this.createApiToken(input);
+	}
+
 	revokeApiToken(id: string) {
 		const target = this.apiTokens.find((t) => t.id === id);
 		if (!target) return;
@@ -4953,10 +5162,40 @@ class PanelStore {
 		}));
 		this.logActivity(this.activeServerId, 'security', `Revoked API token "${target.name}"`, 'warn');
 		this.persist();
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			void revokeLiveApiToken(base, id).then(async () => {
+				const fresh = await fetchLiveApiTokens(base);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, apiTokens: fresh }));
+				}
+			});
+		}
 		toastStore.push(`Revoked token "${target.name}"`, { tone: 'warn' });
 	}
 
 	applyOsSecurityUpdates(onlySecurity = true) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const nodeId = this.liveNodeId();
+			const serverId = this.activeServerId;
+			toastStore.push(
+				onlySecurity ? 'Applying OS security CVE updates via apt...' : 'Applying all OS updates via apt...',
+				{ tone: 'info' }
+			);
+			void applyLiveOsUpdates(base, onlySecurity, nodeId).then(async (res) => {
+				const fresh = await fetchLiveOsUpdates(base, nodeId);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, osUpdates: fresh }));
+				}
+				toastStore.push(res.ok ? 'OS updates completed' : 'OS update failed', {
+					description: res.message,
+					tone: res.ok ? 'ok' : 'danger'
+				});
+			});
+			return;
+		}
 		const matching = this.osUpdates.filter((u) => (onlySecurity ? u.isSecurityCve : true));
 		if (matching.length === 0) return;
 		this.updateActive((srv) => ({

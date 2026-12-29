@@ -184,6 +184,51 @@ pub async fn delete_firewall_rule(rule_number: &str) -> Result<ApiMessage, Strin
     }
 }
 
+pub async fn toggle_firewall_global(enable: bool) -> Result<ApiMessage, String> {
+    if enable {
+        // Anti-Lockout Guard: always guarantee SSH (22) & vPanel Admin (8443) stay open before enabling UFW
+        let _ = Command::new("ufw")
+            .args(["allow", "22/tcp", "comment", "vPanel Anti-Lockout SSH"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        let _ = Command::new("ufw")
+            .args(["allow", "8443/tcp", "comment", "vPanel Anti-Lockout Admin"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+
+    let action = if enable { "enable" } else { "disable" };
+    let output = Command::new("ufw")
+        .args(["--force", action])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("Failed to invoke ufw: {e}"))?;
+
+    if output.status.success() {
+        Ok(ApiMessage {
+            ok: true,
+            message: if enable {
+                "UFW firewall enabled (SSH 22 & vPanel 8443 protected)".to_string()
+            } else {
+                "UFW firewall disabled".to_string()
+            },
+        })
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            format!("ufw {action} failed (requires NET_ADMIN / root privileges)")
+        } else {
+            stderr
+        })
+    }
+}
+
 pub fn parse_ufw_status(stdout: &str) -> FirewallStatusResponse {
     let active = stdout
         .lines()

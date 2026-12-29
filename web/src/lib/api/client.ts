@@ -1,5 +1,6 @@
 import type {
 	AlertChannel,
+	ApiToken,
 	AuditLogEntry,
 	BackupPolicy,
 	BackupSnapshot,
@@ -15,6 +16,8 @@ import type {
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
+	OsPackageUpdate,
+	PanelUser,
 	PgBackupSnapshot,
 	PgDatabase,
 	PgHbaRule,
@@ -22,6 +25,7 @@ import type {
 	PgTuningConfig,
 	PostgresData,
 	S3BackupData,
+	SshKey,
 	SystemMailerConfig,
 	SystemService,
 	SystemSummary,
@@ -2048,5 +2052,336 @@ export async function rollbackLiveCoreUpdate(
 		};
 	} catch {
 		return { ok: false, message: 'Network error triggering rollback' };
+	}
+}
+
+// ---------- Live Core Users, Scoped API Tokens, SSH Keys, Cron Run/Toggle, Firewall Toggle & OS Updates ----------
+
+export async function fetchLiveUsers(base: string): Promise<PanelUser[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/users`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as PanelUser[];
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveUser(
+	base: string,
+	input: Omit<PanelUser, 'id' | 'lastLogin' | 'status'> & { password?: string }
+): Promise<
+	{ ok: true; user: PanelUser; generatedPassword?: string } | { ok: false; message: string }
+> {
+	try {
+		const res = await fetch(`${base}/api/v1/users`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(input)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			user?: PanelUser;
+			generatedPassword?: string;
+			message?: string;
+		};
+		if (res.ok && data.user) {
+			return { ok: true, user: data.user, generatedPassword: data.generatedPassword };
+		}
+		return { ok: false, message: data.message ?? `Failed creating user (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error creating user' };
+	}
+}
+
+export async function toggleLiveUserStatus(
+	base: string,
+	id: string
+): Promise<{ ok: true; user: PanelUser } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/users/${encodeURIComponent(id)}/toggle-status`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<PanelUser> & { message?: string };
+		if (res.ok && data.id) {
+			return { ok: true, user: data as PanelUser };
+		}
+		return { ok: false, message: data.message ?? `Toggle failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error updating user status' };
+	}
+}
+
+export async function toggleLiveUserTotp(
+	base: string,
+	id: string
+): Promise<
+	{ ok: true; user: PanelUser; totpSecret?: string; otpauthUri?: string } | { ok: false; message: string }
+> {
+	try {
+		const res = await fetch(`${base}/api/v1/users/${encodeURIComponent(id)}/toggle-totp`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			user?: PanelUser;
+			totpSecret?: string;
+			otpauthUri?: string;
+			message?: string;
+		};
+		if (res.ok && data.user) {
+			return {
+				ok: true,
+				user: data.user,
+				totpSecret: data.totpSecret,
+				otpauthUri: data.otpauthUri
+			};
+		}
+		return { ok: false, message: data.message ?? `2FA update failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error updating 2FA status' };
+	}
+}
+
+export async function fetchLiveApiTokens(base: string): Promise<ApiToken[] | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/tokens`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as ApiToken[];
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveApiToken(
+	base: string,
+	input: { name: string; scopes: string[]; expiresDays: number }
+): Promise<{ ok: true; token: ApiToken; secret: string } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/tokens`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(input)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			token?: ApiToken;
+			secret?: string;
+			message?: string;
+		};
+		if (res.ok && data.token && data.secret) {
+			return { ok: true, token: data.token, secret: data.secret };
+		}
+		return { ok: false, message: data.message ?? `Create token failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error issuing API token' };
+	}
+}
+
+export async function revokeLiveApiToken(base: string, id: string): Promise<boolean> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/tokens/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		return res.ok;
+	} catch {
+		return false;
+	}
+}
+
+export async function fetchLiveSshKeys(base: string, nodeId?: string): Promise<SshKey[] | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/ssh-keys`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SshKey[];
+	} catch {
+		return null;
+	}
+}
+
+export async function addLiveSshKey(
+	base: string,
+	input: { label: string; username: string; publicKey: string },
+	nodeId?: string
+): Promise<{ ok: true; key: SshKey } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/ssh-keys`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(input)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<SshKey> & { message?: string };
+		if (res.ok && data.id) {
+			return { ok: true, key: data as SshKey };
+		}
+		return { ok: false, message: data.message ?? `Add SSH key failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error adding SSH key' };
+	}
+}
+
+export async function deleteLiveSshKey(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/ssh-keys/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'SSH key deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting SSH key' };
+	}
+}
+
+export async function toggleLiveCronJob(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/cron/${encodeURIComponent(id)}/toggle`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Cron toggled' : `Toggle failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error toggling cron job' };
+	}
+}
+
+export async function runLiveCronJob(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{
+	ok: boolean;
+	exitCode: number;
+	output: string;
+	ranAt: string;
+	durationMs: number;
+}> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/cron/${encodeURIComponent(id)}/run`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			exitCode?: number;
+			output?: string;
+			ranAt?: string;
+			durationMs?: number;
+			message?: string;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			exitCode: data.exitCode ?? (res.ok ? 0 : 1),
+			output: data.output ?? data.message ?? `Execution failed (HTTP ${res.status})`,
+			ranAt: data.ranAt ?? 'Just now',
+			durationMs: data.durationMs ?? 0
+		};
+	} catch {
+		return {
+			ok: false,
+			exitCode: -1,
+			output: 'Network error running cron job',
+			ranAt: 'Just now',
+			durationMs: 0
+		};
+	}
+}
+
+export async function toggleLiveFirewallGlobal(
+	base: string,
+	enabled: boolean,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/firewall/toggle`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ enabled })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message:
+				data.message ??
+				(res.ok ? `Firewall ${enabled ? 'enabled' : 'disabled'}` : `Toggle failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error toggling host firewall' };
+	}
+}
+
+export async function fetchLiveOsUpdates(
+	base: string,
+	nodeId?: string
+): Promise<OsPackageUpdate[] | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/os-updates`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as OsPackageUpdate[];
+	} catch {
+		return null;
+	}
+}
+
+export async function applyLiveOsUpdates(
+	base: string,
+	securityOnly: boolean,
+	nodeId?: string
+): Promise<LiveApiMessage & { upgradedCount?: number }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/os-updates/apply`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ securityOnly })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage> & {
+			upgradedCount?: number;
+		};
+		return {
+			ok: res.ok && data.ok === true,
+			upgradedCount: data.upgradedCount,
+			message:
+				data.message ?? (res.ok ? 'OS updates applied' : `OS update failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error applying OS updates' };
 	}
 }

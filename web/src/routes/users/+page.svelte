@@ -43,9 +43,9 @@
 			: [...tokenScopes, sc];
 	}
 
-	function handleCreateToken(e: SubmitEvent) {
+	async function handleCreateToken(e: SubmitEvent) {
 		e.preventDefault();
-		const res = panelStore.createApiToken({
+		const res = await panelStore.createApiTokenAsync({
 			name: tokenName,
 			scopes: tokenScopes,
 			expiresDays: Number(tokenExpiresDays) || 90
