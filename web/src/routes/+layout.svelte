@@ -2,6 +2,7 @@
 	import '../app.css';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { untrack } from 'svelte';
 	import CommandPalette from '#lib/components/layout/CommandPalette.svelte';
 	import Sidebar from '#lib/components/layout/Sidebar.svelte';
 	import Topbar from '#lib/components/layout/Topbar.svelte';
@@ -51,6 +52,25 @@
 		if (needsAuthRedirect && !panelStore.authChecking) {
 			void goto('/login');
 		}
+	});
+
+	// Route-Aware Lazy On-Demand Fetch: load ONLY the sections & plugin sidecar
+	// actually needed by the current page (with 30s TTL cache & in-flight deduplication).
+	$effect(() => {
+		const pathname = page.url.pathname;
+		const standalone = isStandalonePage;
+		const serverId = panelStore.activeServerId;
+		const mode = panelStore.backendMode;
+		const authReq = panelStore.authRequired;
+		const authed = panelStore.authenticated;
+		if (standalone) return;
+		untrack(() => {
+			if (mode === 'live' && (!authReq || authed)) {
+				void panelStore.ensureRouteData(pathname, { serverId });
+			} else {
+				void panelStore.ensureRouteData(pathname);
+			}
+		});
 	});
 
 	function toggleSidebar() {

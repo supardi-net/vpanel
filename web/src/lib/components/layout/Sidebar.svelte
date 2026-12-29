@@ -205,6 +205,8 @@
 					<select
 						aria-label={t('servers.switchLabel')}
 						value={panelStore.activeServerId}
+						onfocus={() => void panelStore.ensureSection('fleet')}
+						onpointerdown={() => void panelStore.ensureSection('fleet')}
 						onchange={(e) => panelStore.selectServer((e.currentTarget as HTMLSelectElement).value)}
 						class="vp-input w-full py-1.5 font-mono text-xs"
 					>

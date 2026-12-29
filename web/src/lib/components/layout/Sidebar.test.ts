@@ -1,5 +1,5 @@
 import { i18n } from '#lib/i18n/index.svelte';
-import { panelStore } from '#lib/stores/panel.svelte';
+import { panelStore, resolveRouteRequirements } from '#lib/stores/panel.svelte';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import Sidebar from './Sidebar.svelte';
@@ -61,5 +61,33 @@ describe('Sidebar Active Plugins Skeleton', () => {
 
 		panelStore.pluginLoading = { ...panelStore.pluginLoading, 'nginx-proxy': false };
 		expect(panelStore.isPluginDataLoading('nginx-proxy')).toBe(false);
+	});
+
+	it('maps routes strictly to only their required lazy sections and plugin sidecar', () => {
+		const term = resolveRouteRequirements('/terminal');
+		expect(term.sections).toEqual(['summary', 'plugins']);
+		expect(term.pluginId).toBeUndefined();
+
+		const cron = resolveRouteRequirements('/cron');
+		expect(cron.sections).toEqual(['summary', 'plugins', 'cron']);
+		expect(cron.sections).not.toContain('fleet');
+		expect(cron.sections).not.toContain('users');
+
+		const mail = resolveRouteRequirements('/plugins/mail-suite/mailboxes');
+		expect(mail.sections).toEqual(['summary', 'plugins']);
+		expect(mail.pluginId).toBe('mail-suite');
+		expect(mail.includeAllActivePlugins).toBeUndefined();
+
+		const dash = resolveRouteRequirements('/');
+		expect(dash.sections).toContain('summary');
+		expect(dash.sections).toContain('plugins');
+		expect(dash.sections).not.toContain('cron');
+		expect(dash.sections).not.toContain('fleet');
+		expect(dash.sections).not.toContain('users');
+		expect(dash.includeAllActivePlugins).toBeUndefined();
+
+		const sec = resolveRouteRequirements('/security');
+		expect(sec.sections).toContain('security');
+		expect(sec.includeAllActivePlugins).toBe(true);
 	});
 });

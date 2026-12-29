@@ -7,9 +7,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 ## [Unreleased]
 
 ### Changed
-- **Progressive Per-Fetch Skeleton Loaders (`web/`)**:
-  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` yang sebelumnya menunggu 3 gelombang `Promise.all` berantai (19 core API + 8 plugin sidecar + remote fleet agents) menjadi hidrasi paralel per-endpoint (`sectionLoading` untuk 14 domain & `pluginLoading[pluginId]` per sidecar di `panel.svelte.ts`).
-  - Setiap bagian UI kini me-render datanya segera begitu fetch-nya sendiri selesai tanpa diblokir sidecar lambat atau node fleet remote: Hero Host Bar, Security Posture, OS Updates, Active Plugin Widgets (dengan skeleton nilai per-sidecar), Core Footprint, Recent Activity, `PluginShell` (otomatis untuk seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
+- **Route-Aware Lazy On-Demand Fetching & Progressive Per-Fetch Skeleton Loaders (`web/`)**:
+  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` dan eager boot hydration (~25–35 request sekaligus) menjadi **Route-Aware Lazy On-Demand Fetching** (`ensureRouteData`, `ensureSection`, `ensurePluginData`, `resolveRouteRequirements` di `panel.svelte.ts`) lengkap dengan **TTL cache 30 detik**, **in-flight deduplication**, serta **stale-while-revalidate** (skeleton hanya tampil pada load pertama tiap domain/plugin).
+  - Kini membuka `/terminal` atau `/files` hanya memanggil 2 endpoint (`summary`, `plugins`), membuka halaman plugin seperti `/plugins/mail-suite` hanya memanggil 1 sidecar tersebut (7 sidecar lainnya tidak disentuh), dan membuka `/` tidak lagi menembak `/cron`, `/users`, `/fleet`, `/webhooks`, `/alerts`, `/hosting`, maupun seluruh 8 sidecar di belakang layar.
+  - Setiap bagian UI me-render datanya segera begitu fetch-nya sendiri selesai: Hero Host Bar, Security Posture, OS Security Patches, Active Plugin Widgets, Core Footprint, Recent Activity, `PluginShell` (seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
+- **Fast Dev Loop & Disk Hygiene (`AGENTS.md`, `scripts/demo-docker.sh`)**:
+  - Memperbarui `demo-docker.sh` dari `--keep-storage 4GB` (deprecated) ke `--reserved-space 4GB` dan mendokumentasikan aturan fast-build & disk hygiene di `AGENTS.md`.
 
 ### Fixed
 - **Plugin Marketplace Card Overflow (`web/src/routes/plugins/+page.svelte`)**: Menambahkan `min-w-0 flex-1` pada container judul plugin & `shrink-0` pada badge status (`Available` / `Active`) agar badge tidak lagi keluar dari batas kanan kartu pada judul panjang seperti *Hosting Accounts & Packages (WHM)*.
@@ -180,9 +183,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 - **All-In-One Showcase Node**: Menambahkan node demo ke-4 (`allinone-jkt-04.vpanel.dev`) dengan seluruh 8 plugin terpasang & aktif.
 
 ### Changed
-- **Progressive Per-Fetch Skeleton Loaders (`web/`)**:
-  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` yang sebelumnya menunggu 3 gelombang `Promise.all` berantai (19 core API + 8 plugin sidecar + remote fleet agents) menjadi hidrasi paralel per-endpoint (`sectionLoading` untuk 14 domain & `pluginLoading[pluginId]` per sidecar di `panel.svelte.ts`).
-  - Setiap bagian UI kini me-render datanya segera begitu fetch-nya sendiri selesai tanpa diblokir sidecar lambat atau node fleet remote: Hero Host Bar, Security Posture, OS Updates, Active Plugin Widgets (dengan skeleton nilai per-sidecar), Core Footprint, Recent Activity, `PluginShell` (otomatis untuk seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
+- **Route-Aware Lazy On-Demand Fetching & Progressive Per-Fetch Skeleton Loaders (`web/`)**:
+  - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` dan eager boot hydration (~25–35 request sekaligus) menjadi **Route-Aware Lazy On-Demand Fetching** (`ensureRouteData`, `ensureSection`, `ensurePluginData`, `resolveRouteRequirements` di `panel.svelte.ts`) lengkap dengan **TTL cache 30 detik**, **in-flight deduplication**, serta **stale-while-revalidate** (skeleton hanya tampil pada load pertama tiap domain/plugin).
+  - Kini membuka `/terminal` atau `/files` hanya memanggil 2 endpoint (`summary`, `plugins`), membuka halaman plugin seperti `/plugins/mail-suite` hanya memanggil 1 sidecar tersebut (7 sidecar lainnya tidak disentuh), dan membuka `/` tidak lagi menembak `/cron`, `/users`, `/fleet`, `/webhooks`, `/alerts`, `/hosting`, maupun seluruh 8 sidecar di belakang layar.
+  - Setiap bagian UI me-render datanya segera begitu fetch-nya sendiri selesai: Hero Host Bar, Security Posture, OS Security Patches, Active Plugin Widgets, Core Footprint, Recent Activity, `PluginShell` (seluruh 11 plugin), Marketplace (`/plugins`), Services/OS Updates (`/services`), Firewall (`/firewall`), Cron (`/cron`), Security (`/security`), Audit (`/audit`), dan Fleet Servers (`/servers`).
+- **Fast Dev Loop & Disk Hygiene (`AGENTS.md`, `scripts/demo-docker.sh`)**:
+  - Memperbarui `demo-docker.sh` dari `--keep-storage 4GB` (deprecated) ke `--reserved-space 4GB` dan mendokumentasikan aturan fast-build & disk hygiene di `AGENTS.md`.
 
 ### Fixed
 - Membungkus `.vp-input`, `.vp-btn`, dan `.vp-card` ke dalam `@layer components` agar utility Tailwind v4 (`pl-9`, `p-1.5`, dll) tidak tertimpa dan ikon pencarian tidak bertumpuk dengan teks.

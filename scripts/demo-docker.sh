@@ -86,7 +86,9 @@ cmd_up() {
   docker compose -f "$COMPOSE_FILE" up -d --build
   # Prevent BuildKit cache & dangling images from bloating host disk across rebuilds
   docker image prune -f >/dev/null 2>&1 || true
-  docker builder prune --keep-storage 4GB -f >/dev/null 2>&1 || true
+  docker builder prune --reserved-space 4GB -f >/dev/null 2>&1 \
+    || docker builder prune --keep-storage 4GB -f >/dev/null 2>&1 \
+    || true
   wait_healthy
   echo ">>> Mendaftarkan 2 headless agent (sg-edge & eu-db) ke Control Plane..."
   register_demo_agents
