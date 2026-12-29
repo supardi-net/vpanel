@@ -1,6 +1,7 @@
 # vPanel
 
 [![CI](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/ci.yml)
+[![Security Scan](https://github.com/supardi-net/vpanel/actions/workflows/security.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/security.yml)
 [![Release](https://github.com/supardi-net/vpanel/actions/workflows/release.yml/badge.svg)](https://github.com/supardi-net/vpanel/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

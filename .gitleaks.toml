@@ -1,0 +1,21 @@
+title = "vPanel Gitleaks Secret Scan Config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented local Docker sandbox placeholders, RFC 6238 test vectors, and standalone UI mock fixtures"
+paths = [
+  '''^web/src/lib/api/mock-data\.ts$''',
+  '''^Cargo\.lock$''',
+]
+regexes = [
+  '''sandbox-(sg|eu|us)-token-2026''',
+  '''vpanel-sandbox''',
+  '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
+  '''change-me-to-a-strong-password''',
+  '''replace-with-64-char-random-token''',
+  '''whsec_super_secret_key''',
+  '''whsec_0123456789abcdef''',
+  '''super-secret-node-token''',
+]
