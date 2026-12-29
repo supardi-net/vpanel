@@ -23,6 +23,8 @@ export type PluginIconKey =
 	| 'network'
 	| 'archive'
 	| 'zap'
+	| 'layers'
+	| 'users'
 	| 'shield-alert';
 
 export interface PluginPermissions {
@@ -764,6 +766,105 @@ export interface SecurityAuditCheck {
 	autoFixable?: boolean;
 }
 
+export interface MariaDbDatabase {
+	id: string;
+	name: string;
+	charset: string;
+	sizeMb: number;
+	tablesCount: number;
+	assignedUser: string;
+	lastBackup: string;
+}
+
+export interface MariaDbUser {
+	id: string;
+	username: string;
+	host: '127.0.0.1' | 'localhost' | '%';
+	database: string;
+	privileges: 'app-crud' | 'read-only' | 'full-owner';
+}
+
+export interface MariaDbData {
+	version: string;
+	bindLocalhostOnly: boolean;
+	requireTls: boolean;
+	innodbBufferPoolMb: number;
+	preset: 'wp-shared' | 'woocommerce' | 'dedicated-db';
+	databases: MariaDbDatabase[];
+	users: MariaDbUser[];
+	slowQueries: Array<{ id: string; timestamp: string; durationSec: number; db: string; sql: string }>;
+}
+
+export interface PhpWpSite {
+	id: string;
+	domain: string;
+	type: 'wordpress' | 'laravel' | 'php-custom';
+	phpVersion: '8.2' | '8.3' | '8.4';
+	wpVersion?: string;
+	databaseName: string;
+	cacheMode: 'lscache' | 'fastcgi-cache' | 'off';
+	sslEnabled: boolean;
+	hardened: {
+		xmlRpcDisabled: boolean;
+		fileEditDisabled: boolean;
+		blockPhpInUploads: boolean;
+		autoSecurityUpdates: boolean;
+	};
+	stagingDomain?: string;
+	status: 'active' | 'maintenance';
+}
+
+export interface PhpRuntimeVersion {
+	version: '8.2' | '8.3' | '8.4';
+	installed: boolean;
+	memoryLimitMb: number;
+	uploadMaxMb: number;
+	opcacheEnabled: boolean;
+	extensions: string[];
+	activePools: number;
+}
+
+export interface PhpWordPressData {
+	sites: PhpWpSite[];
+	runtimes: PhpRuntimeVersion[];
+}
+
+export interface HostingPackage {
+	id: string;
+	name: string;
+	diskQuotaGb: number;
+	bandwidthGb: number;
+	maxDomains: number;
+	maxDatabases: number;
+	maxMailboxes: number;
+	cpuCoresLimit: number;
+	ramLimitGb: number;
+}
+
+export interface HostingTenant {
+	id: string;
+	username: string;
+	ownerEmail: string;
+	primaryDomain: string;
+	packageId: string;
+	diskUsedGb: number;
+	bandwidthUsedGb: number;
+	domainsCount: number;
+	databasesCount: number;
+	mailboxesCount: number;
+	status: 'active' | 'suspended';
+	isolatedCgroup: boolean;
+	createdAt: string;
+}
+
+export interface HostingTenantsData {
+	packages: HostingPackage[];
+	tenants: HostingTenant[];
+	cgroupIsolationDefault: boolean;
+	billingWebhookUrl: string;
+	provisioningApiKeyPrefix: string;
+}
+
 export interface ServerNodeState {
 	id: string;
 	name: string;
@@ -782,6 +883,9 @@ export interface ServerNodeState {
 	backup: S3BackupData;
 	redis: RedisData;
 	fail2ban: Fail2BanData;
+	mariadb: MariaDbData;
+	phpWp: PhpWordPressData;
+	hosting: HostingTenantsData;
 	services: SystemService[];
 	files: FileEntry[];
 	cronJobs: CronJob[];

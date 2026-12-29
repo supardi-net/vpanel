@@ -18,6 +18,9 @@ import type {
 	FileEntry,
 	FirewallRule,
 	HostSecurityConfig,
+	HostingPackage,
+	HostingTenant,
+	HostingTenantsData,
 	LiveMetrics,
 	MailAlias,
 	MailAntiSpamConfig,
@@ -25,6 +28,9 @@ import type {
 	MailMailbox,
 	MailServerData,
 	MailSmtpConfig,
+	MariaDbData,
+	MariaDbDatabase,
+	MariaDbUser,
 	NginxData,
 	NginxGlobalSecurity,
 	NginxSite,
@@ -38,6 +44,9 @@ import type {
 	PgHbaRule,
 	PgRole,
 	PgTuningConfig,
+	PhpRuntimeVersion,
+	PhpWordPressData,
+	PhpWpSite,
 	PluginManifest,
 	PostgresData,
 	PowerDnsConfig,
@@ -54,7 +63,7 @@ import type {
 } from '#lib/api/types';
 import { toastStore } from './toast.svelte';
 
-const STORAGE_KEY = 'vpanel:mock-state:v12';
+const STORAGE_KEY = 'vpanel:mock-state:v13';
 
 function nowHHMM(): string {
 	const d = new Date();
@@ -132,6 +141,9 @@ class PanelStore {
 	backup = $derived<S3BackupData>(this.activeServer.backup);
 	redis = $derived<RedisData>(this.activeServer.redis);
 	fail2ban = $derived<Fail2BanData>(this.activeServer.fail2ban);
+	mariadb = $derived<MariaDbData>(this.activeServer.mariadb);
+	phpWp = $derived<PhpWordPressData>(this.activeServer.phpWp);
+	hosting = $derived<HostingTenantsData>(this.activeServer.hosting);
 	services = $derived<SystemService[]>(this.activeServer.services);
 	files = $derived<FileEntry[]>(this.activeServer.files);
 	cronJobs = $derived<CronJob[]>(this.activeServer.cronJobs);
@@ -395,6 +407,44 @@ class PanelStore {
 				fixLabel: 'Sign All Zones',
 				fixHref: '/plugins/powerdns/dnssec',
 				autoFixable: srv.powerdns.zones.length > 0
+			});
+		}
+
+		if (isPluginActive('mariadb-db')) {
+			checks.push({
+				id: 'plugin-mariadb',
+				category: 'plugins',
+				standard: 'CIS MySQL / MariaDB',
+				title: 'MariaDB Localhost-Only & Enforce TLS',
+				description:
+					'Locks port 3306 to 127.0.0.1 and enforces TLS encryption for all MariaDB client connections.',
+				severity: 'critical',
+				passed: srv.mariadb.bindLocalhostOnly && srv.mariadb.requireTls,
+				fixLabel: 'Lock MariaDB to 127.0.0.1',
+				fixHref: '/plugins/mariadb-db/tuning',
+				autoFixable: true
+			});
+		}
+
+		if (isPluginActive('php-wordpress')) {
+			const allHardened = srv.phpWp.sites.every(
+				(s) =>
+					s.hardened.xmlRpcDisabled &&
+					s.hardened.fileEditDisabled &&
+					s.hardened.blockPhpInUploads
+			);
+			checks.push({
+				id: 'plugin-wordpress',
+				category: 'plugins',
+				standard: 'WordPress Hardening Guide',
+				title: 'WordPress Sites Hardened (XML-RPC & Uploads Execution Blocked)',
+				description:
+					'Disables XML-RPC brute-force vectors, blocks PHP execution inside /wp-content/uploads, and disables theme file editor.',
+				severity: 'high',
+				passed: allHardened,
+				fixLabel: 'Harden All WP Sites',
+				fixHref: '/plugins/php-wordpress',
+				autoFixable: true
 			});
 		}
 
@@ -2622,6 +2672,28 @@ class PanelStore {
 				this.persist();
 				toastStore.push('DNSSEC enabled for all zones', { tone: 'ok' });
 				return;
+			case 'plugin-mariadb':
+				this.updateMariaDbConfig({ bindLocalhostOnly: true, requireTls: true });
+				return;
+			case 'plugin-wordpress':
+				this.updateActive((srv) => ({
+					...srv,
+					phpWp: {
+						...srv.phpWp,
+						sites: srv.phpWp.sites.map((s) => ({
+							...s,
+							hardened: {
+								xmlRpcDisabled: true,
+								fileEditDisabled: true,
+								blockPhpInUploads: true,
+								autoSecurityUpdates: true
+							}
+						}))
+					}
+				}));
+				this.persist();
+				toastStore.push('All WordPress sites hardened', { tone: 'ok' });
+				return;
 		}
 	}
 
@@ -2689,6 +2761,23 @@ class PanelStore {
 				jails: srv.fail2ban.jails.map((j) =>
 					j.name === 'sshd' ? { ...j, enabled: true } : j
 				)
+			},
+			mariadb: {
+				...srv.mariadb,
+				bindLocalhostOnly: true,
+				requireTls: true
+			},
+			phpWp: {
+				...srv.phpWp,
+				sites: srv.phpWp.sites.map((s) => ({
+					...s,
+					hardened: {
+						xmlRpcDisabled: true,
+						fileEditDisabled: true,
+						blockPhpInUploads: true,
+						autoSecurityUpdates: true
+					}
+				}))
 			}
 		}));
 		this.logActivity(
@@ -2702,6 +2791,315 @@ class PanelStore {
 			description: `Hardened ${fixable.length} control(s). New score: ${this.securityAudit.score}/100 (Grade ${this.securityAudit.grade}).`,
 			tone: 'ok'
 		});
+	}
+
+	// ==================== MARIADB / MYSQL STUDIO ====================
+
+	addMariaDbDatabase(input: { name: string; username: string; charset?: string }) {
+		const clean = input.name.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		const userClean = (input.username.trim() || `${clean}_usr`).toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		if (!clean) return;
+		if (this.mariadb.databases.some((d) => d.name === clean)) {
+			toastStore.push('Database already exists', { description: clean, tone: 'warn' });
+			return;
+		}
+		const db: MariaDbDatabase = {
+			id: `mdb-${Date.now()}`,
+			name: clean,
+			charset: input.charset || 'utf8mb4_unicode_ci',
+			sizeMb: 2,
+			tablesCount: 0,
+			assignedUser: userClean,
+			lastBackup: 'Never'
+		};
+		const user: MariaDbUser = {
+			id: `mdu-${Date.now()}`,
+			username: userClean,
+			host: '127.0.0.1',
+			database: clean,
+			privileges: 'app-crud'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: {
+				...srv.mariadb,
+				databases: [db, ...srv.mariadb.databases],
+				users: [user, ...srv.mariadb.users]
+			}
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Created MariaDB database "${clean}" & user "${userClean}"`, 'ok');
+		this.persist();
+		toastStore.push(`MariaDB database ${clean} created`, {
+			description: `Least-privilege user ${userClean}@127.0.0.1 provisioned.`,
+			tone: 'ok'
+		});
+	}
+
+	removeMariaDbDatabase(id: string) {
+		const target = this.mariadb.databases.find((d) => d.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: {
+				...srv.mariadb,
+				databases: srv.mariadb.databases.filter((d) => d.id !== id)
+			}
+		}));
+		this.persist();
+		toastStore.push(`Dropped MariaDB database ${target.name}`, { tone: 'warn' });
+	}
+
+	dumpMariaDbDatabase(id: string) {
+		const target = this.mariadb.databases.find((d) => d.id === id);
+		if (!target) return;
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: {
+				...srv.mariadb,
+				databases: srv.mariadb.databases.map((d) =>
+					d.id === id ? { ...d, lastBackup: `Today, ${nowHHMM()}` } : d
+				)
+			}
+		}));
+		this.persist();
+		toastStore.push(`SQL dump created for ${target.name}`, {
+			description: `${target.name}_${nowFull().replace(/[- :]/g, '').slice(0, 12)}.sql.gz`,
+			tone: 'ok'
+		});
+	}
+
+	addMariaDbUser(input: Omit<MariaDbUser, 'id'>) {
+		const clean = input.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		if (!clean) return;
+		const user: MariaDbUser = { ...input, id: `mdu-${Date.now()}`, username: clean };
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: { ...srv.mariadb, users: [user, ...srv.mariadb.users] }
+		}));
+		this.persist();
+		toastStore.push(`MariaDB user ${clean}@${input.host} created`, { tone: 'ok' });
+	}
+
+	removeMariaDbUser(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: { ...srv.mariadb, users: srv.mariadb.users.filter((u) => u.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('MariaDB user dropped', { tone: 'info' });
+	}
+
+	updateMariaDbConfig(
+		patch: Partial<Pick<MariaDbData, 'bindLocalhostOnly' | 'requireTls' | 'innodbBufferPoolMb' | 'preset'>>
+	) {
+		this.updateActive((srv) => ({
+			...srv,
+			mariadb: { ...srv.mariadb, ...patch }
+		}));
+		this.logActivity(this.activeServerId, 'plugin', 'Updated MariaDB InnoDB & security configuration', 'ok');
+		this.persist();
+		toastStore.push('MariaDB configuration applied', { tone: 'ok' });
+	}
+
+	// ==================== PHP & WORDPRESS TOOLKIT ====================
+
+	installPhpWpSite(input: {
+		domain: string;
+		type: PhpWpSite['type'];
+		phpVersion: PhpWpSite['phpVersion'];
+		cacheMode: PhpWpSite['cacheMode'];
+	}) {
+		const clean = input.domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+		if (!clean) return;
+		const dbName = `wp_${clean.replace(/[^a-z0-9]/g, '_').slice(0, 18)}`;
+		const site: PhpWpSite = {
+			id: `wps-${Date.now()}`,
+			domain: clean,
+			type: input.type,
+			phpVersion: input.phpVersion,
+			wpVersion: input.type === 'wordpress' ? '6.7.1' : undefined,
+			databaseName: dbName,
+			cacheMode: input.cacheMode,
+			sslEnabled: true,
+			hardened: {
+				xmlRpcDisabled: true,
+				fileEditDisabled: true,
+				blockPhpInUploads: true,
+				autoSecurityUpdates: true
+			},
+			status: 'active'
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			phpWp: { ...srv.phpWp, sites: [site, ...srv.phpWp.sites] }
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`Installed ${input.type === 'wordpress' ? 'WordPress 6.7' : input.type} on ${clean} (PHP ${input.phpVersion})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`${clean} deployed with PHP ${input.phpVersion}`, {
+			description: `Auto-SSL, ${input.cacheMode}, and WP hardening enabled.`,
+			tone: 'ok'
+		});
+		return site;
+	}
+
+	updatePhpWpSite(id: string, patch: Partial<PhpWpSite>) {
+		this.updateActive((srv) => ({
+			...srv,
+			phpWp: {
+				...srv.phpWp,
+				sites: srv.phpWp.sites.map((s) => (s.id === id ? { ...s, ...patch } : s))
+			}
+		}));
+		this.persist();
+		toastStore.push('Site PHP/WordPress settings updated', { tone: 'ok' });
+	}
+
+	createWpStaging(siteId: string) {
+		const target = this.phpWp.sites.find((s) => s.id === siteId);
+		if (!target) return;
+		const stagingDomain = `staging.${target.domain}`;
+		this.updateActive((srv) => ({
+			...srv,
+			phpWp: {
+				...srv.phpWp,
+				sites: srv.phpWp.sites.map((s) => (s.id === siteId ? { ...s, stagingDomain } : s))
+			}
+		}));
+		this.logActivity(this.activeServerId, 'plugin', `Cloned ${target.domain} → ${stagingDomain}`, 'ok');
+		this.persist();
+		toastStore.push(`Staging ready at ${stagingDomain}`, {
+			description: 'Database & files cloned with isolated PHP-FPM pool.',
+			tone: 'ok'
+		});
+	}
+
+	pushWpStagingToProd(siteId: string) {
+		const target = this.phpWp.sites.find((s) => s.id === siteId);
+		if (!target || !target.stagingDomain) return;
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`Pushed staging ${target.stagingDomain} → production ${target.domain}`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Pushed ${target.stagingDomain} → ${target.domain}`, {
+			description: 'Pre-push snapshot saved & cache flushed.',
+			tone: 'ok'
+		});
+	}
+
+	removePhpWpSite(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			phpWp: { ...srv.phpWp, sites: srv.phpWp.sites.filter((s) => s.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('PHP/WordPress site removed', { tone: 'warn' });
+	}
+
+	updatePhpRuntime(version: PhpRuntimeVersion['version'], patch: Partial<PhpRuntimeVersion>) {
+		this.updateActive((srv) => ({
+			...srv,
+			phpWp: {
+				...srv.phpWp,
+				runtimes: srv.phpWp.runtimes.map((r) => (r.version === version ? { ...r, ...patch } : r))
+			}
+		}));
+		this.persist();
+		toastStore.push(`PHP ${version}-FPM pool configuration saved`, { tone: 'ok' });
+	}
+
+	// ==================== MULTI-TENANT HOSTING ACCOUNTS & PACKAGES (WHM) ====================
+
+	addHostingTenant(input: {
+		username: string;
+		ownerEmail: string;
+		primaryDomain: string;
+		packageId: string;
+	}) {
+		const cleanUser = input.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+		const cleanDomain = input.primaryDomain.trim().toLowerCase();
+		if (!cleanUser || !cleanDomain) return;
+		const tenant: HostingTenant = {
+			id: `ten-${Date.now()}`,
+			username: cleanUser,
+			ownerEmail: input.ownerEmail.trim() || `admin@${cleanDomain}`,
+			primaryDomain: cleanDomain,
+			packageId: input.packageId,
+			diskUsedGb: 0.1,
+			bandwidthUsedGb: 0,
+			domainsCount: 1,
+			databasesCount: 0,
+			mailboxesCount: 0,
+			status: 'active',
+			isolatedCgroup: this.hosting.cgroupIsolationDefault,
+			createdAt: nowFull().slice(0, 10)
+		};
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, tenants: [tenant, ...srv.hosting.tenants] }
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`Provisioned isolated hosting account "${cleanUser}" (${cleanDomain})`,
+			'ok'
+		);
+		this.persist();
+		toastStore.push(`Hosting account ${cleanUser} created`, {
+			description: `Home /home/${cleanUser} & cgroups v2 limits applied.`,
+			tone: 'ok'
+		});
+	}
+
+	toggleHostingTenantStatus(id: string) {
+		const target = this.hosting.tenants.find((t) => t.id === id);
+		if (!target) return;
+		const nextStatus = target.status === 'active' ? 'suspended' : 'active';
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: {
+				...srv.hosting,
+				tenants: srv.hosting.tenants.map((t) => (t.id === id ? { ...t, status: nextStatus } : t))
+			}
+		}));
+		this.logActivity(
+			this.activeServerId,
+			'plugin',
+			`${nextStatus === 'suspended' ? 'Suspended' : 'Unsuspended'} hosting account "${target.username}"`,
+			nextStatus === 'suspended' ? 'warn' : 'ok'
+		);
+		this.persist();
+		toastStore.push(
+			`Account ${target.username} ${nextStatus === 'suspended' ? 'suspended' : 'reactivated'}`,
+			{ tone: nextStatus === 'suspended' ? 'warn' : 'ok' }
+		);
+	}
+
+	removeHostingTenant(id: string) {
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, tenants: srv.hosting.tenants.filter((t) => t.id !== id) }
+		}));
+		this.persist();
+		toastStore.push('Hosting account terminated', { tone: 'warn' });
+	}
+
+	addHostingPackage(pkg: Omit<HostingPackage, 'id'>) {
+		if (!pkg.name.trim()) return;
+		const next: HostingPackage = { ...pkg, id: `pkg-${Date.now()}` };
+		this.updateActive((srv) => ({
+			...srv,
+			hosting: { ...srv.hosting, packages: [...srv.hosting.packages, next] }
+		}));
+		this.persist();
+		toastStore.push(`Hosting package "${pkg.name}" created`, { tone: 'ok' });
 	}
 
 	// ==================== ENTERPRISE AUTH, SESSIONS, TOKENS, OS UPDATES & ALERTS ====================

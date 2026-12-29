@@ -28,7 +28,7 @@ Tujuan: Menyelesaikan antarmuka pengguna modern, responsif, dan terstruktur penu
 - [x] App Shell: Sidebar dinamis (Core + Installed Plugins), Topbar + Quick Theme Toggle, Mobile Drawer, Toast Region
 - [x] **Dashboard & System Monitor**: Grafik sparkline real-time CPU, RAM, Disk, Network + Dynamic Plugin Widgets
 - [x] **Plugin Marketplace & Manager**: Katalog plugin resmi/komunitas, kategori, detail ukuran binary & permissions, progres install/download, enable/disable, update, uninstall
-- [x] **Dynamic Plugin Host (`/plugins/[id]`) & 8/8 Enterprise Plugin Workspaces**: Dedicated enterprise UI dengan sub-navigasi kiri, drill-down per resource, dan safe security defaults untuk seluruh 8 plugin (Mail Server, Nginx Proxy, PostgreSQL Studio, Docker & Compose, PowerDNS Authoritative, S3/R2 Cloud Backup, Redis In-Memory Cache, Fail2Ban Intrusion Shield)
+- [x] **Dynamic Plugin Host (`/plugins/[id]`) & 11/11 Enterprise Plugin Workspaces**: Dedicated enterprise UI dengan sub-navigasi kiri, drill-down per resource, dan safe security defaults untuk seluruh 11 plugin (Mail Server + Webmail SSO, Nginx Proxy, PostgreSQL Studio, MariaDB/MySQL Studio, PHP & WordPress Toolkit, Multi-Tenant Hosting/WHM, Docker & Compose + Trivy CVE, PowerDNS Authoritative, S3/R2 Cloud Backup, Redis In-Memory Cache, Fail2Ban Intrusion Shield)
 - [x] **Web Terminal**: Simulasi shell interaktif dengan command history & integrasi live state
 - [x] **Services Manager**: Manajemen unit `systemd`, filter status, aksi start/stop/restart, modal view logs
 - [x] **File Manager**: Breadcrumb navigasi path, tabel file responsif, preview/editor modal, buat folder/file baru

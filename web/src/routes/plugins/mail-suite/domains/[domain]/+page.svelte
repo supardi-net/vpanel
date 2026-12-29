@@ -10,6 +10,7 @@
 		ArrowLeft,
 		CheckCircle2,
 		Copy,
+		ExternalLink,
 		Forward,
 		KeyRound,
 		Mail,
@@ -28,6 +29,8 @@
 	);
 
 	let activeTab = $state<'mailboxes' | 'aliases' | 'dns' | 'policy'>('mailboxes');
+	let webmailAddress = $state<string | null>(null);
+	let webmailEngine = $state<'snappymail' | 'roundcube'>('snappymail');
 
 	$effect(() => {
 		const tabQuery = page.url.searchParams.get('tab');
@@ -314,6 +317,14 @@
 									</td>
 									<td>
 										<div class="flex items-center justify-end gap-1">
+											<button
+												type="button"
+												class="vp-btn vp-btn-primary px-2 py-1 text-xs"
+												onclick={() => (webmailAddress = mb.address)}
+											>
+												<ExternalLink size={12} />
+												Webmail
+											</button>
 											<button
 												type="button"
 												class="vp-btn vp-btn-secondary px-2 py-1 text-xs"
@@ -755,6 +766,71 @@
 				onclick={() => (clientSetupEmail = null)}
 			>
 				Done
+			</button>
+		{/snippet}
+	</Modal>
+
+	<!-- Webmail SSO Launch Modal (SnappyMail / Roundcube) -->
+	<Modal
+		open={webmailAddress !== null}
+		title={webmailAddress ? `Open Webmail — ${webmailAddress}` : 'Open Webmail'}
+		subtitle="Auto-authenticated IMAP/SMTP Webmail SSO — zero separate password typing."
+		onclose={() => (webmailAddress = null)}
+	>
+		{#if webmailAddress}
+			<div class="space-y-4 text-xs">
+				<div class="grid gap-3 sm:grid-cols-2">
+					<button
+						type="button"
+						class="rounded-xl border p-3.5 text-left transition-colors"
+						style={webmailEngine === 'snappymail'
+							? 'border-color: var(--accent-border); background: var(--accent-soft);'
+							: 'border-color: var(--border-subtle); background: var(--bg-surface-subtle);'}
+						onclick={() => (webmailEngine = 'snappymail')}
+					>
+						<p class="font-semibold">SnappyMail (Recommended)</p>
+						<p class="mt-1 text-[11px]" style="color: var(--text-secondary);">
+							Ultra-fast, modern inbox UI with tiny RAM footprint (~8 MB).
+						</p>
+					</button>
+					<button
+						type="button"
+						class="rounded-xl border p-3.5 text-left transition-colors"
+						style={webmailEngine === 'roundcube'
+							? 'border-color: var(--accent-border); background: var(--accent-soft);'
+							: 'border-color: var(--border-subtle); background: var(--bg-surface-subtle);'}
+						onclick={() => (webmailEngine = 'roundcube')}
+					>
+						<p class="font-semibold">Roundcube Webmail</p>
+						<p class="mt-1 text-[11px]" style="color: var(--text-secondary);">
+							Classic cPanel-familiar webmail with ManageSieve filter editor.
+						</p>
+					</button>
+				</div>
+				<div class="vp-card-subtle p-3 font-mono text-[11px]" style="color: var(--text-secondary);">
+					SSO URL: https://webmail.{mailDomain.domain}/?sso_user={encodeURIComponent(webmailAddress)}&amp;client={webmailEngine}
+				</div>
+			</div>
+		{/if}
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (webmailAddress = null)}>
+				Cancel
+			</button>
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary"
+				onclick={() => {
+					const target = webmailAddress ?? '';
+					const engine = webmailEngine === 'snappymail' ? 'SnappyMail' : 'Roundcube';
+					webmailAddress = null;
+					toastStore.push(`Launched ${engine} SSO for ${target}`, {
+						description: 'Connected to Dovecot IMAP (993/TLS) via single-use token.',
+						tone: 'ok'
+					});
+				}}
+			>
+				<ExternalLink size={13} />
+				Launch Webmail
 			</button>
 		{/snippet}
 	</Modal>

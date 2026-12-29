@@ -19,10 +19,10 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		expect(panelStore.system.coreBinaryMb).toBeLessThan(15);
 		expect(panelStore.activePlugins.map((p) => p.id)).toEqual(['nginx-proxy']);
 
-		// Switch to All-In-One Showcase node (all 8 plugins installed & active)
+		// Switch to All-In-One Showcase node (all 11 plugins installed & active)
 		panelStore.selectServer('srv-full-04');
 		expect(panelStore.system.hostname).toBe('allinone-jkt-04.vpanel.dev');
-		expect(panelStore.activePlugins.length).toBe(8);
+		expect(panelStore.activePlugins.length).toBe(11);
 
 		// Switch to Singapore Mail & DNS node
 		panelStore.selectServer('srv-sgp-02');
@@ -165,5 +165,32 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 			events: ['server.offline']
 		});
 		expect(panelStore.alertChannels.some((c) => c.name === 'PagerDuty Webhook')).toBe(true);
+	});
+
+	it('provisions cPanel/CyberPanel hosting plugins: MariaDB, WordPress/PHP, and Multi-Tenant WHM accounts', () => {
+		panelStore.selectServer('srv-full-04');
+
+		panelStore.addMariaDbDatabase({ name: 'wp_demo', username: 'wp_demo_u' });
+		expect(panelStore.mariadb.databases.some((d) => d.name === 'wp_demo')).toBe(true);
+
+		const site = panelStore.installPhpWpSite({
+			domain: 'demo.brand.id',
+			type: 'wordpress',
+			phpVersion: '8.4',
+			cacheMode: 'lscache'
+		});
+		expect(site?.domain).toBe('demo.brand.id');
+		panelStore.createWpStaging(site!.id);
+		expect(panelStore.phpWp.sites.find((s) => s.id === site!.id)?.stagingDomain).toBe(
+			'staging.demo.brand.id'
+		);
+
+		panelStore.addHostingTenant({
+			username: 'agency_client',
+			ownerEmail: 'ops@client.id',
+			primaryDomain: 'client.id',
+			packageId: 'pkg-business'
+		});
+		expect(panelStore.hosting.tenants.some((t) => t.username === 'agency_client')).toBe(true);
 	});
 });

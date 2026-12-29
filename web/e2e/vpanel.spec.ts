@@ -56,10 +56,10 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page.getByRole('heading', { name: 'Singapore Mail & DNS' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Frankfurt DB Cluster' })).toBeVisible();
 
-		// Switch to All-In-One Showcase node and verify all 8 plugins appear in Sidebar
+		// Switch to All-In-One Showcase node and verify all 11 plugins appear in Sidebar
 		await page.getByLabel('Active server').selectOption('srv-full-04');
 		await expect(page.locator('header')).toContainText('allinone-jkt-04.vpanel.dev');
-		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (11)');
 
 		// Switch via sidebar server switcher to Singapore node (has Mail Server & DNS active)
 		await page.getByLabel('Active server').selectOption('srv-sgp-02');
@@ -251,7 +251,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		// Switch to All-In-One Showcase node where Nginx, PostgreSQL, and Docker are active
 		await page.getByLabel('Active server').selectOption('srv-full-04');
-		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (11)');
 
 		// 1. Nginx & Auto-SSL
 		await page.goto('/plugins/nginx-proxy');
@@ -308,9 +308,9 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.evaluate(() => localStorage.clear());
 		await page.reload();
 
-		// Switch to All-In-One Showcase node where all 8 plugins are active
+		// Switch to All-In-One Showcase node where all 11 plugins are active
 		await page.getByLabel('Active server').selectOption('srv-full-04');
-		await expect(page.locator('aside')).toContainText('Active Plugins (8)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (11)');
 
 		// 1. PowerDNS Authoritative: add zone -> auto drill-down -> add A record -> check DNSSEC
 		await page.goto('/plugins/powerdns');
@@ -545,6 +545,69 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.goto('/cron');
 		await page.getByRole('button', { name: /Output SSL Certificate/i }).click();
 		await expect(page.locator('dialog[open]')).toContainText('Exit code: 0');
+
+		expect(errors).toEqual([]);
+	});
+
+	test('cPanel/CyberPanel hosting ecosystem plugins: MariaDB, PHP/WordPress, Multi-Tenant WHM & Webmail SSO', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+		});
+
+		await page.goto('/');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.locator('aside')).toContainText('Active Plugins (11)');
+
+		// 1. MariaDB / MySQL Studio + Adminer SSO
+		await page.goto('/plugins/mariadb-db');
+		await page.getByRole('button', { name: /Create Database/i }).click();
+		const mdbDialog = page.locator('dialog[open]');
+		await mdbDialog.getByPlaceholder('wp_store_prod').fill('wp_shop_e2e');
+		await mdbDialog.getByRole('button', { name: /Create Database/i }).click();
+		await expect(page.getByText('wp_shop_e2e', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: /Web DB Explorer/i }).first().click();
+		await expect(page.locator('dialog[open]')).toContainText('Zero-Exposure Ephemeral DB Explorer');
+		await page.locator('dialog[open]').getByRole('button', { name: /Launch Adminer SSO/i }).click();
+
+		// 2. PHP & WordPress Toolkit: 1-Click Install + Staging + PHP-FPM Runtimes
+		await page.goto('/plugins/php-wordpress');
+		await page.getByRole('button', { name: /Install WordPress/i }).click();
+		const wpDialog = page.locator('dialog[open]');
+		await wpDialog.getByPlaceholder('shop.mybrand.id').fill('wp-e2e.id');
+		await wpDialog.getByRole('button', { name: /Install Site/i }).click();
+		await expect(page.getByText('wp-e2e.id', { exact: true })).toBeVisible();
+		await page
+			.getByRole('navigation', { name: 'PHP and WordPress navigation' })
+			.getByRole('link', { name: /PHP-FPM Runtimes/i })
+			.click();
+		await expect(page.getByText('Multi-Version PHP-FPM Runtimes')).toBeVisible();
+
+		// 3. Multi-Tenant Hosting Accounts & Packages (WHM)
+		await page.goto('/plugins/hosting-tenants');
+		await page.getByRole('button', { name: /Create Hosting Account/i }).click();
+		const whmDialog = page.locator('dialog[open]');
+		await whmDialog.getByPlaceholder('client_studio').fill('e2e_client');
+		await whmDialog.getByLabel('Primary Domain').fill('e2eclient.id');
+		await whmDialog.getByRole('button', { name: /Provision Account/i }).click();
+		await expect(page.getByText('e2e_client', { exact: true })).toBeVisible();
+		await page
+			.getByRole('navigation', { name: 'Hosting Accounts navigation' })
+			.getByRole('link', { name: /WHMCS \/ Billing API/i })
+			.click();
+		await expect(page.getByText('WHMCS / FOSSBilling / Blesta Provisioning API')).toBeVisible();
+
+		// 4. Webmail SSO inside Mail Server
+		await page.goto('/plugins/mail-suite/domains/vpanel.dev');
+		await page.getByRole('button', { name: /^Webmail$/i }).first().click();
+		await expect(page.locator('dialog[open]')).toContainText('SnappyMail (Recommended)');
+		await page.locator('dialog[open]').getByRole('button', { name: /Launch Webmail/i }).click();
 
 		expect(errors).toEqual([]);
 	});

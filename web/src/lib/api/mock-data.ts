@@ -9,7 +9,9 @@ import type {
 	FileEntry,
 	FirewallRule,
 	HostSecurityConfig,
+	HostingTenantsData,
 	MailServerData,
+	MariaDbData,
 	MetricSample,
 	NginxData,
 	OsPackageUpdate,
@@ -17,6 +19,7 @@ import type {
 	PanelSettings,
 	PanelUser,
 	PersistedPanelState,
+	PhpWordPressData,
 	PluginManifest,
 	PostgresData,
 	PowerDnsData,
@@ -1055,6 +1058,171 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 				}
 			]
 		}
+	},
+	{
+		id: 'mariadb-db',
+		name: 'MariaDB / MySQL Studio',
+		shortName: 'MariaDB',
+		tagline: 'MariaDB 11.4 databases, least-privilege users, InnoDB tuning & Web DB Explorer.',
+		description:
+			'Production MySQL-compatible database engine ideal for WordPress, Laravel, and WooCommerce. Includes 1-click Adminer/phpMyAdmin SSO, InnoDB RAM presets, localhost-only TLS locking, and slow query inspection.',
+		version: '1.2.0',
+		latestVersion: '1.2.0',
+		sdkApi: 1,
+		uiBundleKb: 42,
+		author: 'vPanel Official',
+		verified: true,
+		category: 'database',
+		icon: 'database',
+		downloadSizeMb: 12.6,
+		installedSizeMb: 74.0,
+		memoryFootprintMb: 165,
+		status: 'available',
+		enabled: false,
+		progress: 0,
+		permissions: {
+			filesystem: ['/etc/mysql', '/var/lib/mysql'],
+			systemdUnits: ['mariadb.service'],
+			networkPorts: [3306],
+			osPackages: ['mariadb-server', 'mariadb-client'],
+			requireRootHelper: true
+		},
+		widget: {
+			title: 'MariaDB 11.4',
+			primaryValue: '3 DBs',
+			primaryLabel: '127.0.0.1 locked',
+			secondaryValue: '312 MB',
+			secondaryLabel: 'InnoDB pool active',
+			status: 'healthy'
+		},
+		workspace: {
+			summaryStats: [
+				{ label: 'Databases', value: '3', hint: 'utf8mb4_unicode_ci' },
+				{ label: 'InnoDB Pool', value: '1024 MB', hint: 'WordPress Balanced' },
+				{ label: 'Bind Policy', value: '127.0.0.1', hint: 'TLS enforced' },
+				{ label: 'Slow Queries', value: '2', hint: '> 1.0s threshold' }
+			],
+			resourceTitle: 'MariaDB Databases',
+			addLabel: 'Create Database',
+			addPlaceholder: 'wp_store',
+			addFieldKey: 'name',
+			columns: [
+				{ key: 'name', label: 'Database', mono: true },
+				{ key: 'size', label: 'Size' }
+			],
+			rows: [],
+			quickConfig: []
+		}
+	},
+	{
+		id: 'php-wordpress',
+		name: 'PHP & WordPress Toolkit',
+		shortName: 'PHP & WordPress',
+		tagline: 'Multi-PHP 8.2–8.4 FPM pools, 1-click WordPress installer, Staging & LSCache.',
+		description:
+			'Turn any VPS into a blazing-fast cPanel/CyberPanel-class WordPress & PHP host. Provision isolated PHP-FPM pools, auto-hardened WordPress installs, 1-click Staging clones, and WP-Admin SSO.',
+		version: '1.3.1',
+		latestVersion: '1.3.1',
+		sdkApi: 1,
+		uiBundleKb: 54,
+		author: 'vPanel Official',
+		verified: true,
+		category: 'web',
+		icon: 'layers',
+		downloadSizeMb: 16.2,
+		installedSizeMb: 92.0,
+		memoryFootprintMb: 140,
+		status: 'available',
+		enabled: false,
+		progress: 0,
+		permissions: {
+			filesystem: ['/etc/php', '/var/www/vhosts'],
+			systemdUnits: ['php8.3-fpm.service', 'php8.4-fpm.service'],
+			networkPorts: [],
+			osPackages: ['php8.3-fpm', 'php8.4-fpm', 'wp-cli'],
+			requireRootHelper: true
+		},
+		widget: {
+			title: 'PHP & WordPress',
+			primaryValue: '3 Sites',
+			primaryLabel: 'PHP 8.3 / 8.4 FPM',
+			secondaryValue: 'LSCache ON',
+			secondaryLabel: 'Hardened & SSL',
+			status: 'healthy'
+		},
+		workspace: {
+			summaryStats: [
+				{ label: 'Active Sites', value: '3', hint: 'WordPress + Laravel' },
+				{ label: 'PHP Runtimes', value: '8.2 · 8.3 · 8.4', hint: 'OPcache JIT' },
+				{ label: 'Page Cache', value: 'LSCache', hint: 'FastCGI / Redis' },
+				{ label: 'Staging Clones', value: '1', hint: '1-click push' }
+			],
+			resourceTitle: 'WordPress & PHP Sites',
+			addLabel: 'Install WordPress',
+			addPlaceholder: 'blog.example.com',
+			addFieldKey: 'domain',
+			columns: [
+				{ key: 'domain', label: 'Domain', mono: true },
+				{ key: 'php', label: 'PHP' }
+			],
+			rows: [],
+			quickConfig: []
+		}
+	},
+	{
+		id: 'hosting-tenants',
+		name: 'Hosting Accounts & Packages (WHM)',
+		shortName: 'Hosting / WHM',
+		tagline: 'Multi-tenant customer accounts, disk/cgroups quotas, & WHMCS/FOSSBilling API.',
+		description:
+			'Offer isolated shared or agency hosting like WHM/cPanel without bloated licensing. Define reusable Hosting Packages, enforce cgroups v2 CPU/RAM limits per client account, and connect billing webhooks.',
+		version: '1.0.4',
+		latestVersion: '1.0.4',
+		sdkApi: 1,
+		uiBundleKb: 44,
+		author: 'vPanel Official',
+		verified: true,
+		category: 'web',
+		icon: 'users',
+		downloadSizeMb: 5.4,
+		installedSizeMb: 18.0,
+		memoryFootprintMb: 22,
+		status: 'available',
+		enabled: false,
+		progress: 0,
+		permissions: {
+			filesystem: ['/home', '/etc/vpanel/tenants'],
+			systemdUnits: ['vpanel-tenantsd.service'],
+			networkPorts: [],
+			osPackages: ['quota'],
+			requireRootHelper: true
+		},
+		widget: {
+			title: 'Hosting Accounts',
+			primaryValue: '3 Tenants',
+			primaryLabel: 'cgroups v2 isolated',
+			secondaryValue: '3 Plans',
+			secondaryLabel: 'WHMCS API ready',
+			status: 'healthy'
+		},
+		workspace: {
+			summaryStats: [
+				{ label: 'Customer Accounts', value: '3', hint: 'All active' },
+				{ label: 'Packages / Plans', value: '3', hint: 'Starter · Biz · Agency' },
+				{ label: 'Isolation', value: 'cgroups v2', hint: 'Per-user CPU/RAM' },
+				{ label: 'Billing API', value: 'Ready', hint: 'WHMCS / FOSSBilling' }
+			],
+			resourceTitle: 'Hosting Tenants',
+			addLabel: 'Create Account',
+			addPlaceholder: 'client_acme',
+			addFieldKey: 'username',
+			columns: [
+				{ key: 'username', label: 'Account', mono: true },
+				{ key: 'domain', label: 'Domain', mono: true }
+			],
+			rows: [],
+			quickConfig: []
+		}
 	}
 ];
 
@@ -1654,6 +1822,255 @@ export const INITIAL_FIREWALL_RULES: FirewallRule[] = [
 		enabled: true
 	}
 ];
+
+export const INITIAL_MARIADB_DATA: MariaDbData = {
+	version: '11.4.4-MariaDB',
+	bindLocalhostOnly: true,
+	requireTls: true,
+	innodbBufferPoolMb: 1024,
+	preset: 'wp-shared',
+	databases: [
+		{
+			id: 'mdb-1',
+			name: 'wp_tokobagus',
+			charset: 'utf8mb4_unicode_ci',
+			sizeMb: 184,
+			tablesCount: 42,
+			assignedUser: 'wp_toko_usr',
+			lastBackup: 'Today, 02:00'
+		},
+		{
+			id: 'mdb-2',
+			name: 'wp_company_blog',
+			charset: 'utf8mb4_unicode_ci',
+			sizeMb: 68,
+			tablesCount: 24,
+			assignedUser: 'wp_blog_usr',
+			lastBackup: 'Today, 02:00'
+		},
+		{
+			id: 'mdb-3',
+			name: 'laravel_portal',
+			charset: 'utf8mb4_unicode_ci',
+			sizeMb: 60,
+			tablesCount: 31,
+			assignedUser: 'portal_app',
+			lastBackup: 'Today, 02:00'
+		}
+	],
+	users: [
+		{
+			id: 'mdu-1',
+			username: 'wp_toko_usr',
+			host: '127.0.0.1',
+			database: 'wp_tokobagus',
+			privileges: 'app-crud'
+		},
+		{
+			id: 'mdu-2',
+			username: 'wp_blog_usr',
+			host: '127.0.0.1',
+			database: 'wp_company_blog',
+			privileges: 'app-crud'
+		},
+		{
+			id: 'mdu-3',
+			username: 'portal_app',
+			host: '127.0.0.1',
+			database: 'laravel_portal',
+			privileges: 'full-owner'
+		}
+	],
+	slowQueries: [
+		{
+			id: 'msq-1',
+			timestamp: '11:38:12',
+			durationSec: 2.14,
+			db: 'wp_tokobagus',
+			sql: 'SELECT * FROM wp_postmeta WHERE meta_key LIKE "%_price%" ORDER BY post_id DESC'
+		},
+		{
+			id: 'msq-2',
+			timestamp: '10:52:04',
+			durationSec: 1.42,
+			db: 'laravel_portal',
+			sql: 'SELECT COUNT(*) FROM audit_events WHERE created_at >= NOW() - INTERVAL 30 DAY'
+		}
+	]
+};
+
+export const INITIAL_PHP_WORDPRESS_DATA: PhpWordPressData = {
+	sites: [
+		{
+			id: 'wps-1',
+			domain: 'tokobagus.id',
+			type: 'wordpress',
+			phpVersion: '8.3',
+			wpVersion: '6.7.1',
+			databaseName: 'wp_tokobagus',
+			cacheMode: 'lscache',
+			sslEnabled: true,
+			hardened: {
+				xmlRpcDisabled: true,
+				fileEditDisabled: true,
+				blockPhpInUploads: true,
+				autoSecurityUpdates: true
+			},
+			stagingDomain: 'staging.tokobagus.id',
+			status: 'active'
+		},
+		{
+			id: 'wps-2',
+			domain: 'blog.vpanel.dev',
+			type: 'wordpress',
+			phpVersion: '8.3',
+			wpVersion: '6.7.1',
+			databaseName: 'wp_company_blog',
+			cacheMode: 'fastcgi-cache',
+			sslEnabled: true,
+			hardened: {
+				xmlRpcDisabled: true,
+				fileEditDisabled: true,
+				blockPhpInUploads: true,
+				autoSecurityUpdates: true
+			},
+			status: 'active'
+		},
+		{
+			id: 'wps-3',
+			domain: 'portal.acme.id',
+			type: 'laravel',
+			phpVersion: '8.4',
+			databaseName: 'laravel_portal',
+			cacheMode: 'fastcgi-cache',
+			sslEnabled: true,
+			hardened: {
+				xmlRpcDisabled: true,
+				fileEditDisabled: true,
+				blockPhpInUploads: true,
+				autoSecurityUpdates: true
+			},
+			status: 'active'
+		}
+	],
+	runtimes: [
+		{
+			version: '8.4',
+			installed: true,
+			memoryLimitMb: 256,
+			uploadMaxMb: 128,
+			opcacheEnabled: true,
+			extensions: ['intl', 'mbstring', 'pdo_mysql', 'redis', 'gd', 'curl', 'zip'],
+			activePools: 1
+		},
+		{
+			version: '8.3',
+			installed: true,
+			memoryLimitMb: 256,
+			uploadMaxMb: 128,
+			opcacheEnabled: true,
+			extensions: ['intl', 'mbstring', 'pdo_mysql', 'redis', 'imagick', 'gd', 'bcmath', 'zip'],
+			activePools: 2
+		},
+		{
+			version: '8.2',
+			installed: true,
+			memoryLimitMb: 128,
+			uploadMaxMb: 64,
+			opcacheEnabled: true,
+			extensions: ['mbstring', 'pdo_mysql', 'gd', 'curl'],
+			activePools: 0
+		}
+	]
+};
+
+export const INITIAL_HOSTING_TENANTS_DATA: HostingTenantsData = {
+	packages: [
+		{
+			id: 'pkg-starter',
+			name: 'Starter Shared (5 GB)',
+			diskQuotaGb: 5,
+			bandwidthGb: 100,
+			maxDomains: 2,
+			maxDatabases: 3,
+			maxMailboxes: 5,
+			cpuCoresLimit: 1,
+			ramLimitGb: 1
+		},
+		{
+			id: 'pkg-business',
+			name: 'Business WP (25 GB)',
+			diskQuotaGb: 25,
+			bandwidthGb: 500,
+			maxDomains: 10,
+			maxDatabases: 15,
+			maxMailboxes: 25,
+			cpuCoresLimit: 2,
+			ramLimitGb: 2
+		},
+		{
+			id: 'pkg-agency',
+			name: 'Agency Pro (100 GB)',
+			diskQuotaGb: 100,
+			bandwidthGb: 2000,
+			maxDomains: 50,
+			maxDatabases: 100,
+			maxMailboxes: 150,
+			cpuCoresLimit: 4,
+			ramLimitGb: 4
+		}
+	],
+	tenants: [
+		{
+			id: 'ten-1',
+			username: 'tokobagus',
+			ownerEmail: 'owner@tokobagus.id',
+			primaryDomain: 'tokobagus.id',
+			packageId: 'pkg-business',
+			diskUsedGb: 8.4,
+			bandwidthUsedGb: 142,
+			domainsCount: 3,
+			databasesCount: 2,
+			mailboxesCount: 6,
+			status: 'active',
+			isolatedCgroup: true,
+			createdAt: '2026-10-12'
+		},
+		{
+			id: 'ten-2',
+			username: 'acme_agency',
+			ownerEmail: 'ops@acme.id',
+			primaryDomain: 'acme.id',
+			packageId: 'pkg-agency',
+			diskUsedGb: 24.1,
+			bandwidthUsedGb: 488,
+			domainsCount: 11,
+			databasesCount: 9,
+			mailboxesCount: 18,
+			status: 'active',
+			isolatedCgroup: true,
+			createdAt: '2026-11-03'
+		},
+		{
+			id: 'ten-3',
+			username: 'kopikita',
+			ownerEmail: 'hello@kopikita.co.id',
+			primaryDomain: 'kopikita.co.id',
+			packageId: 'pkg-starter',
+			diskUsedGb: 1.9,
+			bandwidthUsedGb: 24,
+			domainsCount: 1,
+			databasesCount: 1,
+			mailboxesCount: 2,
+			status: 'active',
+			isolatedCgroup: true,
+			createdAt: '2026-12-08'
+		}
+	],
+	cgroupIsolationDefault: true,
+	billingWebhookUrl: 'https://billing.vpanel.dev/modules/servers/vpanel/callback',
+	provisioningApiKeyPrefix: 'vp_whm_8a3f...91e2'
+};
 
 export const INITIAL_HOST_SECURITY: HostSecurityConfig = {
 	sshPasswordAuthDisabled: false,
@@ -2724,6 +3141,20 @@ export function createBlankServerNode(input: {
 		},
 		redis: structuredClone(INITIAL_REDIS_DATA),
 		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
+		mariadb: {
+			...structuredClone(INITIAL_MARIADB_DATA),
+			databases: [],
+			users: [],
+			slowQueries: []
+		},
+		phpWp: {
+			...structuredClone(INITIAL_PHP_WORDPRESS_DATA),
+			sites: []
+		},
+		hosting: {
+			...structuredClone(INITIAL_HOSTING_TENANTS_DATA),
+			tenants: []
+		},
 		services: structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS).slice(0, 2),
@@ -2782,6 +3213,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		backup: structuredClone(INITIAL_BACKUP_DATA),
 		redis: structuredClone(INITIAL_REDIS_DATA),
 		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
+		mariadb: structuredClone(INITIAL_MARIADB_DATA),
+		phpWp: structuredClone(INITIAL_PHP_WORDPRESS_DATA),
+		hosting: structuredClone(INITIAL_HOSTING_TENANTS_DATA),
 		services: structuredClone(INITIAL_SERVICES),
 		files: structuredClone(INITIAL_FILES),
 		cronJobs: structuredClone(INITIAL_CRON_JOBS),
@@ -2843,6 +3277,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		backup: structuredClone(INITIAL_BACKUP_DATA),
 		redis: structuredClone(INITIAL_REDIS_DATA),
 		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
+		mariadb: structuredClone(INITIAL_MARIADB_DATA),
+		phpWp: structuredClone(INITIAL_PHP_WORDPRESS_DATA),
+		hosting: structuredClone(INITIAL_HOSTING_TENANTS_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -2979,6 +3416,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		backup: structuredClone(INITIAL_BACKUP_DATA),
 		redis: structuredClone(INITIAL_REDIS_DATA),
 		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
+		mariadb: structuredClone(INITIAL_MARIADB_DATA),
+		phpWp: structuredClone(INITIAL_PHP_WORDPRESS_DATA),
+		hosting: structuredClone(INITIAL_HOSTING_TENANTS_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			{
@@ -3067,6 +3507,9 @@ export function createInitialPersistedState(): PersistedPanelState {
 		backup: structuredClone(INITIAL_BACKUP_DATA),
 		redis: structuredClone(INITIAL_REDIS_DATA),
 		fail2ban: structuredClone(INITIAL_FAIL2BAN_DATA),
+		mariadb: structuredClone(INITIAL_MARIADB_DATA),
+		phpWp: structuredClone(INITIAL_PHP_WORDPRESS_DATA),
+		hosting: structuredClone(INITIAL_HOSTING_TENANTS_DATA),
 		services: [
 			...structuredClone(INITIAL_SERVICES).filter((s) => !s.managedByPlugin),
 			...INITIAL_PLUGINS.map((p, idx) => ({

@@ -5,9 +5,11 @@
 		Box,
 		Database,
 		Globe,
+		Layers,
 		Mail,
 		Network,
 		ShieldAlert,
+		Users,
 		Zap
 	} from '@lucide/svelte';
 
@@ -34,6 +36,10 @@
 	<Archive {size} class={className} />
 {:else if icon === 'zap'}
 	<Zap {size} class={className} />
+{:else if icon === 'layers'}
+	<Layers {size} class={className} />
+{:else if icon === 'users'}
+	<Users {size} class={className} />
 {:else}
 	<ShieldAlert {size} class={className} />
 {/if}

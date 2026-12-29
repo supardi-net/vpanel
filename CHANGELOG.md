@@ -11,6 +11,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 - **Multilingual i18n (`web/src/lib/i18n/`)**: Dukungan multibahasa type-safe dengan **English (`en`)** sebagai bahasa default utama dan **Bahasa Indonesia (`id`)**, tersinkron ke `<html lang>` & `localStorage`.
 - **Categorized Settings Routes**: Memisahkan pengaturan ke sub-route dengan navigasi kategori di kiri (`/settings/general`, `/settings/appearance`, `/settings/plugins`, `/settings/advanced`) dan menjaga Topbar tetap minimalis (tanpa shortcut plugin update atau language switcher di navbar).
 - **UI Testing Suite**: Unit & component testing cepat menggunakan **Vitest + `@testing-library/svelte` + `happy-dom`** (`pnpm test`) serta E2E browser testing headless menggunakan **Playwright** (`pnpm test:e2e`).
+- **Hosting Ecosystem Plugins ala cPanel/CyberPanel (Total 11/11 Official Enterprise Plugins)**:
+  - **MariaDB / MySQL Studio (`/plugins/mariadb-db/*`)**: Databases (`utf8mb4`), 1-klik **Web DB Explorer SSO (Adminer)** tanpa ekspos URL publik, Least-Privilege Users (`127.0.0.1`), 1-klik InnoDB RAM presets (*WordPress Shared / WooCommerce / Dedicated DB*), dan Slow Query Inspector.
+  - **PHP & WordPress Toolkit (`/plugins/php-wordpress/*`)**: 1-klik **WordPress / Laravel Installer** (auto-SSL, LSCache/FastCGI, auto WP hardening XML-RPC & `/uploads`), **WP-Admin SSO**, **Clone to Staging** + *Push Staging → Production*, dan **Multi-PHP 8.2/8.3/8.4 FPM Runtimes** (OPcache JIT, memory/upload limit, extensions).
+  - **Hosting Accounts & Packages — WHM (`/plugins/hosting-tenants/*`)**: Multi-tenant customer accounts dengan isolasi **cgroups v2 CPU/RAM** & disk quota, Suspend/Unsuspend, **cPanel SSO**, reusable **Hosting Packages**, serta **WHMCS / FOSSBilling / Blesta Provisioning API**.
+  - **Webmail SSO di Mail Server**: Tombol 1-klik **Webmail (SnappyMail / Roundcube)** langsung dari setiap baris mailbox.
+  - **Security Center Integration**: Audit live otomatis untuk MariaDB (`127.0.0.1` + TLS) dan WordPress Hardening (XML-RPC & blokir eksekusi PHP di `/uploads`).
 - **Phase 1.5 Enterprise Core Upgrade (100% Core Enterprise-Ready)**:
   - **Zero-Trust Login (`/login`)**: Halaman login terpisah mendukung 1-klik **WebAuthn Passkey / Hardware Key** serta **Password + 2FA TOTP 6-digit**.
   - **Command Palette (`Ctrl+K` / `⌘K`)**: Lompat cepat antar rute core, plugin aktif, ganti VPS node, hingga aksi cepat (Security Scan, Theme, Login/Lock).
