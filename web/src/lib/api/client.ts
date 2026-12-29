@@ -6232,3 +6232,147 @@ export async function rotateLiveHostingBillingKey(
 		return { ok: false, message: 'Network error rotating billing key' };
 	}
 }
+
+export interface LivePortalBackupEntry {
+	id: string;
+	username: string;
+	filename: string;
+	createdAt: string;
+	sizeBytes: number;
+	sizeMb: number;
+	sha256: string;
+	domains: string[];
+	databases: string[];
+	note: string;
+}
+
+export async function fetchLivePortalBackups(base: string): Promise<{
+	ok: boolean;
+	backups: LivePortalBackupEntry[];
+	stagingAllowed: boolean;
+	domains: string[];
+} | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/backups`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as {
+			ok: boolean;
+			backups: LivePortalBackupEntry[];
+			stagingAllowed: boolean;
+			domains: string[];
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function createLivePortalBackup(
+	note: string | undefined,
+	base: string
+): Promise<LiveApiMessage & { backup?: LivePortalBackupEntry }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/backups`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ note: note || null })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { backup?: LivePortalBackupEntry }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Backup created' : `Backup failed (HTTP ${res.status})`),
+			backup: data.backup
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating backup' };
+	}
+}
+
+export async function restoreLivePortalBackup(id: string, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/backups/${encodeURIComponent(id)}/restore`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Backup restored' : `Restore failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error restoring backup' };
+	}
+}
+
+export async function deleteLivePortalBackup(id: string, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/backups/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Backup deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting backup' };
+	}
+}
+
+export async function cloneLivePortalStaging(
+	sourceDomain: string,
+	base: string
+): Promise<LiveApiMessage & { stagingDomain?: string; stagingUrl?: string; tenant?: HostingTenant }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/staging/clone`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ sourceDomain })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { stagingDomain?: string; stagingUrl?: string; tenant?: HostingTenant }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Staging cloned' : `Clone failed (HTTP ${res.status})`),
+			stagingDomain: data.stagingDomain,
+			stagingUrl: data.stagingUrl,
+			tenant: data.tenant
+		};
+	} catch {
+		return { ok: false, message: 'Network error cloning staging' };
+	}
+}
+
+export async function pushLivePortalStaging(
+	stagingDomain: string,
+	base: string
+): Promise<LiveApiMessage & { prePushBackupId?: string | null }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/staging/push`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ stagingDomain })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { prePushBackupId?: string | null }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Staging pushed live' : `Push failed (HTTP ${res.status})`),
+			prePushBackupId: data.prePushBackupId
+		};
+	} catch {
+		return { ok: false, message: 'Network error pushing staging to live' };
+	}
+}

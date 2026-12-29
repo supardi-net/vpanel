@@ -5,6 +5,7 @@ mod fleet;
 mod ops;
 mod portal;
 mod portal_apps;
+mod portal_backups;
 mod routes;
 
 use tokio::net::TcpListener;

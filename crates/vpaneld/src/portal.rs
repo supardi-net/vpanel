@@ -130,6 +130,31 @@ pub fn build_customer_portal_api_router(state: PortalState) -> Router {
             "/api/portal/v1/sftp/keys/{id}",
             delete(crate::portal_apps::portal_delete_ssh_key_handler),
         )
+        .route(
+            "/api/portal/v1/backups",
+            get(crate::portal_backups::portal_list_backups_handler)
+                .post(crate::portal_backups::portal_create_backup_handler),
+        )
+        .route(
+            "/api/portal/v1/backups/{id}/restore",
+            post(crate::portal_backups::portal_restore_backup_handler),
+        )
+        .route(
+            "/api/portal/v1/backups/{id}/download",
+            get(crate::portal_backups::portal_download_backup_handler),
+        )
+        .route(
+            "/api/portal/v1/backups/{id}",
+            delete(crate::portal_backups::portal_delete_backup_handler),
+        )
+        .route(
+            "/api/portal/v1/staging/clone",
+            post(crate::portal_backups::portal_staging_clone_handler),
+        )
+        .route(
+            "/api/portal/v1/staging/push",
+            post(crate::portal_backups::portal_staging_push_handler),
+        )
         .with_state(state)
 }
 
@@ -663,7 +688,7 @@ pub(crate) fn remove_tenant_nginx_vhost(domain: &str) {
     }
 }
 
-fn tenant_db_prefix(username: &str) -> String {
+pub(crate) fn tenant_db_prefix(username: &str) -> String {
     let clean: String = username
         .to_ascii_lowercase()
         .chars()

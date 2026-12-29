@@ -6,14 +6,18 @@
 		addLivePortalSshKey,
 		changeLivePortalMailboxPassword,
 		changeLivePortalPassword,
+		cloneLivePortalStaging,
+		createLivePortalBackup,
 		createLivePortalDatabase,
 		createLivePortalMailbox,
+		deleteLivePortalBackup,
 		deleteLivePortalFile,
 		deleteLivePortalMailbox,
 		deleteLivePortalSshKey,
 		dropLivePortalDatabase,
 		exchangeLivePortalSso,
 		fetchLivePortalApps,
+		fetchLivePortalBackups,
 		fetchLivePortalFiles,
 		fetchLivePortalMailboxes,
 		fetchLivePortalMe,
@@ -21,12 +25,15 @@
 		fetchLivePortalSftp,
 		installLivePortalApp,
 		logoutLivePortal,
+		pushLivePortalStaging,
 		readLivePortalFile,
 		removeLivePortalDomain,
 		resolveLiveApiBase,
+		restoreLivePortalBackup,
 		toggleLivePortalSftp,
 		writeLivePortalFile,
 		type LivePortalAppEntry,
+		type LivePortalBackupEntry,
 		type LivePortalDatabase,
 		type LivePortalFileItem,
 		type LivePortalMailboxEntry,
@@ -40,14 +47,18 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		Archive,
 		ArrowLeft,
+		ArrowUpRight,
 		CheckCircle2,
 		Copy,
 		Database,
+		Download,
 		ExternalLink,
 		FileText,
 		Folder,
 		FolderOpen,
+		GitBranch,
 		Globe,
 		KeyRound,
 		Layers,
@@ -58,6 +69,7 @@
 		Plus,
 		RefreshCw,
 		Rocket,
+		RotateCcw,
 		ShieldCheck,
 		Sun,
 		Terminal,
@@ -297,11 +309,129 @@
 		toastStore.push(res.message, { tone: 'warn' });
 	}
 
-	function selectPortalTab(next: 'overview' | 'domains' | 'apps' | 'mail' | 'access') {
+	// Milestone 3: Per-Tenant Full Backups & 1-Click Staging Clone / Push-to-Live
+	let liveBackups = $state<LivePortalBackupEntry[]>([]);
+	let backupNote = $state('');
+	let creatingBackup = $state(false);
+	let restoringBackupId = $state<string | null>(null);
+	let stagingBusyDomain = $state<string | null>(null);
+
+	async function loadLiveBackups(base: string) {
+		const res = await fetchLivePortalBackups(base);
+		if (!res || !res.ok) return;
+		liveBackups = res.backups;
+	}
+
+	async function handleCreatePortalBackup(e: SubmitEvent) {
+		e.preventDefault();
+		if (!livePortalBase || creatingBackup) return;
+		creatingBackup = true;
+		try {
+			const res = await createLivePortalBackup(backupNote.trim() || undefined, livePortalBase);
+			if (!res.ok) {
+				toastStore.push('Backup failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			backupNote = '';
+			await loadLiveBackups(livePortalBase);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			creatingBackup = false;
+		}
+	}
+
+	async function handleRestorePortalBackup(bkp: LivePortalBackupEntry) {
+		if (!livePortalBase || restoringBackupId) return;
+		const ok = await confirmStore.ask({
+			title: 'Restore Full Account Snapshot?',
+			description: 'Overwrites current website files and tenant MariaDB databases from this verified SHA-256 archive.',
+			target: bkp.filename,
+			consequence: `Restores ${bkp.domains.length} domain(s) and ${bkp.databases.length} database(s). Unsaved edits since ${bkp.createdAt} will be replaced.`,
+			confirmLabel: 'Hold to Restore Snapshot',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		restoringBackupId = bkp.id;
+		try {
+			const res = await restoreLivePortalBackup(bkp.id, livePortalBase);
+			toastStore.push(res.ok ? 'Account restored' : 'Restore failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) {
+				await Promise.all([loadLiveResources(livePortalBase), loadLiveApps(livePortalBase)]);
+			}
+		} finally {
+			restoringBackupId = null;
+		}
+	}
+
+	async function handleDeletePortalBackup(bkp: LivePortalBackupEntry) {
+		if (!livePortalBase) return;
+		const ok = await confirmStore.ask({
+			title: 'Delete Backup Archive?',
+			description: 'Permanently removes this .tar.gz snapshot from server storage.',
+			target: bkp.filename,
+			confirmLabel: 'Delete Backup'
+		});
+		if (!ok) return;
+		const res = await deleteLivePortalBackup(bkp.id, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Delete failed', { description: res.message, tone: 'danger' });
+			return;
+		}
+		await loadLiveBackups(livePortalBase);
+		toastStore.push(res.message, { tone: 'warn' });
+	}
+
+	async function handleCloneStaging(sourceDomain: string) {
+		if (!livePortalBase || stagingBusyDomain) return;
+		stagingBusyDomain = sourceDomain;
+		try {
+			const res = await cloneLivePortalStaging(sourceDomain, livePortalBase);
+			if (!res.ok) {
+				toastStore.push('Staging clone failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.tenant) liveTenant = res.tenant;
+			await Promise.all([loadLiveResources(livePortalBase), loadLiveApps(livePortalBase)]);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			stagingBusyDomain = null;
+		}
+	}
+
+	async function handlePushStaging(stagingDomain: string) {
+		if (!livePortalBase || stagingBusyDomain) return;
+		const liveTarget = stagingDomain.replace(/^staging\./, '');
+		const ok = await confirmStore.ask({
+			title: 'Push Staging to Live Production?',
+			description: 'Promotes staging files to your live website while preserving production database credentials. An automatic pre-push backup snapshot is taken first.',
+			target: `${stagingDomain} -> ${liveTarget}`,
+			consequence: `Live files on https://${liveTarget} will be replaced with your staging copy.`,
+			confirmLabel: 'Hold to Push Live',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		stagingBusyDomain = stagingDomain;
+		try {
+			const res = await pushLivePortalStaging(stagingDomain, livePortalBase);
+			toastStore.push(res.ok ? 'Staging promoted to live' : 'Push failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) await loadLiveBackups(livePortalBase);
+		} finally {
+			stagingBusyDomain = null;
+		}
+	}
+
+	function selectPortalTab(next: 'overview' | 'domains' | 'apps' | 'mail' | 'backups' | 'access') {
 		activeTab = next;
 		if (!livePortalDetected || livePortalBase === null) return;
 		if (next === 'apps') void loadLiveApps(livePortalBase);
 		if (next === 'mail') void loadLiveMailboxes(livePortalBase);
+		if (next === 'backups') void loadLiveBackups(livePortalBase);
 		if (next === 'access') void loadLiveSftp(livePortalBase);
 	}
 
@@ -518,7 +648,7 @@
 			: []
 	);
 
-	let activeTab = $state<'overview' | 'domains' | 'apps' | 'mail' | 'access'>('overview');
+	let activeTab = $state<'overview' | 'domains' | 'apps' | 'mail' | 'backups' | 'access'>('overview');
 	let newAddon = $state('');
 	let currentPw = $state('');
 	let nextPw = $state('');
@@ -802,6 +932,7 @@
 					{ id: 'domains', label: `Domains (${tenant.domainsCount}/${pkg.maxDomains})` },
 					{ id: 'apps', label: 'Apps & Databases' },
 					{ id: 'mail', label: 'Email & Mailboxes' },
+					{ id: 'backups', label: 'Backups & Staging' },
 					{ id: 'access', label: 'Files, SFTP & Security' }
 				] as tab (tab.id)}
 					<button
@@ -1413,6 +1544,175 @@
 								{/each}
 							</div>
 						{/if}
+					{/if}
+				</section>
+			{:else if activeTab === 'backups'}
+				<!-- Per-Tenant Full Account Backup & 1-Click Restore -->
+				<section class="vp-card p-5 space-y-4">
+					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+						<div>
+							<h3 class="text-sm font-semibold flex items-center gap-2">
+								<Archive size={15} style="color: var(--accent);" />
+								Full Account Backups &amp; 1-Click Restore
+							</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Creates a SHA-256 verified <code class="font-mono">.tar.gz</code> snapshot of <code class="font-mono">/home/{tenant.username}/sites</code> plus every <code class="font-mono">tn_{tenant.username}_*</code> MariaDB database.
+							</p>
+						</div>
+					</div>
+
+					{#if !livePortalDetected}
+						<div class="rounded-xl border p-8 text-center text-xs" style="color: var(--text-muted); border-color: var(--border-subtle);">
+							Sign in to the live Customer Portal (<code class="font-mono">:2083</code>) to create and restore verified account backups.
+						</div>
+					{:else}
+						<form
+							class="flex flex-col gap-2 sm:flex-row"
+							onsubmit={handleCreatePortalBackup}
+						>
+							<input
+								type="text"
+								placeholder="Snapshot note (e.g. Before WordPress plugin update)"
+								aria-label="Backup note"
+								class="vp-input flex-1 text-xs"
+								bind:value={backupNote}
+							/>
+							<button type="submit" class="vp-btn vp-btn-primary text-xs shrink-0" disabled={creatingBackup}>
+								<Archive size={13} />
+								{creatingBackup ? 'Snapshotting…' : 'Create Full Backup'}
+							</button>
+						</form>
+
+						{#if liveBackups.length === 0}
+							<div class="rounded-xl border p-10 text-center space-y-2" style="border-color: var(--border-subtle);">
+								<Archive size={26} class="mx-auto" style="color: var(--accent);" />
+								<p class="text-sm font-semibold">No backups created yet</p>
+								<p class="text-xs" style="color: var(--text-muted);">
+									Create your first full snapshot above — stored outside your public webroot with <code class="font-mono">0600</code> permissions.
+								</p>
+							</div>
+						{:else}
+							<div class="space-y-2">
+								{#each liveBackups as bkp (bkp.id)}
+									<div
+										class="flex flex-col justify-between gap-3 rounded-xl border px-4 py-3 sm:flex-row sm:items-center"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+									>
+										<div class="min-w-0 space-y-1">
+											<div class="flex flex-wrap items-center gap-2">
+												<span class="font-mono text-xs font-semibold truncate">{bkp.filename}</span>
+												<Badge tone="ok">{bkp.sizeMb} MB</Badge>
+												<Badge tone="neutral">{bkp.domains.length} domain(s) · {bkp.databases.length} DB(s)</Badge>
+											</div>
+											<p class="text-[11px]" style="color: var(--text-secondary);">
+												{bkp.note} · {bkp.createdAt}
+											</p>
+											<p class="font-mono text-[10px]" style="color: var(--text-muted);">
+												SHA-256: {bkp.sha256.slice(0, 24)}…
+											</p>
+										</div>
+										<div class="flex flex-wrap items-center gap-1.5 shrink-0">
+											<a
+												href={`${livePortalBase}/api/portal/v1/backups/${encodeURIComponent(bkp.id)}/download`}
+												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+											>
+												<Download size={12} />
+												Download
+											</a>
+											<button
+												type="button"
+												class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+												disabled={restoringBackupId === bkp.id}
+												onclick={() => void handleRestorePortalBackup(bkp)}
+											>
+												<RotateCcw size={12} />
+												{restoringBackupId === bkp.id ? 'Restoring…' : 'Restore'}
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label={`Delete ${bkp.filename}`}
+												onclick={() => void handleDeletePortalBackup(bkp)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					{/if}
+				</section>
+
+				<!-- 1-Click Staging Clone & Push-to-Live -->
+				<section class="vp-card p-5 space-y-4">
+					<div class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+						<div>
+							<h3 class="text-sm font-semibold flex items-center gap-2">
+								<GitBranch size={15} style="color: var(--accent);" />
+								1-Click Staging Environments &amp; Push-to-Live
+							</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Clone any production domain to an isolated <code class="font-mono">staging.&lt;domain&gt;</code> copy (with cloned MariaDB DB), then promote to live with an automatic pre-push backup.
+							</p>
+						</div>
+						<Badge tone={pkg.features.wpStaging ? 'ok' : 'warn'}>
+							{pkg.features.wpStaging ? 'Included in Plan' : 'Upgrade Required'}
+						</Badge>
+					</div>
+
+					{#if livePortalDetected}
+						<div class="space-y-2">
+							{#each [tenant.primaryDomain, ...tenant.addonDomains] as dom (dom)}
+								<div
+									class="flex flex-col justify-between gap-2 rounded-xl border px-4 py-3 sm:flex-row sm:items-center"
+									style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+								>
+									<div class="flex flex-wrap items-center gap-2">
+										<a
+											href={`https://${dom}`}
+											target="_blank"
+											rel="noreferrer"
+											class="font-mono text-xs font-semibold inline-flex items-center gap-1 hover:underline"
+										>
+											{dom}
+											<ExternalLink size={11} style="color: var(--text-muted);" />
+										</a>
+										<Badge tone={dom.startsWith('staging.') ? 'warn' : 'ok'}>
+											{dom.startsWith('staging.') ? 'Staging Copy' : 'Production'}
+										</Badge>
+									</div>
+									<div class="flex items-center gap-1.5">
+										{#if dom.startsWith('staging.')}
+											<button
+												type="button"
+												class="vp-btn vp-btn-primary px-2.5 py-1 text-xs"
+												disabled={stagingBusyDomain !== null}
+												onclick={() => void handlePushStaging(dom)}
+											>
+												<ArrowUpRight size={12} />
+												{stagingBusyDomain === dom ? 'Promoting…' : 'Push Staging -> Live'}
+											</button>
+										{:else if pkg.features.wpStaging}
+											<button
+												type="button"
+												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+												disabled={stagingBusyDomain !== null}
+												onclick={() => void handleCloneStaging(dom)}
+											>
+												<GitBranch size={12} />
+												{stagingBusyDomain === dom ? 'Cloning…' : 'Clone to Staging'}
+											</button>
+										{:else}
+											<span class="inline-flex items-center gap-1 text-[11px]" style="color: var(--text-muted);">
+												<Lock size={11} /> Upgrade plan for staging
+											</span>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
 					{/if}
 				</section>
 			{:else}
