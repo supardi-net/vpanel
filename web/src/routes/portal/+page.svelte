@@ -3,21 +3,34 @@
 	import { page } from '$app/state';
 	import {
 		addLivePortalDomain,
+		addLivePortalSshKey,
+		changeLivePortalMailboxPassword,
 		changeLivePortalPassword,
 		createLivePortalDatabase,
+		createLivePortalMailbox,
 		deleteLivePortalFile,
+		deleteLivePortalMailbox,
+		deleteLivePortalSshKey,
 		dropLivePortalDatabase,
 		exchangeLivePortalSso,
+		fetchLivePortalApps,
 		fetchLivePortalFiles,
+		fetchLivePortalMailboxes,
 		fetchLivePortalMe,
 		fetchLivePortalResources,
+		fetchLivePortalSftp,
+		installLivePortalApp,
 		logoutLivePortal,
 		readLivePortalFile,
 		removeLivePortalDomain,
 		resolveLiveApiBase,
+		toggleLivePortalSftp,
 		writeLivePortalFile,
+		type LivePortalAppEntry,
 		type LivePortalDatabase,
-		type LivePortalFileItem
+		type LivePortalFileItem,
+		type LivePortalMailboxEntry,
+		type LivePortalSftpState
 	} from '#lib/api/client';
 	import type { HostingPackage, HostingTenant } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
@@ -43,8 +56,11 @@
 		Mail,
 		Moon,
 		Plus,
+		RefreshCw,
+		Rocket,
 		ShieldCheck,
 		Sun,
+		Terminal,
 		Trash2,
 		XCircle
 	} from '@lucide/svelte';
@@ -73,6 +89,221 @@
 	let savingFile = $state(false);
 	let newFileName = $state('');
 	let portalBooted = false;
+
+	// Milestone 1: Live 1-Click Apps, Tenant Mailboxes, & SFTP Chroot Jail
+	let liveApps = $state<LivePortalAppEntry[]>([]);
+	let installAppDomain = $state('');
+	let installAppType = $state<'wordpress' | 'laravel'>('wordpress');
+	let installingApp = $state(false);
+	let installedAppBanner = $state<{
+		domain: string;
+		appType: string;
+		mode: string;
+		dbName: string;
+		dbUser: string;
+		dbPass: string;
+	} | null>(null);
+
+	let liveMailAvailable = $state(true);
+	let liveMailboxes = $state<LivePortalMailboxEntry[]>([]);
+	let liveMailLimit = $state(10);
+	let newMbLocal = $state('');
+	let newMbDomain = $state('');
+	let newMbPassword = $state('');
+	let creatingMb = $state(false);
+	let createdMbBanner = $state<{ email: string; password?: string; recoveryKey?: string } | null>(null);
+
+	let liveSftp = $state<LivePortalSftpState | null>(null);
+	let togglingSftp = $state(false);
+	let newSshKey = $state('');
+	let newSshLabel = $state('');
+	let addingSshKey = $state(false);
+
+	async function loadLiveApps(base: string) {
+		const res = await fetchLivePortalApps(base);
+		if (!res || !res.ok) return;
+		liveApps = res.apps;
+		if (!installAppDomain && res.domains.length > 0) {
+			installAppDomain = res.domains[0];
+		}
+	}
+
+	async function loadLiveMailboxes(base: string) {
+		const res = await fetchLivePortalMailboxes(base);
+		if (!res || !res.ok) return;
+		liveMailAvailable = res.mailServerAvailable;
+		liveMailboxes = res.mailboxes;
+		liveMailLimit = res.limit;
+		if (!newMbDomain && res.domains.length > 0) {
+			newMbDomain = res.domains[0];
+		}
+	}
+
+	async function loadLiveSftp(base: string) {
+		const res = await fetchLivePortalSftp(base);
+		if (!res || !res.ok) return;
+		liveSftp = res;
+	}
+
+	async function handleInstallPortalApp(e: SubmitEvent) {
+		e.preventDefault();
+		if (!livePortalBase || !installAppDomain || installingApp) return;
+		installingApp = true;
+		try {
+			const res = await installLivePortalApp(
+				{ domain: installAppDomain, appType: installAppType },
+				livePortalBase
+			);
+			if (!res.ok) {
+				toastStore.push('App installation failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			if (res.database) {
+				installedAppBanner = {
+					domain: installAppDomain,
+					appType: installAppType,
+					mode: res.installerMode ?? installAppType,
+					dbName: res.database.name,
+					dbUser: res.database.username,
+					dbPass: res.database.password
+				};
+			}
+			await Promise.all([loadLiveApps(livePortalBase), loadLiveResources(livePortalBase)]);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			installingApp = false;
+		}
+	}
+
+	async function handleCreatePortalMailbox(e: SubmitEvent) {
+		e.preventDefault();
+		if (!livePortalBase || !newMbLocal.trim() || !newMbDomain || creatingMb) return;
+		creatingMb = true;
+		try {
+			const res = await createLivePortalMailbox(
+				{
+					localPart: newMbLocal.trim().toLowerCase(),
+					domain: newMbDomain,
+					quotaGb: 2,
+					password: newMbPassword.trim() || undefined
+				},
+				livePortalBase
+			);
+			if (!res.ok) {
+				toastStore.push('Cannot create mailbox', { description: res.message, tone: 'danger' });
+				return;
+			}
+			createdMbBanner = {
+				email: `${newMbLocal.trim().toLowerCase()}@${newMbDomain}`,
+				password: res.password,
+				recoveryKey: res.recoveryKey
+			};
+			newMbLocal = '';
+			newMbPassword = '';
+			await loadLiveMailboxes(livePortalBase);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			creatingMb = false;
+		}
+	}
+
+	async function handleRotatePortalMailboxPassword(mb: LivePortalMailboxEntry) {
+		if (!livePortalBase) return;
+		const res = await changeLivePortalMailboxPassword(mb.id, undefined, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Password rotation failed', { description: res.message, tone: 'danger' });
+			return;
+		}
+		createdMbBanner = {
+			email: mb.email,
+			password: res.generatedPassword
+		};
+		toastStore.push(`Rotated password for ${mb.email}`, { tone: 'ok' });
+	}
+
+	async function handleDeletePortalMailbox(mb: LivePortalMailboxEntry) {
+		if (!livePortalBase) return;
+		const ok = await confirmStore.ask({
+			title: 'Delete Mailbox?',
+			description: 'Permanently deletes this mailbox and its encrypted Maildir storage.',
+			target: mb.email,
+			consequence: 'All emails stored in this mailbox will be erased immediately.',
+			confirmLabel: 'Hold to Delete Mailbox',
+			mode: 'hold'
+		});
+		if (!ok) return;
+		const res = await deleteLivePortalMailbox(mb.id, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Delete failed', { description: res.message, tone: 'danger' });
+			return;
+		}
+		await loadLiveMailboxes(livePortalBase);
+		toastStore.push(res.message, { tone: 'warn' });
+	}
+
+	async function handleToggleSftp(nextEnabled: boolean) {
+		if (!livePortalBase || togglingSftp) return;
+		togglingSftp = true;
+		try {
+			const res = await toggleLivePortalSftp(nextEnabled, livePortalBase);
+			toastStore.push(res.ok ? 'SFTP Chroot updated' : 'SFTP toggle failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) await loadLiveSftp(livePortalBase);
+		} finally {
+			togglingSftp = false;
+		}
+	}
+
+	async function handleAddSshKey(e: SubmitEvent) {
+		e.preventDefault();
+		if (!livePortalBase || !newSshKey.trim() || addingSshKey) return;
+		addingSshKey = true;
+		try {
+			const res = await addLivePortalSshKey(
+				newSshKey.trim(),
+				newSshLabel.trim() || undefined,
+				livePortalBase
+			);
+			if (!res.ok) {
+				toastStore.push('Invalid SSH public key', { description: res.message, tone: 'danger' });
+				return;
+			}
+			newSshKey = '';
+			newSshLabel = '';
+			await loadLiveSftp(livePortalBase);
+			toastStore.push(res.message, { tone: 'ok' });
+		} finally {
+			addingSshKey = false;
+		}
+	}
+
+	async function handleDeleteSshKey(keyId: string, label: string) {
+		if (!livePortalBase) return;
+		const ok = await confirmStore.ask({
+			title: 'Revoke SSH Public Key?',
+			description: 'Immediately removes this key from your SFTP authorized_keys file.',
+			target: label,
+			confirmLabel: 'Revoke Key'
+		});
+		if (!ok) return;
+		const res = await deleteLivePortalSshKey(keyId, livePortalBase);
+		if (!res.ok) {
+			toastStore.push('Revoke failed', { description: res.message, tone: 'danger' });
+			return;
+		}
+		await loadLiveSftp(livePortalBase);
+		toastStore.push(res.message, { tone: 'warn' });
+	}
+
+	function selectPortalTab(next: 'overview' | 'domains' | 'apps' | 'mail' | 'access') {
+		activeTab = next;
+		if (!livePortalDetected || livePortalBase === null) return;
+		if (next === 'apps') void loadLiveApps(livePortalBase);
+		if (next === 'mail') void loadLiveMailboxes(livePortalBase);
+		if (next === 'access') void loadLiveSftp(livePortalBase);
+	}
 
 	async function loadLiveResources(base: string) {
 		const res = await fetchLivePortalResources(base);
@@ -287,7 +518,7 @@
 			: []
 	);
 
-	let activeTab = $state<'overview' | 'domains' | 'apps' | 'access'>('overview');
+	let activeTab = $state<'overview' | 'domains' | 'apps' | 'mail' | 'access'>('overview');
 	let newAddon = $state('');
 	let currentPw = $state('');
 	let nextPw = $state('');
@@ -567,10 +798,11 @@
 				role="tablist"
 			>
 				{#each [
-					{ id: 'overview', label: 'cPanel Home' },
+					{ id: 'overview', label: 'Home' },
 					{ id: 'domains', label: `Domains (${tenant.domainsCount}/${pkg.maxDomains})` },
-					{ id: 'apps', label: `WordPress & Databases` },
-					{ id: 'access', label: 'Files, SFTP & Plan Features' }
+					{ id: 'apps', label: 'Apps & Databases' },
+					{ id: 'mail', label: 'Email & Mailboxes' },
+					{ id: 'access', label: 'Files, SFTP & Security' }
 				] as tab (tab.id)}
 					<button
 						type="button"
@@ -580,7 +812,7 @@
 						style={activeTab === tab.id
 							? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
 							: 'color: var(--text-secondary);'}
-						onclick={() => (activeTab = tab.id as typeof activeTab)}
+						onclick={() => selectPortalTab(tab.id as typeof activeTab)}
 					>
 						{tab.label}
 					</button>
@@ -617,17 +849,26 @@
 						<p class="text-xs" style="color: var(--text-secondary);">
 							Zero-Access encrypted Webmail (sign in directly with your mailbox email &amp; password).
 						</p>
-						{#if pkg.features.webmailSso}
-							<a href="/webmail" class="vp-btn vp-btn-primary text-xs">
-								<ExternalLink size={12} />
-								Open Encrypted Webmail
-							</a>
-						{:else}
-							<button type="button" class="vp-btn vp-btn-secondary text-xs" disabled>
-								<Lock size={12} />
-								Webmail Disabled on Plan
+						<div class="flex flex-wrap gap-2">
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs"
+								onclick={() => selectPortalTab('mail')}
+							>
+								Manage Mailboxes →
 							</button>
-						{/if}
+							{#if pkg.features.webmailSso}
+								<a href="/webmail" class="vp-btn vp-btn-primary text-xs">
+									<ExternalLink size={12} />
+									Open Webmail
+								</a>
+							{:else}
+								<button type="button" class="vp-btn vp-btn-secondary text-xs" disabled>
+									<Lock size={12} />
+									Webmail Disabled
+								</button>
+							{/if}
+						</div>
 					</div>
 
 					<div class="vp-card p-5 space-y-3">
@@ -667,7 +908,7 @@
 						<p class="text-xs" style="color: var(--text-secondary);">
 							{tenantSites.length} app(s) detected on PHP 8.3/8.4 FPM with hardened WP defaults.
 						</p>
-						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => (activeTab = 'apps')}>
+						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => selectPortalTab('apps')}>
 							Open WordPress Apps →
 						</button>
 					</div>
@@ -700,7 +941,7 @@
 						<p class="text-xs" style="color: var(--text-secondary);">
 							Kernel UID <code class="font-mono">{tenant.username}</code> · Isolated PHP-FPM pool (<code class="font-mono">open_basedir</code> jailed) · Fail2Ban &amp; Auto-SSL.
 						</p>
-						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => (activeTab = 'access')}>
+						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => selectPortalTab('access')}>
 							View Plan Features →
 						</button>
 					</div>
@@ -869,8 +1110,107 @@
 				{/if}
 
 				<section class="vp-card p-5 space-y-4">
-					<h3 class="text-sm font-semibold">WordPress &amp; PHP Applications</h3>
-					{#if tenantSites.length === 0}
+					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+						<div>
+							<h3 class="text-sm font-semibold flex items-center gap-2">
+								<Rocket size={15} style="color: var(--accent);" />
+								1-Click WordPress &amp; Laravel Installer
+							</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Deploys isolated under Linux UID <code class="font-mono">{tenant.username}</code> with an auto-provisioned MariaDB database &amp; hardened Nginx rules.
+							</p>
+						</div>
+					</div>
+
+					{#if livePortalDetected}
+						<form
+							class="grid gap-2.5 sm:grid-cols-4 items-end rounded-xl border p-3.5"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+							onsubmit={handleInstallPortalApp}
+						>
+							<label class="block space-y-1 text-xs font-medium sm:col-span-2">
+								<span>Target Domain</span>
+								<select class="vp-input w-full font-mono text-xs" bind:value={installAppDomain}>
+									<option value={tenant.primaryDomain}>{tenant.primaryDomain}</option>
+									{#each tenant.addonDomains as d (d)}
+										<option value={d}>{d}</option>
+									{/each}
+								</select>
+							</label>
+							<label class="block space-y-1 text-xs font-medium">
+								<span>Application</span>
+								<select class="vp-input w-full text-xs" bind:value={installAppType}>
+									<option value="wordpress">WordPress Core</option>
+									<option value="laravel">Laravel (PHP 8.x)</option>
+								</select>
+							</label>
+							<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={installingApp}>
+								<Rocket size={13} />
+								{installingApp ? 'Installing…' : 'Install App'}
+							</button>
+						</form>
+
+						{#if installedAppBanner}
+							<div
+								class="rounded-xl border p-3.5 text-xs space-y-1"
+								style="border-color: color-mix(in srgb, var(--ok) 45%, var(--border-subtle)); background: var(--ok-soft);"
+							>
+								<div class="flex items-center justify-between gap-2">
+									<strong>
+										Installed {installedAppBanner.appType} ({installedAppBanner.mode}) on {installedAppBanner.domain}
+									</strong>
+									<button
+										type="button"
+										class="vp-btn vp-btn-secondary px-2 py-0.5 text-[11px]"
+										onclick={() => (installedAppBanner = null)}
+									>
+										Dismiss
+									</button>
+								</div>
+								<p class="font-mono text-[11px]">
+									DB: <strong>{installedAppBanner.dbName}</strong> · User: <strong>{installedAppBanner.dbUser}</strong> · Password: <strong>{installedAppBanner.dbPass}</strong>
+								</p>
+							</div>
+						{/if}
+
+						{#if liveApps.length > 0}
+							<div class="space-y-2">
+								{#each liveApps as app (app.domain)}
+									<div
+										class="rounded-xl border p-3.5 flex flex-col justify-between gap-2 sm:flex-row sm:items-center"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+									>
+										<div>
+											<div class="flex flex-wrap items-center gap-2">
+												<a
+													href={app.url}
+													target="_blank"
+													rel="noreferrer"
+													class="font-mono text-xs font-semibold inline-flex items-center gap-1 hover:underline"
+												>
+													{app.domain}
+													<ExternalLink size={11} style="color: var(--text-muted);" />
+												</a>
+												<Badge tone={app.appType === 'wordpress' || app.appType === 'laravel' ? 'ok' : 'neutral'}>
+													{app.appType}{app.version ? ` ${app.version}` : ''}
+												</Badge>
+												{#if app.databaseName}
+													<Badge tone="neutral">{app.databaseName}</Badge>
+												{/if}
+											</div>
+											<p class="mt-1 font-mono text-[11px]" style="color: var(--text-muted);">
+												{app.docRoot}
+											</p>
+										</div>
+										<a href={app.url} target="_blank" rel="noreferrer" class="vp-btn vp-btn-secondary text-xs shrink-0">
+											<ExternalLink size={12} />
+											Open Site
+										</a>
+									</div>
+								{/each}
+							</div>
+						{/if}
+					{:else if tenantSites.length === 0}
 						<p class="py-6 text-center text-xs" style="color: var(--text-muted);">
 							No WordPress sites installed on {tenant.primaryDomain} yet.
 						</p>
@@ -919,6 +1259,160 @@
 								</div>
 							{/each}
 						</div>
+					{/if}
+				</section>
+			{:else if activeTab === 'mail'}
+				<section class="vp-card p-5 space-y-4">
+					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+						<div>
+							<h3 class="text-sm font-semibold flex items-center gap-2">
+								<Mail size={15} style="color: var(--accent);" />
+								Domain Mailboxes ({liveMailboxes.length} / {liveMailLimit})
+							</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Provision encrypted Postfix/Dovecot (<code class="font-mono">mail_crypt</code> EC P-256) mailboxes strictly scoped to your domains.
+							</p>
+						</div>
+						{#if pkg.features.webmailSso}
+							<a href="/webmail" class="vp-btn vp-btn-primary text-xs shrink-0">
+								<ExternalLink size={12} />
+								Open Encrypted Webmail
+							</a>
+						{/if}
+					</div>
+
+					{#if !livePortalDetected}
+						<div class="rounded-xl border p-8 text-center text-xs" style="color: var(--text-muted); border-color: var(--border-subtle);">
+							Sign in to the live Customer Portal (<code class="font-mono">:2083</code>) to manage real domain mailboxes.
+						</div>
+					{:else if !liveMailAvailable}
+						<div class="rounded-xl border p-8 text-center text-xs space-y-2" style="color: var(--text-muted); border-color: var(--border-subtle);">
+							<Mail size={24} class="mx-auto" style="color: var(--accent);" />
+							<p class="font-semibold" style="color: var(--text-primary);">Mail Server plugin is not active</p>
+							<p>Ask your server administrator to enable the official Mail Server plugin to provision real mailboxes.</p>
+						</div>
+					{:else}
+						<form
+							class="grid gap-2.5 sm:grid-cols-4 items-end rounded-xl border p-3.5"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+							onsubmit={handleCreatePortalMailbox}
+						>
+							<label class="block space-y-1 text-xs font-medium">
+								<span>Username</span>
+								<input
+									type="text"
+									required
+									placeholder="support"
+									class="vp-input w-full font-mono text-xs"
+									bind:value={newMbLocal}
+								/>
+							</label>
+							<label class="block space-y-1 text-xs font-medium">
+								<span>Domain</span>
+								<select class="vp-input w-full font-mono text-xs" bind:value={newMbDomain}>
+									<option value={tenant.primaryDomain}>@{tenant.primaryDomain}</option>
+									{#each tenant.addonDomains as d (d)}
+										<option value={d}>@{d}</option>
+									{/each}
+								</select>
+							</label>
+							<label class="block space-y-1 text-xs font-medium">
+								<span>Password (optional)</span>
+								<input
+									type="password"
+									placeholder="Auto-generate"
+									class="vp-input w-full text-xs"
+									bind:value={newMbPassword}
+								/>
+							</label>
+							<button
+								type="submit"
+								class="vp-btn vp-btn-primary text-xs"
+								disabled={creatingMb || liveMailboxes.length >= liveMailLimit}
+							>
+								<Plus size={13} />
+								{creatingMb ? 'Creating…' : 'Create Mailbox'}
+							</button>
+						</form>
+
+						{#if createdMbBanner}
+							<div
+								class="rounded-xl border p-3.5 text-xs space-y-1"
+								style="border-color: color-mix(in srgb, var(--ok) 45%, var(--border-subtle)); background: var(--ok-soft);"
+							>
+								<div class="flex items-center justify-between gap-2">
+									<strong class="font-mono">{createdMbBanner.email}</strong>
+									<button
+										type="button"
+										class="vp-btn vp-btn-secondary px-2 py-0.5 text-[11px]"
+										onclick={() => (createdMbBanner = null)}
+									>
+										Dismiss
+									</button>
+								</div>
+								{#if createdMbBanner.password}
+									<p class="font-mono text-[11px]">
+										Password: <strong>{createdMbBanner.password}</strong>
+									</p>
+								{/if}
+								{#if createdMbBanner.recoveryKey}
+									<p class="font-mono text-[11px]">
+										Zero-Access Recovery Key: <strong>{createdMbBanner.recoveryKey}</strong>
+									</p>
+								{/if}
+							</div>
+						{/if}
+
+						{#if liveMailboxes.length === 0}
+							<div class="rounded-xl border p-10 text-center space-y-2" style="border-color: var(--border-subtle);">
+								<Mail size={26} class="mx-auto" style="color: var(--accent);" />
+								<p class="text-sm font-semibold">No mailboxes yet</p>
+								<p class="text-xs" style="color: var(--text-muted);">
+									Create your first mailbox above — your domain is automatically configured in Postfix &amp; Dovecot.
+								</p>
+							</div>
+						{:else}
+							<div class="space-y-2">
+								{#each liveMailboxes as mb (mb.id)}
+									<div
+										class="flex flex-col justify-between gap-2 rounded-xl border px-4 py-3 sm:flex-row sm:items-center"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+									>
+										<div>
+											<div class="flex items-center gap-2">
+												<span class="font-mono text-xs font-semibold">{mb.email}</span>
+												<Badge tone="ok">{mb.quotaGb} GB</Badge>
+												{#if mb.mailCryptEnabled}
+													<Badge tone="neutral">EC P-256 Encrypted</Badge>
+												{/if}
+											</div>
+											<p class="mt-0.5 font-mono text-[11px]" style="color: var(--text-muted);">
+												IMAP 993 (TLS) / 143 (STARTTLS) · SMTP 465 / 587
+											</p>
+										</div>
+										<div class="flex items-center gap-1.5">
+											<button
+												type="button"
+												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+												onclick={() => void handleRotatePortalMailboxPassword(mb)}
+											>
+												<RefreshCw size={12} />
+												Reset Password
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label={`Delete ${mb.email}`}
+												onclick={() => void handleDeletePortalMailbox(mb)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
+									</div>
+								{/each}
+							</div>
+						{/if}
 					{/if}
 				</section>
 			{:else}
@@ -1055,6 +1549,111 @@
 									class="vp-input w-full font-mono text-xs"
 									bind:value={editingFileContent}
 								></textarea>
+							</div>
+						{/if}
+					</section>
+
+					<!-- Real OpenSSH SFTP Chroot Jail & Authorized SSH Keys -->
+					<section class="vp-card p-5 space-y-4">
+						<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+							<div>
+								<h3 class="text-sm font-semibold flex items-center gap-2">
+									<Terminal size={15} style="color: var(--accent);" />
+									SFTP Chroot Jail &amp; SSH Public Keys
+								</h3>
+								<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+									Key-only OpenSSH <code class="font-mono">internal-sftp</code> locked inside <code class="font-mono">/home/{tenant.username}</code> (<code class="font-mono">0750 root:{tenant.username}</code>).
+								</p>
+							</div>
+							<div class="flex items-center gap-2">
+								<Badge tone={liveSftp?.enabled ? 'ok' : 'neutral'} dot={liveSftp?.enabled}>
+									{liveSftp?.enabled ? 'SFTP Chroot Active' : 'SFTP Disabled'}
+								</Badge>
+								{#if pkg.features.sshAccess}
+									<button
+										type="button"
+										class="vp-btn {liveSftp?.enabled ? 'vp-btn-secondary' : 'vp-btn-primary'} text-xs"
+										disabled={togglingSftp}
+										onclick={() => void handleToggleSftp(!(liveSftp?.enabled ?? false))}
+									>
+										{liveSftp?.enabled ? 'Disable SFTP' : 'Enable SFTP Chroot'}
+									</button>
+								{:else}
+									<Badge tone="warn">Upgrade Plan for SFTP</Badge>
+								{/if}
+							</div>
+						</div>
+
+						{#if liveSftp?.enabled}
+							<div
+								class="flex flex-col justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center"
+								style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+							>
+								<span class="font-mono text-[11px]">
+									sftp://{liveSftp.username}@{liveSftp.host}:{liveSftp.port}/sites
+								</span>
+								<button type="button" class="vp-btn vp-btn-secondary px-2.5 py-1 text-[11px]" onclick={() => void copySftp()}>
+									<Copy size={12} />
+									Copy SFTP URI
+								</button>
+							</div>
+						{/if}
+
+						<form class="space-y-2.5" onsubmit={handleAddSshKey}>
+							<div class="grid gap-2 sm:grid-cols-4">
+								<input
+									type="text"
+									placeholder="Key label (e.g. macbook-pro)"
+									aria-label="SSH key label"
+									class="vp-input text-xs"
+									bind:value={newSshLabel}
+								/>
+								<input
+									type="text"
+									required
+									placeholder="ssh-ed25519 AAAA... user@host"
+									aria-label="SSH public key"
+									class="vp-input font-mono text-xs sm:col-span-2"
+									bind:value={newSshKey}
+								/>
+								<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={addingSshKey}>
+									<Plus size={13} />
+									{addingSshKey ? 'Adding…' : 'Authorize Key'}
+								</button>
+							</div>
+						</form>
+
+						{#if !liveSftp || liveSftp.keys.length === 0}
+							<p class="py-3 text-center text-xs" style="color: var(--text-muted);">
+								No SSH public keys authorized yet. Paste an <code class="font-mono">ssh-ed25519</code> or <code class="font-mono">ssh-rsa</code> key above.
+							</p>
+						{:else}
+							<div class="space-y-2">
+								{#each liveSftp.keys as k (k.id)}
+									<div
+										class="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+									>
+										<div class="min-w-0">
+											<div class="flex items-center gap-2">
+												<span class="font-mono font-semibold">{k.comment}</span>
+												<Badge tone="neutral">{k.keyType}</Badge>
+											</div>
+											<p class="truncate font-mono text-[11px]" style="color: var(--text-muted);">
+												{k.fingerprint}
+											</p>
+										</div>
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1.5 shrink-0"
+											style="color: var(--danger);"
+											aria-label={`Revoke ${k.comment}`}
+											onclick={() => void handleDeleteSshKey(k.id, k.comment)}
+										>
+											<Trash2 size={13} />
+										</button>
+									</div>
+								{/each}
 							</div>
 						{/if}
 					</section>

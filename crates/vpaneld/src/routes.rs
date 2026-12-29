@@ -178,6 +178,7 @@ pub fn build_admin_router(
         db,
         collector,
         files_root,
+        plugins: plugins.clone(),
     });
     let webmail_api_router = build_standalone_webmail_api_router(plugins);
 
@@ -216,6 +217,7 @@ pub fn build_customer_portal_router(
         db,
         collector,
         files_root,
+        plugins: plugins.clone(),
     });
     let webmail_api = build_standalone_webmail_api_router(plugins);
 

@@ -6,12 +6,12 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use rand::{rngs::OsRng, Rng};
 use serde::{Deserialize, Serialize};
-use vpanel_core::{ApiMessage, AuthManager, MetricsCollector};
+use vpanel_core::{ApiMessage, AuthManager, MetricsCollector, PluginEngine};
 
 use crate::db::{
     ControlPlaneDb, HostingPackageFeaturesRecord, HostingPackageRecord, HostingTenantRecord,
@@ -22,6 +22,7 @@ pub struct PortalState {
     pub db: ControlPlaneDb,
     pub collector: MetricsCollector,
     pub files_root: PathBuf,
+    pub plugins: PluginEngine,
 }
 
 #[derive(Clone)]
@@ -87,6 +88,43 @@ pub fn build_customer_portal_api_router(state: PortalState) -> Router {
         .route(
             "/api/portal/v1/files/content",
             get(portal_read_file_handler).put(portal_write_file_handler),
+        )
+        .route(
+            "/api/portal/v1/apps",
+            get(crate::portal_apps::portal_list_apps_handler),
+        )
+        .route(
+            "/api/portal/v1/apps/install",
+            post(crate::portal_apps::portal_install_app_handler),
+        )
+        .route(
+            "/api/portal/v1/mailboxes",
+            get(crate::portal_apps::portal_list_mailboxes_handler)
+                .post(crate::portal_apps::portal_create_mailbox_handler),
+        )
+        .route(
+            "/api/portal/v1/mailboxes/{id}/password",
+            put(crate::portal_apps::portal_change_mailbox_password_handler),
+        )
+        .route(
+            "/api/portal/v1/mailboxes/{id}",
+            delete(crate::portal_apps::portal_delete_mailbox_handler),
+        )
+        .route(
+            "/api/portal/v1/sftp",
+            get(crate::portal_apps::portal_get_sftp_handler),
+        )
+        .route(
+            "/api/portal/v1/sftp/toggle",
+            post(crate::portal_apps::portal_toggle_sftp_handler),
+        )
+        .route(
+            "/api/portal/v1/sftp/keys",
+            post(crate::portal_apps::portal_add_ssh_key_handler),
+        )
+        .route(
+            "/api/portal/v1/sftp/keys/{id}",
+            delete(crate::portal_apps::portal_delete_ssh_key_handler),
         )
         .with_state(state)
 }
@@ -204,7 +242,7 @@ const RESERVED_LINUX_USERS: &[&str] = &[
     "supardi",
 ];
 
-fn is_safe_tenant_linux_user(username: &str) -> bool {
+pub(crate) fn is_safe_tenant_linux_user(username: &str) -> bool {
     let clean = username.trim();
     if clean.len() < 2 || clean.len() > 24 {
         return false;
@@ -219,7 +257,7 @@ fn is_safe_tenant_linux_user(username: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
-fn linux_user_exists(username: &str) -> bool {
+pub(crate) fn linux_user_exists(username: &str) -> bool {
     if cfg!(test) || !is_safe_tenant_linux_user(username) {
         return false;
     }
@@ -230,11 +268,11 @@ fn linux_user_exists(username: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn tenant_home_dir(username: &str) -> PathBuf {
+pub(crate) fn tenant_home_dir(username: &str) -> PathBuf {
     PathBuf::from("/home").join(username)
 }
 
-fn tenant_site_dir(files_root: &StdPath, username: &str, domain: &str) -> PathBuf {
+pub(crate) fn tenant_site_dir(files_root: &StdPath, username: &str, domain: &str) -> PathBuf {
     if !cfg!(test) && is_safe_tenant_linux_user(username) {
         let home_sites = tenant_home_dir(username).join("sites");
         if home_sites.is_dir() || linux_user_exists(username) {
@@ -244,7 +282,7 @@ fn tenant_site_dir(files_root: &StdPath, username: &str, domain: &str) -> PathBu
     files_root.join("sites").join(domain)
 }
 
-fn chown_tenant_path(username: &str, path: &StdPath, recursive: bool) {
+pub(crate) fn chown_tenant_path(username: &str, path: &StdPath, recursive: bool) {
     if cfg!(test) || !linux_user_exists(username) {
         return;
     }
@@ -429,6 +467,7 @@ fn remove_tenant_os_user_and_pool(username: &str) {
     if cfg!(test) || !is_safe_tenant_linux_user(username) {
         return;
     }
+    crate::portal_apps::cleanup_tenant_sftp_config(username);
     if let Some(ver) = detect_php_fpm_version() {
         let pool_path = PathBuf::from(format!("/etc/php/{ver}/fpm/pool.d/vpanel-tenant-{username}.conf"));
         if pool_path.exists() {
@@ -465,7 +504,7 @@ fn dir_usage_recursive(dir: &StdPath, depth: usize) -> (u64, u64) {
     (bytes, inodes)
 }
 
-fn is_safe_tenant_domain(domain: &str) -> bool {
+pub(crate) fn is_safe_tenant_domain(domain: &str) -> bool {
     let clean = domain.trim();
     clean.len() >= 3
         && clean.len() <= 253
@@ -476,7 +515,7 @@ fn is_safe_tenant_domain(domain: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
 }
 
-fn command_exists(bin: &str) -> bool {
+pub(crate) fn command_exists(bin: &str) -> bool {
     if cfg!(test) {
         return false;
     }
@@ -487,7 +526,7 @@ fn command_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn sync_tenant_nginx_vhost(domain: &str, username: &str, doc_root: &StdPath, suspended: bool) {
+pub(crate) fn sync_tenant_nginx_vhost(domain: &str, username: &str, doc_root: &StdPath, suspended: bool) {
     if cfg!(test) || !is_safe_tenant_domain(domain) {
         return;
     }
@@ -519,17 +558,28 @@ fn sync_tenant_nginx_vhost(domain: &str, username: &str, doc_root: &StdPath, sus
             .map(String::from)
     };
 
+    let effective_root = if doc_root.join("artisan").is_file() && doc_root.join("public/index.php").is_file() {
+        doc_root.join("public")
+    } else {
+        doc_root.to_path_buf()
+    };
+    let wp_hardening = if doc_root.join("wp-config.php").is_file() {
+        "    location = /xmlrpc.php { deny all; }\n    location = /wp-config.php { deny all; }\n    location ~* /(?:uploads|files)/.*\\.php$ { deny all; }\n"
+    } else {
+        ""
+    };
+
     let locations = if suspended {
         "    location / {\n        default_type text/html;\n        return 503 \"<!doctype html><html><head><meta charset=\\\"utf-8\\\"><title>Account Suspended</title></head><body style=\\\"font-family:system-ui;max-width:560px;margin:64px auto;text-align:center;\\\"><h1>Account Suspended</h1><p>This hosting account has been temporarily suspended by the server administrator.</p></body></html>\";\n    }\n".to_string()
     } else if let Some(sock) = fpm_sock {
         format!(
-            "    root {};\n    index index.php index.html;\n    location / {{\n        try_files $uri $uri/ /index.php?$args;\n    }}\n    location ~ \\.php$ {{\n        include snippets/fastcgi-php.conf;\n        fastcgi_pass unix:{sock};\n    }}\n",
-            doc_root.display()
+            "    root {};\n    index index.php index.html;\n{wp_hardening}    location / {{\n        try_files $uri $uri/ /index.php?$args;\n    }}\n    location ~ \\.php$ {{\n        include snippets/fastcgi-php.conf;\n        fastcgi_pass unix:{sock};\n    }}\n",
+            effective_root.display()
         )
     } else {
         format!(
             "    root {};\n    index index.html index.htm;\n    location / {{\n        try_files $uri $uri/ =404;\n    }}\n",
-            doc_root.display()
+            effective_root.display()
         )
     };
 
@@ -638,15 +688,15 @@ fn run_mariadb_sql(sql: &str) -> Result<String, String> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PortalDatabaseEntry {
-    name: String,
-    username: String,
-    host: String,
-    size_mb: f64,
-    tables_count: u64,
+pub(crate) struct PortalDatabaseEntry {
+    pub name: String,
+    pub username: String,
+    pub host: String,
+    pub size_mb: f64,
+    pub tables_count: u64,
 }
 
-fn list_tenant_mariadb_databases(username: &str) -> Vec<PortalDatabaseEntry> {
+pub(crate) fn list_tenant_mariadb_databases(username: &str) -> Vec<PortalDatabaseEntry> {
     if cfg!(test) {
         return Vec::new();
     }
@@ -683,7 +733,7 @@ fn list_tenant_mariadb_databases(username: &str) -> Vec<PortalDatabaseEntry> {
         .collect()
 }
 
-fn provision_tenant_mariadb_db(
+pub(crate) fn provision_tenant_mariadb_db(
     username: &str,
     suffix: &str,
 ) -> Result<(PortalDatabaseEntry, String), String> {
@@ -729,7 +779,7 @@ fn provision_tenant_mariadb_db(
     ))
 }
 
-fn tenant_owns_domain(tenant: &HostingTenantRecord, domain: &str) -> bool {
+pub(crate) fn tenant_owns_domain(tenant: &HostingTenantRecord, domain: &str) -> bool {
     let clean = domain.trim().to_ascii_lowercase();
     tenant.primary_domain.eq_ignore_ascii_case(&clean)
         || tenant
@@ -2163,7 +2213,7 @@ async fn admin_hosting_delete_tenant_handler(
     .into_response())
 }
 
-fn random_portal_password(len: usize) -> String {
+pub(crate) fn random_portal_password(len: usize) -> String {
     const ALPHABET: &[u8] =
         b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%_-";
     let mut rng = OsRng;

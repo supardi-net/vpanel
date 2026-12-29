@@ -5886,3 +5886,264 @@ export async function deleteLivePortalFile(
 		return { ok: false, message: 'Network error deleting file' };
 	}
 }
+
+export interface LivePortalAppEntry {
+	domain: string;
+	appType: string;
+	version?: string | null;
+	docRoot: string;
+	url: string;
+	databaseName?: string | null;
+	stagingAvailable: boolean;
+}
+
+export interface LivePortalMailboxEntry {
+	id: string;
+	email: string;
+	domain: string;
+	quotaGb: number;
+	usedMb?: number;
+	active?: boolean;
+	mailCryptEnabled?: boolean;
+}
+
+export interface LivePortalSshKeyEntry {
+	id: string;
+	keyType: string;
+	comment: string;
+	fingerprint: string;
+	preview: string;
+}
+
+export interface LivePortalSftpState {
+	ok: boolean;
+	sshAllowed: boolean;
+	enabled: boolean;
+	username: string;
+	host: string;
+	port: number;
+	chrootDir: string;
+	sshdAvailable: boolean;
+	configPath: string;
+	keys: LivePortalSshKeyEntry[];
+}
+
+export async function fetchLivePortalApps(
+	base: string
+): Promise<{ ok: boolean; apps: LivePortalAppEntry[]; domains: string[] } | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/apps`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as { ok: boolean; apps: LivePortalAppEntry[]; domains: string[] };
+	} catch {
+		return null;
+	}
+}
+
+export async function installLivePortalApp(
+	payload: { domain: string; appType: 'wordpress' | 'laravel'; dbSuffix?: string },
+	base: string
+): Promise<
+	LiveApiMessage & {
+		app?: LivePortalAppEntry;
+		installerMode?: string;
+		installerNote?: string | null;
+		database?: { name: string; username: string; password: string; host: string };
+	}
+> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/apps/install`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & {
+				app?: LivePortalAppEntry;
+				installerMode?: string;
+				installerNote?: string | null;
+				database?: { name: string; username: string; password: string; host: string };
+			}
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Application installed' : `Install failed (HTTP ${res.status})`),
+			app: data.app,
+			installerMode: data.installerMode,
+			installerNote: data.installerNote,
+			database: data.database
+		};
+	} catch {
+		return { ok: false, message: 'Network error installing application' };
+	}
+}
+
+export async function fetchLivePortalMailboxes(base: string): Promise<{
+	ok: boolean;
+	mailServerAvailable: boolean;
+	mailboxes: LivePortalMailboxEntry[];
+	domains: string[];
+	limit: number;
+	webmailUrl: string;
+	message?: string;
+} | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/mailboxes`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as {
+			ok: boolean;
+			mailServerAvailable: boolean;
+			mailboxes: LivePortalMailboxEntry[];
+			domains: string[];
+			limit: number;
+			webmailUrl: string;
+			message?: string;
+		};
+	} catch {
+		return null;
+	}
+}
+
+export async function createLivePortalMailbox(
+	payload: { localPart: string; domain: string; quotaGb?: number; password?: string },
+	base: string
+): Promise<LiveApiMessage & { password?: string; recoveryKey?: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/mailboxes`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { password?: string; recoveryKey?: string }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Mailbox created' : `Create mailbox failed (HTTP ${res.status})`),
+			password: data.password,
+			recoveryKey: data.recoveryKey
+		};
+	} catch {
+		return { ok: false, message: 'Network error creating mailbox' };
+	}
+}
+
+export async function changeLivePortalMailboxPassword(
+	id: string,
+	password: string | undefined,
+	base: string
+): Promise<LiveApiMessage & { generatedPassword?: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/mailboxes/${encodeURIComponent(id)}/password`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ password: password || null })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { generatedPassword?: string }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Password updated' : `Update failed (HTTP ${res.status})`),
+			generatedPassword: data.generatedPassword
+		};
+	} catch {
+		return { ok: false, message: 'Network error updating mailbox password' };
+	}
+}
+
+export async function deleteLivePortalMailbox(id: string, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/mailboxes/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Mailbox deleted' : `Delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error deleting mailbox' };
+	}
+}
+
+export async function fetchLivePortalSftp(base: string): Promise<LivePortalSftpState | null> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/sftp`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LivePortalSftpState;
+	} catch {
+		return null;
+	}
+}
+
+export async function toggleLivePortalSftp(enabled: boolean, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/sftp/toggle`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ enabled })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'SFTP setting updated' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error toggling SFTP' };
+	}
+}
+
+export async function addLivePortalSshKey(
+	publicKey: string,
+	label: string | undefined,
+	base: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/sftp/keys`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ publicKey, label: label || null })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'SSH key added' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error adding SSH key' };
+	}
+}
+
+export async function deleteLivePortalSshKey(id: string, base: string): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/sftp/keys/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'SSH key removed' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error removing SSH key' };
+	}
+}

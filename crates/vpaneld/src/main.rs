@@ -3,6 +3,7 @@ mod embed;
 mod fleet;
 mod ops;
 mod portal;
+mod portal_apps;
 mod routes;
 
 use tokio::net::TcpListener;
