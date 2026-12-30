@@ -105,6 +105,7 @@ import {
 	pushLiveWpStaging,
 	registerLiveFleetNode,
 	removeLiveFleetNode,
+	renewDueLiveNginxAcmeCerts,
 	resolveLiveApiBase,
 	restartLivePlugin,
 	restoreLiveBackupSnapshot,
@@ -2823,7 +2824,26 @@ class PanelStore {
 		toastStore.push(`Removed site ${target.domain}`, { tone: 'warn' });
 	}
 
-	renewNginxSsl(siteId?: string) {
+	async renewNginxSsl(siteId?: string, force = true) {
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const serverId = this.activeServerId;
+			const targetSite = siteId
+				? this.activeServer.nginx.sites.find((s) => s.id === siteId)
+				: undefined;
+			const res = await renewDueLiveNginxAcmeCerts(
+				this.liveApiBase,
+				{ domain: targetSite?.domain, force },
+				this.liveNodeId(serverId)
+			);
+			if (res.state) {
+				this.updateServer(serverId, (srv) => ({ ...srv, nginx: res.state! }));
+			}
+			toastStore.push(res.ok ? 'ACME SSL renewal finished' : 'ACME SSL renewal warning', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'warn'
+			});
+			return;
+		}
 		this.updateActive((srv) => ({
 			...srv,
 			nginx: {
@@ -2836,10 +2856,6 @@ class PanelStore {
 			}
 		}));
 		this.persist();
-		if (this.backendMode === 'live' && this.liveApiBase !== null) {
-			void this.verifyNginxTls();
-			return;
-		}
 		toastStore.push(siteId ? 'TLS certificate renewed (90 days)' : 'All TLS certificates renewed', {
 			tone: 'ok'
 		});

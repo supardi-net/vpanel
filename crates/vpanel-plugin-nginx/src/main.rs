@@ -138,10 +138,55 @@ pub struct NginxLogEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcmeConfig {
+    pub email: String,
+    pub staging: bool,
+    /// "http-01" | "dns-01-cloudflare"
+    pub preferred_challenge: String,
+    pub auto_renew_enabled: bool,
+    pub renew_before_days: u32,
+    pub sync_mail_tls: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_renew_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_renew_summary: Option<String>,
+}
+
+impl Default for AcmeConfig {
+    fn default() -> Self {
+        Self {
+            email: String::new(),
+            staging: false,
+            preferred_challenge: "http-01".to_string(),
+            auto_renew_enabled: true,
+            renew_before_days: 30,
+            sync_mail_tls: true,
+            last_renew_run_at: None,
+            last_renew_summary: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcmeConfigView {
+    #[serde(flatten)]
+    config: AcmeConfig,
+    has_cloudflare_token: bool,
+    acme_webroot: String,
+    certbot_available: bool,
+    acme_sh_available: bool,
+    due_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NginxStateData {
     pub sites: Vec<NginxSite>,
     pub global_security: NginxGlobalSecurity,
     pub logs: Vec<NginxLogEntry>,
+    #[serde(default)]
+    pub acme: AcmeConfig,
 }
 
 impl Default for NginxStateData {
@@ -150,6 +195,7 @@ impl Default for NginxStateData {
             sites: Vec::new(),
             global_security: NginxGlobalSecurity::default(),
             logs: Vec::new(),
+            acme: AcmeConfig::default(),
         }
     }
 }
@@ -207,6 +253,7 @@ struct AppState {
     conf_dir: PathBuf,
     sites_root: PathBuf,
     certs_dir: PathBuf,
+    acme_webroot: PathBuf,
     skip_nginx_exec: bool,
     inner: Arc<RwLock<NginxStateData>>,
 }
@@ -217,11 +264,13 @@ impl AppState {
         conf_dir: PathBuf,
         sites_root: PathBuf,
         certs_dir: PathBuf,
+        acme_webroot: PathBuf,
         skip_nginx_exec: bool,
     ) -> Self {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&conf_dir);
         let _ = fs::create_dir_all(&sites_root);
+        let _ = fs::create_dir_all(acme_webroot.join(".well-known/acme-challenge"));
 
         let state_path = data_dir.join("nginx-state.json");
         let loaded = fs::read_to_string(&state_path)
@@ -234,9 +283,18 @@ impl AppState {
             conf_dir,
             sites_root,
             certs_dir,
+            acme_webroot,
             skip_nginx_exec,
             inner: Arc::new(RwLock::new(loaded)),
         }
+    }
+
+    fn cloudflare_cred_file(&self) -> PathBuf {
+        self.data_dir.join("acme").join("cloudflare.ini")
+    }
+
+    fn has_cloudflare_token(&self) -> bool {
+        self.cloudflare_cred_file().is_file()
     }
 
     fn persist(&self) {
@@ -700,6 +758,7 @@ pub fn render_site_conf(
     sites_root: &Path,
     global_sec: &NginxGlobalSecurity,
     certs_dir: &Path,
+    acme_webroot: &Path,
 ) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -730,13 +789,19 @@ pub fn render_site_conf(
         None
     };
 
+    let acme_block = format!(
+        "    # Let's Encrypt / ACME v2 HTTP-01 challenge webroot\n    location ^~ /.well-known/acme-challenge/ {{\n        root {};\n        default_type text/plain;\n        try_files $uri =404;\n    }}\n\n",
+        acme_webroot.display()
+    );
+
     if let Some((crt_path, key_path)) = cert_pair {
-        // Port 80 block: redirect to HTTPS when force_https is enabled, otherwise serve both HTTP & HTTPS
+        // Port 80 block: ALWAYS serve ACME HTTP-01 challenges even when force_https redirects all other traffic
         out.push_str("server {\n");
         out.push_str("    listen 80;\n");
         out.push_str(&format!("    server_name {};\n\n", site.domain));
+        out.push_str(&acme_block);
         if site.ssl.force_https {
-            out.push_str("    return 301 https://$host$request_uri;\n");
+            out.push_str("    location / {\n        return 301 https://$host$request_uri;\n    }\n");
         } else {
             push_site_locations(&mut out, site, sites_root, &slug);
         }
@@ -766,6 +831,7 @@ pub fn render_site_conf(
         out.push_str("server {\n");
         out.push_str("    listen 80;\n");
         out.push_str(&format!("    server_name {};\n\n", site.domain));
+        out.push_str(&acme_block);
         push_site_locations(&mut out, site, sites_root, &slug);
         out.push_str("}\n");
     }
@@ -844,6 +910,12 @@ fn build_router(state: AppState) -> Router {
         .route("/security", put(update_security_handler))
         .route("/tls/check", post(check_tls_handler))
         .route("/tls/acme-wildcard", post(issue_acme_wildcard_handler))
+        .route(
+            "/acme/config",
+            get(get_acme_config_handler).put(update_acme_config_handler),
+        )
+        .route("/acme/issue", post(acme_issue_handler))
+        .route("/acme/renew-due", post(acme_renew_due_handler))
         .route("/reload", post(reload_handler))
         .with_state(state)
 }
@@ -1138,7 +1210,13 @@ async fn create_site_handler(
         .map(|g| g.global_security.clone())
         .unwrap_or_default();
     let conf_path = state.conf_file_for(&domain);
-    let conf_body = render_site_conf(&site, &state.sites_root, &global_sec, &state.certs_dir);
+    let conf_body = render_site_conf(
+        &site,
+        &state.sites_root,
+        &global_sec,
+        &state.certs_dir,
+        &state.acme_webroot,
+    );
     if let Err(err) = fs::write(&conf_path, &conf_body) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1231,7 +1309,13 @@ async fn update_site_handler(
         .unwrap_or_default();
     let conf_path = state.conf_file_for(&updated.domain);
     let backup = fs::read_to_string(&conf_path).ok();
-    let conf_body = render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir);
+    let conf_body = render_site_conf(
+        &updated,
+        &state.sites_root,
+        &global_sec,
+        &state.certs_dir,
+        &state.acme_webroot,
+    );
     if let Err(err) = fs::write(&conf_path, &conf_body) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1360,8 +1444,15 @@ async fn site_config_handler(
         .map(|g| g.global_security.clone())
         .unwrap_or_default();
     let conf_path = state.conf_file_for(&site.domain);
-    let config = fs::read_to_string(&conf_path)
-        .unwrap_or_else(|_| render_site_conf(&site, &state.sites_root, &global_sec, &state.certs_dir));
+    let config = fs::read_to_string(&conf_path).unwrap_or_else(|_| {
+        render_site_conf(
+            &site,
+            &state.sites_root,
+            &global_sec,
+            &state.certs_dir,
+            &state.acme_webroot,
+        )
+    });
     Json(serde_json::json!({
         "domain": site.domain,
         "path": conf_path.display().to_string(),
@@ -1631,7 +1722,13 @@ async fn add_basic_auth_handler(
         .unwrap_or_default();
     let conf_path = state.conf_file_for(&updated.domain);
     let backup = fs::read_to_string(&conf_path).ok();
-    let conf_body = render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir);
+    let conf_body = render_site_conf(
+        &updated,
+        &state.sites_root,
+        &global_sec,
+        &state.certs_dir,
+        &state.acme_webroot,
+    );
     let _ = fs::write(&conf_path, &conf_body);
     if let Err(err) = state.test_and_reload_nginx().await {
         if let Some(prev) = backup {
@@ -1699,7 +1796,13 @@ async fn delete_basic_auth_handler(
     let conf_path = state.conf_file_for(&updated.domain);
     let _ = fs::write(
         &conf_path,
-        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+        render_site_conf(
+            &updated,
+            &state.sites_root,
+            &global_sec,
+            &state.certs_dir,
+            &state.acme_webroot,
+        ),
     );
     let _ = state.test_and_reload_nginx().await;
     if let Ok(mut guard) = state.inner.write() {
@@ -1793,7 +1896,13 @@ async fn add_redirect_handler(
     let backup = fs::read_to_string(&conf_path).ok();
     let _ = fs::write(
         &conf_path,
-        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+        render_site_conf(
+            &updated,
+            &state.sites_root,
+            &global_sec,
+            &state.certs_dir,
+            &state.acme_webroot,
+        ),
     );
     if let Err(err) = state.test_and_reload_nginx().await {
         if let Some(prev) = backup {
@@ -1850,7 +1959,13 @@ async fn delete_redirect_handler(
     let conf_path = state.conf_file_for(&updated.domain);
     let _ = fs::write(
         &conf_path,
-        render_site_conf(&updated, &state.sites_root, &global_sec, &state.certs_dir),
+        render_site_conf(
+            &updated,
+            &state.sites_root,
+            &global_sec,
+            &state.certs_dir,
+            &state.acme_webroot,
+        ),
     );
     let _ = state.test_and_reload_nginx().await;
     if let Ok(mut guard) = state.inner.write() {
@@ -2059,7 +2174,13 @@ async fn issue_acme_wildcard_handler(
     for s in &matching_sites {
         let mut copy = s.clone();
         copy.ssl.enabled = true;
-        let conf_body = render_site_conf(&copy, &state.sites_root, &global_sec, &target_dir);
+        let conf_body = render_site_conf(
+            &copy,
+            &state.sites_root,
+            &global_sec,
+            &target_dir,
+            &state.acme_webroot,
+        );
         let _ = fs::write(state.conf_file_for(&copy.domain), conf_body);
     }
     let _ = state.test_and_reload_nginx().await;
@@ -2102,6 +2223,705 @@ async fn issue_acme_wildcard_handler(
     .into_response()
 }
 
+// ---------- Batch 3: Production ACME v2 Auto-SSL Engine (HTTP-01 Webroot + Cloudflare DNS-01 + Auto-Renew) ----------
+
+fn is_local_sandbox_domain(domain: &str) -> bool {
+    let lower = domain.trim().to_ascii_lowercase();
+    lower.ends_with(".test")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".localhost")
+        || lower == "localhost"
+}
+
+async fn binary_available(bin: &str, arg: &str) -> bool {
+    Command::new(bin)
+        .arg(arg)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+async fn sync_mail_daemons_if_enabled(state: &AppState) {
+    if state.skip_nginx_exec {
+        return;
+    }
+    let sync_mail = state
+        .inner
+        .read()
+        .map(|g| g.acme.sync_mail_tls)
+        .unwrap_or(false);
+    if !sync_mail {
+        return;
+    }
+    let _ = Command::new("postfix")
+        .arg("reload")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let _ = Command::new("doveadm")
+        .arg("reload")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+fn collect_due_domains(state: &AppState, renew_before_days: u32) -> Vec<String> {
+    let mut sites = state
+        .inner
+        .read()
+        .map(|g| g.sites.clone())
+        .unwrap_or_default();
+    for s in &mut sites {
+        inspect_site_tls(&state.certs_dir, s);
+    }
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &sites);
+    sites.extend(extra);
+    sites
+        .into_iter()
+        .filter(|s| {
+            s.ssl.enabled
+                && (s.ssl.expires_days <= renew_before_days
+                    || matches!(
+                        s.ssl.tls_status.as_deref(),
+                        Some("expired" | "expiring" | "san-mismatch" | "missing-cert")
+                    ))
+        })
+        .map(|s| s.domain)
+        .collect()
+}
+
+async fn build_acme_config_view(state: &AppState) -> AcmeConfigView {
+    let config = state
+        .inner
+        .read()
+        .map(|g| g.acme.clone())
+        .unwrap_or_default();
+    let due_domains = collect_due_domains(state, config.renew_before_days);
+    let (certbot_available, acme_sh_available) = if state.skip_nginx_exec {
+        (false, false)
+    } else {
+        (
+            binary_available("certbot", "--version").await,
+            binary_available("acme.sh", "--version").await,
+        )
+    };
+    AcmeConfigView {
+        config,
+        has_cloudflare_token: state.has_cloudflare_token(),
+        acme_webroot: state.acme_webroot.display().to_string(),
+        certbot_available,
+        acme_sh_available,
+        due_domains,
+    }
+}
+
+async fn get_acme_config_handler(State(state): State<AppState>) -> Json<AcmeConfigView> {
+    Json(build_acme_config_view(&state).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateAcmeConfigRequest {
+    email: Option<String>,
+    staging: Option<bool>,
+    preferred_challenge: Option<String>,
+    auto_renew_enabled: Option<bool>,
+    renew_before_days: Option<u32>,
+    sync_mail_tls: Option<bool>,
+    cloudflare_api_token: Option<String>,
+    #[serde(default)]
+    clear_cloudflare_token: bool,
+}
+
+async fn update_acme_config_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateAcmeConfigRequest>,
+) -> Response {
+    if let Some(ref email) = req.email {
+        let trimmed = email.trim();
+        if !trimmed.is_empty() && (!trimmed.contains('@') || trimmed.len() > 160) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    ok: false,
+                    message: "Invalid ACME contact email address".into(),
+                }),
+            )
+                .into_response();
+        }
+    }
+    if let Some(ref ch) = req.preferred_challenge {
+        if !matches!(ch.as_str(), "http-01" | "dns-01-cloudflare") {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    ok: false,
+                    message: "preferredChallenge must be 'http-01' or 'dns-01-cloudflare'".into(),
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    let acme_dir = state.data_dir.join("acme");
+    let _ = fs::create_dir_all(&acme_dir);
+    let _ = fs::set_permissions(&acme_dir, fs::Permissions::from_mode(0o700));
+    let cf_cred = state.cloudflare_cred_file();
+
+    if req.clear_cloudflare_token {
+        let _ = fs::remove_file(&cf_cred);
+    } else if let Some(tok) = req
+        .cloudflare_api_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if tok.contains('\n') || tok.contains('\r') || tok.len() > 256 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(ApiError {
+                    ok: false,
+                    message: "Invalid Cloudflare API token format".into(),
+                }),
+            )
+                .into_response();
+        }
+        if let Err(e) = fs::write(&cf_cred, format!("dns_cloudflare_api_token = {tok}\n")) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError {
+                    ok: false,
+                    message: format!("Failed saving Cloudflare credentials: {e}"),
+                }),
+            )
+                .into_response();
+        }
+        let _ = fs::set_permissions(&cf_cred, fs::Permissions::from_mode(0o600));
+    }
+
+    if let Ok(mut guard) = state.inner.write() {
+        if let Some(email) = req.email {
+            guard.acme.email = email.trim().to_string();
+        }
+        if let Some(staging) = req.staging {
+            guard.acme.staging = staging;
+        }
+        if let Some(ch) = req.preferred_challenge {
+            guard.acme.preferred_challenge = ch;
+        }
+        if let Some(auto) = req.auto_renew_enabled {
+            guard.acme.auto_renew_enabled = auto;
+        }
+        if let Some(days) = req.renew_before_days {
+            guard.acme.renew_before_days = days.clamp(7, 60);
+        }
+        if let Some(sync) = req.sync_mail_tls {
+            guard.acme.sync_mail_tls = sync;
+        }
+    }
+    state.append_log(
+        "*",
+        "ACME",
+        "/acme/config",
+        200,
+        "access",
+        "Updated ACME v2 Auto-SSL policy",
+    );
+    state.persist();
+    let view = build_acme_config_view(&state).await;
+    Json(serde_json::json!({
+        "ok": true,
+        "message": "ACME v2 Auto-SSL policy saved",
+        "config": view
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcmeIssueRequest {
+    domain: String,
+    /// "http-01" | "dns-01-cloudflare" | "local-pki"
+    challenge: Option<String>,
+    #[serde(default)]
+    wildcard: bool,
+    staging: Option<bool>,
+    email: Option<String>,
+    cloudflare_api_token: Option<String>,
+}
+
+async fn issue_cert_for_domain(
+    state: &AppState,
+    raw_domain: &str,
+    challenge_override: Option<&str>,
+    wildcard: bool,
+    staging_override: Option<bool>,
+    email_override: Option<&str>,
+    token_override: Option<&str>,
+) -> Result<(String, String, PathBuf), (StatusCode, String)> {
+    let base_domain = validate_domain(raw_domain.trim_start_matches("*."))
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+    let acme_cfg = state
+        .inner
+        .read()
+        .map(|g| g.acme.clone())
+        .unwrap_or_default();
+    let challenge = challenge_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&acme_cfg.preferred_challenge)
+        .to_ascii_lowercase();
+    let staging = staging_override.unwrap_or(acme_cfg.staging);
+    let email = email_override
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .or_else(|| {
+            if acme_cfg.email.contains('@') {
+                Some(acme_cfg.email.as_str())
+            } else {
+                None
+            }
+        })
+        .unwrap_or("admin@localhost")
+        .to_string();
+
+    let acme_dir = state.data_dir.join("acme");
+    let _ = fs::create_dir_all(&acme_dir);
+    let _ = fs::set_permissions(&acme_dir, fs::Permissions::from_mode(0o700));
+    let _ = fs::create_dir_all(state.acme_webroot.join(".well-known/acme-challenge"));
+
+    let target_dir = if fs::write(state.certs_dir.join(".vpanel-rw-test"), b"").is_ok() {
+        let _ = fs::remove_file(state.certs_dir.join(".vpanel-rw-test"));
+        state.certs_dir.clone()
+    } else {
+        let fallback = state.data_dir.join("certs");
+        let _ = fs::create_dir_all(&fallback);
+        fallback
+    };
+
+    let crt_path = target_dir.join(format!("{base_domain}.crt"));
+    let key_path = target_dir.join(format!("{base_domain}.key"));
+
+    let mode: String = if challenge == "local-pki" || is_local_sandbox_domain(&base_domain) {
+        let san_ext = if wildcard {
+            format!("subjectAltName=DNS:{base_domain},DNS:*.{base_domain}")
+        } else {
+            format!("subjectAltName=DNS:{base_domain}")
+        };
+        let cn = if wildcard {
+            format!("*.{base_domain}")
+        } else {
+            base_domain.clone()
+        };
+        let out = Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                key_path.to_str().unwrap_or_default(),
+                "-out",
+                crt_path.to_str().unwrap_or_default(),
+                "-days",
+                "90",
+                "-subj",
+                &format!("/CN={cn}/O=vPanel Local ECDSA PKI"),
+                "-addext",
+                &san_ext,
+            ])
+            .output()
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("openssl failed: {e}")))?;
+        if !out.status.success() {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "openssl cert generation failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            ));
+        }
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+        if wildcard {
+            "local-ecdsa-wildcard".to_string()
+        } else {
+            "local-ecdsa-pki".to_string()
+        }
+    } else if challenge == "dns-01-cloudflare" {
+        let cred_file = if let Some(tok) = token_override.map(str::trim).filter(|s| !s.is_empty()) {
+            let p = acme_dir.join(format!("{base_domain}.ini"));
+            let _ = fs::write(&p, format!("dns_cloudflare_api_token = {tok}\n"));
+            let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+            p
+        } else if state.cloudflare_cred_file().is_file() {
+            state.cloudflare_cred_file()
+        } else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Cloudflare DNS-01 requires an API token (save in ACME Policy or pass cloudflareApiToken)".into(),
+            ));
+        };
+        if !binary_available("certbot", "--version").await {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "certbot is not installed on host. Run: apt-get install -y certbot python3-certbot-dns-cloudflare".into(),
+            ));
+        }
+        let mut args = vec![
+            "certonly".to_string(),
+            "--dns-cloudflare".to_string(),
+            "--dns-cloudflare-credentials".to_string(),
+            cred_file.display().to_string(),
+            "--key-type".to_string(),
+            "ecdsa".to_string(),
+            "--non-interactive".to_string(),
+            "--agree-tos".to_string(),
+            "-m".to_string(),
+            email,
+            "-d".to_string(),
+            base_domain.clone(),
+        ];
+        if wildcard {
+            args.push("-d".to_string());
+            args.push(format!("*.{base_domain}"));
+        }
+        if staging {
+            args.push("--staging".to_string());
+        }
+        let out = Command::new("certbot")
+            .args(&args)
+            .output()
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("certbot spawn error: {e}")))?;
+        if !out.status.success() {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!(
+                    "ACME DNS-01 failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            ));
+        }
+        let le_dir = PathBuf::from("/etc/letsencrypt/live").join(&base_domain);
+        let _ = fs::copy(le_dir.join("fullchain.pem"), &crt_path);
+        let _ = fs::copy(le_dir.join("privkey.pem"), &key_path);
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+        if staging {
+            "letsencrypt-staging-dns01".to_string()
+        } else {
+            "letsencrypt-prod-dns01".to_string()
+        }
+    } else {
+        // Real Let's Encrypt HTTP-01 via shared ACME webroot (`/.well-known/acme-challenge/`)
+        if wildcard {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Wildcard certificates (*.domain) require DNS-01 (Cloudflare) challenge, not HTTP-01".into(),
+            ));
+        }
+        let has_certbot = binary_available("certbot", "--version").await;
+        let has_acme_sh = binary_available("acme.sh", "--version").await;
+        if has_certbot {
+            let mut args = vec![
+                "certonly".to_string(),
+                "--webroot".to_string(),
+                "-w".to_string(),
+                state.acme_webroot.display().to_string(),
+                "-d".to_string(),
+                base_domain.clone(),
+                "--key-type".to_string(),
+                "ecdsa".to_string(),
+                "--non-interactive".to_string(),
+                "--agree-tos".to_string(),
+                "-m".to_string(),
+                email,
+            ];
+            if staging {
+                args.push("--staging".to_string());
+            }
+            let out = Command::new("certbot")
+                .args(&args)
+                .output()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("certbot spawn error: {e}")))?;
+            if !out.status.success() {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "Let's Encrypt HTTP-01 failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                ));
+            }
+            let le_dir = PathBuf::from("/etc/letsencrypt/live").join(&base_domain);
+            let _ = fs::copy(le_dir.join("fullchain.pem"), &crt_path);
+            let _ = fs::copy(le_dir.join("privkey.pem"), &key_path);
+            let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            if staging {
+                "letsencrypt-staging-http01".to_string()
+            } else {
+                "letsencrypt-prod-http01".to_string()
+            }
+        } else if has_acme_sh {
+            let mut args = vec![
+                "--issue".to_string(),
+                "-d".to_string(),
+                base_domain.clone(),
+                "-w".to_string(),
+                state.acme_webroot.display().to_string(),
+                "--keylength".to_string(),
+                "ec-256".to_string(),
+            ];
+            if staging {
+                args.push("--staging".to_string());
+            }
+            let out = Command::new("acme.sh")
+                .args(&args)
+                .output()
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("acme.sh spawn error: {e}")))?;
+            if !out.status.success() {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "acme.sh HTTP-01 failed: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                ));
+            }
+            let _ = Command::new("acme.sh")
+                .args([
+                    "--install-cert",
+                    "-d",
+                    &base_domain,
+                    "--ecc",
+                    "--fullchain-file",
+                    crt_path.to_str().unwrap_or_default(),
+                    "--key-file",
+                    key_path.to_str().unwrap_or_default(),
+                ])
+                .output()
+                .await;
+            let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            if staging {
+                "acme.sh-staging-http01".to_string()
+            } else {
+                "acme.sh-prod-http01".to_string()
+            }
+        } else {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Neither certbot nor acme.sh is installed for public Let's Encrypt issuance. Install certbot on the VPS (`apt install certbot python3-certbot-dns-cloudflare`) or use local-pki for private/sandbox domains.".into(),
+            ));
+        }
+    };
+
+    // Re-render matching Nginx managed sites & inspect updated X.509 certificate
+    let global_sec = state
+        .inner
+        .read()
+        .map(|g| g.global_security.clone())
+        .unwrap_or_default();
+    let matching_sites: Vec<NginxSite> = state
+        .inner
+        .read()
+        .map(|g| {
+            g.sites
+                .iter()
+                .filter(|s| {
+                    s.domain == base_domain
+                        || (wildcard && s.domain.ends_with(&format!(".{base_domain}")))
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for s in &matching_sites {
+        let mut copy = s.clone();
+        copy.ssl.enabled = true;
+        let conf_body = render_site_conf(
+            &copy,
+            &state.sites_root,
+            &global_sec,
+            &target_dir,
+            &state.acme_webroot,
+        );
+        let _ = fs::write(state.conf_file_for(&copy.domain), conf_body);
+    }
+    let _ = state.test_and_reload_nginx().await;
+    sync_mail_daemons_if_enabled(state).await;
+
+    let mut refreshed = Vec::new();
+    for mut s in matching_sites {
+        s.ssl.enabled = true;
+        inspect_site_tls(&target_dir, &mut s);
+        refreshed.push(s);
+    }
+    if let Ok(mut guard) = state.inner.write() {
+        for u in &refreshed {
+            if let Some(slot) = guard.sites.iter_mut().find(|s| s.id == u.id) {
+                *slot = u.clone();
+            }
+        }
+    }
+    state.append_log(
+        &base_domain,
+        "ACME",
+        "/acme/issue",
+        200,
+        "access",
+        &format!("Issued/renewed TLS cert for {base_domain} ({mode})"),
+    );
+    state.persist();
+
+    Ok((base_domain, mode, crt_path))
+}
+
+async fn acme_issue_handler(
+    State(state): State<AppState>,
+    Json(req): Json<AcmeIssueRequest>,
+) -> Response {
+    match issue_cert_for_domain(
+        &state,
+        &req.domain,
+        req.challenge.as_deref(),
+        req.wildcard,
+        req.staging,
+        req.email.as_deref(),
+        req.cloudflare_api_token.as_deref(),
+    )
+    .await
+    {
+        Ok((domain, mode, crt_path)) => Json(serde_json::json!({
+            "ok": true,
+            "domain": domain,
+            "wildcard": req.wildcard,
+            "mode": mode,
+            "certPath": crt_path.display().to_string(),
+            "message": format!("Issued TLS certificate for {domain} via {mode} & reloaded Nginx")
+        }))
+        .into_response(),
+        Err((status, message)) => (status, Json(ApiError { ok: false, message })).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AcmeRenewDueRequest {
+    domain: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn run_auto_renew_due(
+    state: &AppState,
+    target_domain: Option<&str>,
+    force: bool,
+) -> (Vec<String>, Vec<String>, Vec<String>, String) {
+    let renew_before_days = state
+        .inner
+        .read()
+        .map(|g| g.acme.renew_before_days)
+        .unwrap_or(30);
+
+    let mut all_sites = state
+        .inner
+        .read()
+        .map(|g| g.sites.clone())
+        .unwrap_or_default();
+    for s in &mut all_sites {
+        inspect_site_tls(&state.certs_dir, s);
+    }
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &all_sites);
+    all_sites.extend(extra);
+
+    let mut renewed = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+
+    for site in &all_sites {
+        if let Some(target) = target_domain {
+            if !site.domain.eq_ignore_ascii_case(target) && site.id != target {
+                continue;
+            }
+        }
+        if !site.ssl.enabled && !force {
+            continue;
+        }
+        let is_due = force
+            || site.ssl.expires_days <= renew_before_days
+            || matches!(
+                site.ssl.tls_status.as_deref(),
+                Some("expired" | "expiring" | "san-mismatch" | "missing-cert")
+            );
+        if !is_due {
+            skipped.push(site.domain.clone());
+            continue;
+        }
+        match issue_cert_for_domain(state, &site.domain, None, false, None, None, None).await {
+            Ok((dom, mode, _)) => renewed.push(format!("{dom} ({mode})")),
+            Err((_, err)) => failed.push(format!("{}: {err}", site.domain)),
+        }
+    }
+
+    let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+    let summary = format!(
+        "Renewed {}, skipped {} healthy, failed {}",
+        renewed.len(),
+        skipped.len(),
+        failed.len()
+    );
+    if let Ok(mut guard) = state.inner.write() {
+        guard.acme.last_renew_run_at = Some(now);
+        guard.acme.last_renew_summary = Some(summary.clone());
+    }
+    state.persist();
+    (renewed, skipped, failed, summary)
+}
+
+async fn acme_renew_due_handler(
+    State(state): State<AppState>,
+    body: Option<Json<AcmeRenewDueRequest>>,
+) -> Response {
+    let req = body.map(|Json(v)| v).unwrap_or_default();
+    let (renewed, skipped, failed, summary) =
+        run_auto_renew_due(&state, req.domain.as_deref(), req.force).await;
+
+    let mut data = state
+        .inner
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    for s in &mut data.sites {
+        inspect_site_tls(&state.certs_dir, s);
+    }
+    let extra = discover_external_plugin_vhosts(&state.conf_dir, &state.certs_dir, &data.sites);
+    data.sites.extend(extra);
+
+    Json(serde_json::json!({
+        "ok": failed.is_empty(),
+        "renewed": renewed,
+        "skipped": skipped,
+        "failed": failed,
+        "summary": summary,
+        "message": if failed.is_empty() { summary } else { format!("{summary} — {}", failed.join("; ")) },
+        "state": data
+    }))
+    .into_response()
+}
+
 async fn update_security_handler(
     State(state): State<AppState>,
     Json(sec): Json<NginxGlobalSecurity>,
@@ -2122,7 +2942,13 @@ async fn update_security_handler(
         .map(|g| g.sites.clone())
         .unwrap_or_default();
     for s in &current_sites {
-        let body = render_site_conf(s, &state.sites_root, &sec, &state.certs_dir);
+        let body = render_site_conf(
+            s,
+            &state.sites_root,
+            &sec,
+            &state.certs_dir,
+            &state.acme_webroot,
+        );
         let _ = fs::write(state.conf_file_for(&s.domain), body);
     }
     if let Err(err) = state.test_and_reload_nginx().await {
@@ -2197,16 +3023,42 @@ async fn main() {
             .or_else(|| std::env::var("VPANEL_NGINX_CERTS_DIR").ok())
             .unwrap_or_else(|| "/etc/vpanel/certs".to_string()),
     );
+    let acme_webroot = PathBuf::from(
+        parse_arg("--acme-webroot")
+            .or_else(|| std::env::var("VPANEL_ACME_WEBROOT").ok())
+            .unwrap_or_else(|| "/var/www/vpanel-acme".to_string()),
+    );
 
     if let Some(parent) = socket_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::remove_file(&socket_path);
 
-    let state = AppState::new(data_dir, conf_dir, sites_root, certs_dir, false);
+    let state = AppState::new(data_dir, conf_dir, sites_root, certs_dir, acme_webroot, false);
     if let Ok(guard) = state.inner.read() {
         let _ = state.write_global_conf(&guard.global_security);
     }
+
+    // Background Auto-Renew Scheduler (checks every 12h for certs within renew_before_days)
+    let renew_state = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        loop {
+            let enabled = renew_state
+                .inner
+                .read()
+                .map(|g| g.acme.auto_renew_enabled)
+                .unwrap_or(false);
+            if enabled {
+                let (renewed, _skipped, failed, summary) =
+                    run_auto_renew_due(&renew_state, None, false).await;
+                if !renewed.is_empty() || !failed.is_empty() {
+                    info!(summary = %summary, "ACME v2 background auto-renew pass finished");
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(12 * 3600)).await;
+        }
+    });
 
     let listener = UnixListener::bind(&socket_path)
         .unwrap_or_else(|e| panic!("failed to bind Unix socket {}: {e}", socket_path.display()));
@@ -2278,11 +3130,12 @@ mod tests {
             root.join("conf.d"),
             root.join("sites"),
             certs_dir,
+            root.join("acme-webroot"),
             true,
         );
         let app = build_router(state.clone());
 
-        // Create static site tokobagus.test with Auto-SSL enabled -> verifies real TLS 1.3 + HSTS + 301 redirect!
+        // Create static site tokobagus.test with Auto-SSL enabled -> verifies real TLS 1.3 + HSTS + 301 redirect + ACME HTTP-01 webroot!
         let create_res = app
             .clone()
             .oneshot(
@@ -2299,16 +3152,68 @@ mod tests {
             .unwrap();
         assert_eq!(create_res.status(), StatusCode::CREATED);
 
-        // Verify generated Nginx .conf has HTTP->HTTPS 301, listen 443 ssl http2, TLSv1.3, HSTS, and scaffolded index.html
+        // Verify generated Nginx .conf has ACME HTTP-01 challenge location, HTTP->HTTPS 301, listen 443 ssl http2, TLSv1.3, HSTS, and scaffolded index.html
         let conf_file = root.join("conf.d/vpanel-tokobagus.test.conf");
         let conf_text = fs::read_to_string(&conf_file).expect("generated conf file");
         assert!(conf_text.contains("server_name tokobagus.test;"));
+        assert!(conf_text.contains("location ^~ /.well-known/acme-challenge/"));
         assert!(conf_text.contains("return 301 https://$host$request_uri;"));
         assert!(conf_text.contains("listen 443 ssl http2;"));
         assert!(conf_text.contains("ssl_protocols TLSv1.3;"));
         assert!(conf_text.contains("Strict-Transport-Security"));
         assert!(conf_text.contains("X-Frame-Options"));
         assert!(root.join("sites/tokobagus.test/index.html").is_file());
+
+        // Test ACME v2 config persistence (token stored chmod 0600 and never leaked) + issuance + auto-renew due
+        let cfg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/acme/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"email":"ssl@tokobagus.test","staging":true,"preferredChallenge":"http-01","autoRenewEnabled":true,"renewBeforeDays":30,"cloudflareApiToken":"cf_secret_token_test"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cfg_res.status(), StatusCode::OK);
+        let cred_meta = fs::metadata(state.cloudflare_cred_file()).unwrap();
+        assert_eq!(cred_meta.permissions().mode() & 0o777, 0o600);
+
+        let issue_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/acme/issue")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"domain":"tokobagus.test","challenge":"http-01","wildcard":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(issue_res.status(), StatusCode::OK);
+        assert!(root.join("certs/tokobagus.test.crt").is_file());
+        assert!(root.join("certs/tokobagus.test.key").is_file());
+
+        let renew_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/acme/renew-due")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"force":false}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(renew_res.status(), StatusCode::OK);
 
         // Delete site removes .conf cleanly
         let del_res = app

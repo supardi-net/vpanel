@@ -6690,3 +6690,151 @@ export async function signalLiveProcess(
 		return { ok: false, message: 'Network error signaling process' };
 	}
 }
+
+// ---------- Batch 3: Production ACME v2 Auto-SSL Engine (`vpanel-plugin-nginx`) ----------
+
+export interface LiveNginxAcmeConfig {
+	email: string;
+	staging: boolean;
+	preferredChallenge: 'http-01' | 'dns-01-cloudflare';
+	autoRenewEnabled: boolean;
+	renewBeforeDays: number;
+	syncMailTls: boolean;
+	lastRenewRunAt?: string | null;
+	lastRenewSummary?: string | null;
+	hasCloudflareToken: boolean;
+	acmeWebroot: string;
+	certbotAvailable: boolean;
+	acmeShAvailable: boolean;
+	dueDomains: string[];
+}
+
+export async function fetchLiveNginxAcmeConfig(
+	base: string,
+	nodeId?: string
+): Promise<LiveNginxAcmeConfig | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/acme/config`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveNginxAcmeConfig;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveNginxAcmeConfig(
+	base: string,
+	payload: {
+		email?: string;
+		staging?: boolean;
+		preferredChallenge?: 'http-01' | 'dns-01-cloudflare';
+		autoRenewEnabled?: boolean;
+		renewBeforeDays?: number;
+		syncMailTls?: boolean;
+		cloudflareApiToken?: string;
+		clearCloudflareToken?: boolean;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage & { config?: LiveNginxAcmeConfig }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/acme/config`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { config?: LiveNginxAcmeConfig }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'ACME policy saved' : `Save failed (HTTP ${res.status})`),
+			config: data.config
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
+
+export async function issueLiveNginxAcmeCert(
+	base: string,
+	payload: {
+		domain: string;
+		challenge?: 'http-01' | 'dns-01-cloudflare' | 'local-pki';
+		wildcard?: boolean;
+		staging?: boolean;
+		email?: string;
+		cloudflareApiToken?: string;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage & { domain?: string; mode?: string; certPath?: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/acme/issue`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { domain?: string; mode?: string; certPath?: string }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Certificate issued' : `ACME issue failed (HTTP ${res.status})`),
+			domain: data.domain,
+			mode: data.mode,
+			certPath: data.certPath
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
+
+export async function renewDueLiveNginxAcmeCerts(
+	base: string,
+	payload: { domain?: string; force?: boolean } = {},
+	nodeId?: string
+): Promise<
+	LiveApiMessage & {
+		renewed?: string[];
+		skipped?: string[];
+		failed?: string[];
+		summary?: string;
+		state?: NginxData;
+	}
+> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/nginx-proxy/proxy/acme/renew-due`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & {
+				renewed?: string[];
+				skipped?: string[];
+				failed?: string[];
+				summary?: string;
+				state?: NginxData;
+			}
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Auto-renew complete' : `Auto-renew failed (HTTP ${res.status})`),
+			renewed: data.renewed,
+			skipped: data.skipped,
+			failed: data.failed,
+			summary: data.summary,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
+	}
+}
