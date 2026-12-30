@@ -557,6 +557,30 @@ impl ControlPlaneDb {
                 channels_notified INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS metrics_samples (
+                ts INTEGER PRIMARY KEY,
+                cpu_pct REAL NOT NULL,
+                ram_pct REAL NOT NULL,
+                disk_pct REAL NOT NULL,
+                load_1m REAL NOT NULL,
+                net_in_mbps REAL NOT NULL,
+                net_out_mbps REAL NOT NULL,
+                ram_used_gb REAL NOT NULL,
+                disk_used_gb REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tenant_usage_samples (
+                ts INTEGER NOT NULL,
+                tenant_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                disk_used_mb REAL NOT NULL,
+                inodes_used INTEGER NOT NULL,
+                bandwidth_gb REAL NOT NULL,
+                PRIMARY KEY (ts, tenant_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_tenant_usage_tenant_ts
+                ON tenant_usage_samples(tenant_id, ts);
             "#,
         )
         .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
@@ -1978,6 +2002,277 @@ impl ControlPlaneDb {
         );
         Some(row.0)
     }
+
+    // ---------- Historical Time-Series Metrics & Tenant Quota Tracking (< 5 MB SQLite) ----------
+
+    pub fn insert_metrics_sample(&self, s: &MetricsTimeSeriesPoint) {
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                r#"
+                INSERT OR REPLACE INTO metrics_samples
+                    (ts, cpu_pct, ram_pct, disk_pct, load_1m, net_in_mbps, net_out_mbps, ram_used_gb, disk_used_gb)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "#,
+                params![
+                    s.ts,
+                    s.cpu_pct,
+                    s.ram_pct,
+                    s.disk_pct,
+                    s.load_1m,
+                    s.net_in_mbps,
+                    s.net_out_mbps,
+                    s.ram_used_gb,
+                    s.disk_used_gb
+                ],
+            );
+        }
+    }
+
+    pub fn insert_tenant_usage_sample(
+        &self,
+        ts: i64,
+        tenant_id: &str,
+        username: &str,
+        disk_used_mb: f64,
+        inodes_used: u64,
+        bandwidth_gb: f64,
+    ) {
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                r#"
+                INSERT OR REPLACE INTO tenant_usage_samples
+                    (ts, tenant_id, username, disk_used_mb, inodes_used, bandwidth_gb)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                params![
+                    ts,
+                    tenant_id,
+                    username,
+                    disk_used_mb,
+                    inodes_used as i64,
+                    bandwidth_gb
+                ],
+            );
+        }
+    }
+
+    pub fn prune_old_time_series(&self, retention_days: i64) -> usize {
+        let cutoff = Utc::now().timestamp() - retention_days.max(1) * 86_400;
+        let Ok(guard) = self.conn.lock() else {
+            return 0;
+        };
+        let n1 = guard
+            .execute("DELETE FROM metrics_samples WHERE ts < ?1", params![cutoff])
+            .unwrap_or(0);
+        let n2 = guard
+            .execute(
+                "DELETE FROM tenant_usage_samples WHERE ts < ?1",
+                params![cutoff],
+            )
+            .unwrap_or(0);
+        n1 + n2
+    }
+
+    pub fn query_metrics_series(
+        &self,
+        since_ts: i64,
+        bucket_secs: i64,
+    ) -> (Vec<MetricsTimeSeriesPoint>, usize, u64) {
+        let Ok(guard) = self.conn.lock() else {
+            return (Vec::new(), 0, 0);
+        };
+        let raw_count: i64 = guard
+            .query_row(
+                "SELECT COUNT(*) FROM metrics_samples WHERE ts >= ?1",
+                params![since_ts],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let total_rows: i64 = guard
+            .query_row("SELECT COUNT(*) FROM metrics_samples", [], |r| r.get(0))
+            .unwrap_or(0);
+        // Approximate storage in KB (~80 bytes per indexed SQLite row)
+        let est_kb = ((total_rows.max(0) as u64) * 80) / 1024 + 4;
+
+        // If raw rows in window are already compact (<= 120), return raw resolution for crisp detail
+        let effective_bucket = if raw_count <= 120 {
+            1
+        } else {
+            bucket_secs.max(60)
+        };
+
+        let sql = if effective_bucket <= 1 {
+            r#"
+            SELECT ts, cpu_pct, cpu_pct, ram_pct, ram_pct, disk_pct, load_1m, net_in_mbps, net_out_mbps, ram_used_gb, disk_used_gb
+            FROM metrics_samples
+            WHERE ts >= ?1
+            ORDER BY ts ASC
+            LIMIT 240
+            "#
+        } else {
+            r#"
+            SELECT
+                (ts / ?2) * ?2 AS bucket_ts,
+                AVG(cpu_pct),
+                MAX(cpu_pct),
+                AVG(ram_pct),
+                MAX(ram_pct),
+                AVG(disk_pct),
+                AVG(load_1m),
+                AVG(net_in_mbps),
+                AVG(net_out_mbps),
+                AVG(ram_used_gb),
+                AVG(disk_used_gb)
+            FROM metrics_samples
+            WHERE ts >= ?1
+            GROUP BY bucket_ts
+            ORDER BY bucket_ts ASC
+            LIMIT 240
+            "#
+        };
+
+        let Ok(mut stmt) = guard.prepare(sql) else {
+            return (Vec::new(), raw_count.max(0) as usize, est_kb);
+        };
+        let mapper = |row: &rusqlite::Row<'_>| {
+            let ts: i64 = row.get(0)?;
+            let label = chrono::DateTime::<Utc>::from_timestamp(ts, 0)
+                .map(|dt| dt.format("%m-%d %H:%M").to_string())
+                .unwrap_or_default();
+            Ok(MetricsTimeSeriesPoint {
+                ts,
+                label,
+                cpu_pct: round1_f64(row.get(1)?),
+                cpu_peak_pct: round1_f64(row.get(2)?),
+                ram_pct: round1_f64(row.get(3)?),
+                ram_peak_pct: round1_f64(row.get(4)?),
+                disk_pct: round1_f64(row.get(5)?),
+                load_1m: round2_f64(row.get(6)?),
+                net_in_mbps: round2_f64(row.get(7)?),
+                net_out_mbps: round2_f64(row.get(8)?),
+                ram_used_gb: round2_f64(row.get(9)?),
+                disk_used_gb: round2_f64(row.get(10)?),
+            })
+        };
+
+        let points: Vec<MetricsTimeSeriesPoint> = if effective_bucket <= 1 {
+            stmt.query_map(params![since_ts], mapper)
+                .map(|r| r.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            stmt.query_map(params![since_ts, effective_bucket], mapper)
+                .map(|r| r.flatten().collect())
+                .unwrap_or_default()
+        };
+
+        (points, raw_count.max(0) as usize, est_kb)
+    }
+
+    pub fn query_tenant_usage_series(
+        &self,
+        tenant_id: &str,
+        since_ts: i64,
+        bucket_secs: i64,
+    ) -> Vec<TenantUsagePoint> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let raw_count: i64 = guard
+            .query_row(
+                "SELECT COUNT(*) FROM tenant_usage_samples WHERE tenant_id = ?1 AND ts >= ?2",
+                params![tenant_id, since_ts],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let eff = if raw_count <= 96 {
+            1
+        } else {
+            bucket_secs.max(900)
+        };
+        let sql = if eff <= 1 {
+            r#"
+            SELECT ts, disk_used_mb, inodes_used, bandwidth_gb
+            FROM tenant_usage_samples
+            WHERE tenant_id = ?1 AND ts >= ?2
+            ORDER BY ts ASC
+            LIMIT 160
+            "#
+        } else {
+            r#"
+            SELECT
+                (ts / ?3) * ?3 AS bucket_ts,
+                AVG(disk_used_mb),
+                CAST(AVG(inodes_used) AS INTEGER),
+                MAX(bandwidth_gb)
+            FROM tenant_usage_samples
+            WHERE tenant_id = ?1 AND ts >= ?2
+            GROUP BY bucket_ts
+            ORDER BY bucket_ts ASC
+            LIMIT 160
+            "#
+        };
+        let Ok(mut stmt) = guard.prepare(sql) else {
+            return Vec::new();
+        };
+        let mapper = |row: &rusqlite::Row<'_>| {
+            let ts: i64 = row.get(0)?;
+            let label = chrono::DateTime::<Utc>::from_timestamp(ts, 0)
+                .map(|dt| dt.format("%m-%d %H:%M").to_string())
+                .unwrap_or_default();
+            Ok(TenantUsagePoint {
+                ts,
+                label,
+                disk_used_mb: round2_f64(row.get(1)?),
+                inodes_used: row.get::<_, i64>(2)?.max(0) as u64,
+                bandwidth_gb: round2_f64(row.get(3)?),
+            })
+        };
+        if eff <= 1 {
+            stmt.query_map(params![tenant_id, since_ts], mapper)
+                .map(|r| r.flatten().collect())
+                .unwrap_or_default()
+        } else {
+            stmt.query_map(params![tenant_id, since_ts, eff], mapper)
+                .map(|r| r.flatten().collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn round1_f64(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn round2_f64(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricsTimeSeriesPoint {
+    pub ts: i64,
+    pub label: String,
+    pub cpu_pct: f64,
+    pub cpu_peak_pct: f64,
+    pub ram_pct: f64,
+    pub ram_peak_pct: f64,
+    pub disk_pct: f64,
+    pub load_1m: f64,
+    pub net_in_mbps: f64,
+    pub net_out_mbps: f64,
+    pub ram_used_gb: f64,
+    pub disk_used_gb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantUsagePoint {
+    pub ts: i64,
+    pub label: String,
+    pub disk_used_mb: f64,
+    pub inodes_used: u64,
+    pub bandwidth_gb: f64,
 }
 
 pub fn validate_portal_domain(domain: &str) -> Result<(), String> {

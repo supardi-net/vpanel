@@ -6838,3 +6838,134 @@ export async function renewDueLiveNginxAcmeCerts(
 		return { ok: false, message: 'Could not reach vpanel-plugin-nginx sidecar' };
 	}
 }
+
+// ---------- Historical Resource Metrics, Bandwidth & Tenant Quota SQLite Time-Series (24h / 7d / 30d) ----------
+
+export type TimeSeriesRange = '24h' | '7d' | '30d';
+
+export interface LiveMetricsHistoryPoint {
+	ts: number;
+	label: string;
+	cpuPct: number;
+	cpuPeakPct: number;
+	ramPct: number;
+	ramPeakPct: number;
+	diskPct: number;
+	load1m: number;
+	netInMbps: number;
+	netOutMbps: number;
+	ramUsedGb: number;
+	diskUsedGb: number;
+}
+
+export interface LiveMetricsHistorySummary {
+	avgCpuPct: number;
+	peakCpuPct: number;
+	avgRamPct: number;
+	peakRamPct: number;
+	avgDiskPct: number;
+	peakDiskPct: number;
+	avgNetInMbps: number;
+	avgNetOutMbps: number;
+	peakNetMbps: number;
+	estimatedTransferGb: number;
+}
+
+export interface LiveMetricsHistoryResponse {
+	ok: boolean;
+	range: TimeSeriesRange;
+	resolutionSecs: number;
+	retentionDays: number;
+	sampleCount: number;
+	storageKb: number;
+	summary: LiveMetricsHistorySummary;
+	points: LiveMetricsHistoryPoint[];
+}
+
+export interface LiveTenantUsagePoint {
+	ts: number;
+	label: string;
+	diskUsedMb: number;
+	inodesUsed: number;
+	bandwidthGb: number;
+}
+
+export interface LiveTenantUsageSeriesView {
+	tenantId: string;
+	username: string;
+	primaryDomain: string;
+	packageName: string;
+	status: string;
+	diskUsedMb: number;
+	diskQuotaMb: number;
+	deltaDiskMb: number;
+	inodesUsed: number;
+	maxInodes: number;
+	bandwidthUsedGb: number;
+	bandwidthQuotaGb: number;
+	points: LiveTenantUsagePoint[];
+}
+
+export interface LiveTenantUsageHistoryResponse {
+	ok: boolean;
+	range: TimeSeriesRange;
+	retentionDays: number;
+	tenants: LiveTenantUsageSeriesView[];
+}
+
+export async function fetchLiveMetricsHistory(
+	base: string,
+	range: TimeSeriesRange = '24h'
+): Promise<LiveMetricsHistoryResponse | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/metrics/history?range=${encodeURIComponent(range)}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveMetricsHistoryResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function triggerLiveMetricsSample(
+	base: string
+): Promise<LiveApiMessage & { tenantsSampled?: number }> {
+	try {
+		const res = await fetch(`${base}/api/v1/metrics/history/sample`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { tenantsSampled?: number }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Snapshot recorded' : `Failed (HTTP ${res.status})`),
+			tenantsSampled: data.tenantsSampled
+		};
+	} catch {
+		return { ok: false, message: 'Network error recording metrics snapshot' };
+	}
+}
+
+export async function fetchLiveTenantUsageHistory(
+	base: string,
+	range: TimeSeriesRange = '24h',
+	tenantId?: string
+): Promise<LiveTenantUsageHistoryResponse | null> {
+	try {
+		const params = new URLSearchParams({ range });
+		if (tenantId) params.set('tenantId', tenantId);
+		const res = await fetch(`${base}/api/v1/hosting/usage-history?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveTenantUsageHistoryResponse;
+	} catch {
+		return null;
+	}
+}

@@ -177,6 +177,16 @@ pub fn build_admin_router(
         alerting_engine.spawn_background_watchdog();
     }
     let alerting_router = crate::alerting::build_alerting_router(alerting_engine);
+    let timeseries_engine = crate::timeseries::TimeSeriesEngine::new(
+        db.clone(),
+        collector.clone(),
+        auth.clone(),
+        files_root.clone(),
+    );
+    if !cfg!(test) {
+        timeseries_engine.spawn_background_recorder();
+    }
+    let timeseries_router = crate::timeseries::build_timeseries_router(timeseries_engine);
     let admin_hosting_state = AdminHostingState {
         db: db.clone(),
         auth: auth.clone(),
@@ -196,6 +206,7 @@ pub fn build_admin_router(
         .merge(fleet_router)
         .merge(ops_router)
         .merge(alerting_router)
+        .merge(timeseries_router)
         .merge(admin_hosting_router)
         .merge(billing_router)
         .merge(portal_api_router)

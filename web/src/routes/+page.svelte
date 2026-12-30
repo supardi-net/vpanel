@@ -1,25 +1,201 @@
 <script lang="ts">
+	import {
+		fetchLiveMetricsHistory,
+		fetchLiveTenantUsageHistory,
+		triggerLiveMetricsSample,
+		type LiveMetricsHistoryResponse,
+		type LiveTenantUsageHistoryResponse,
+		type TimeSeriesRange
+	} from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import Sparkline from '#lib/components/ui/Sparkline.svelte';
+	import TimeSeriesChart from '#lib/components/ui/TimeSeriesChart.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		Activity,
 		ArrowDownLeft,
 		ArrowUpRight,
+		BarChart3,
+		Camera,
 		Cpu,
 		HardDrive,
 		MemoryStick,
 		Network,
 		Plus,
 		Puzzle,
+		RefreshCw,
 		Server,
 		ShieldAlert,
 		ShieldCheck,
-		Terminal
+		Terminal,
+		Users
 	} from '@lucide/svelte';
+
+	let tsRange = $state<TimeSeriesRange>('24h');
+	let tsView = $state<'resources' | 'bandwidth' | 'tenants'>('resources');
+	let tsLoading = $state(false);
+	let tsSampling = $state(false);
+	let liveHistory = $state<LiveMetricsHistoryResponse | null>(null);
+	let liveTenantHistory = $state<LiveTenantUsageHistoryResponse | null>(null);
+
+	function buildMockHistory(range: TimeSeriesRange): LiveMetricsHistoryResponse {
+		const count = range === '24h' ? 24 : range === '7d' ? 28 : 30;
+		const stepSecs = range === '24h' ? 3600 : range === '7d' ? 21600 : 86400;
+		const now = Math.floor(Date.now() / 1000);
+		const baseCpu = panelStore.metrics.cpuPercent || 22;
+		const baseRam = panelStore.metrics.ramPercent || 44;
+		const baseDisk = panelStore.metrics.diskPercent || 52;
+		const points = Array.from({ length: count }, (_, i) => {
+			const ts = now - (count - 1 - i) * stepSecs;
+			const d = new Date(ts * 1000);
+			const label =
+				range === '24h'
+					? `${String(d.getHours()).padStart(2, '0')}:00`
+					: `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+			const wave = Math.sin(i * 0.65) * 9 + Math.cos(i * 0.3) * 5;
+			const cpu = Math.max(4, Math.min(96, Math.round((baseCpu + wave) * 10) / 10));
+			const ram = Math.max(12, Math.min(94, Math.round((baseRam + wave * 0.45) * 10) / 10));
+			const disk = Math.max(5, Math.min(98, Math.round((baseDisk + i * 0.08) * 10) / 10));
+			const netIn = Math.max(1.2, Math.round((18 + Math.abs(wave) * 2.1) * 100) / 100);
+			const netOut = Math.max(0.8, Math.round((9 + Math.abs(wave) * 1.1) * 100) / 100);
+			return {
+				ts,
+				label,
+				cpuPct: cpu,
+				cpuPeakPct: Math.min(100, Math.round((cpu + 6) * 10) / 10),
+				ramPct: ram,
+				ramPeakPct: Math.min(100, Math.round((ram + 3) * 10) / 10),
+				diskPct: disk,
+				load1m: Math.round((cpu / 25) * 100) / 100,
+				netInMbps: netIn,
+				netOutMbps: netOut,
+				ramUsedGb: panelStore.metrics.ramUsedGb,
+				diskUsedGb: panelStore.metrics.diskUsedGb
+			};
+		});
+		const avg = (arr: number[]) => Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10;
+		return {
+			ok: true,
+			range,
+			resolutionSecs: stepSecs,
+			retentionDays: 30,
+			sampleCount: count * (range === '24h' ? 60 : range === '7d' ? 360 : 1440),
+			storageKb: range === '30d' ? 3280 : range === '7d' ? 780 : 124,
+			summary: {
+				avgCpuPct: avg(points.map((p) => p.cpuPct)),
+				peakCpuPct: Math.max(...points.map((p) => p.cpuPeakPct)),
+				avgRamPct: avg(points.map((p) => p.ramPct)),
+				peakRamPct: Math.max(...points.map((p) => p.ramPeakPct)),
+				avgDiskPct: avg(points.map((p) => p.diskPct)),
+				peakDiskPct: Math.max(...points.map((p) => p.diskPct)),
+				avgNetInMbps: avg(points.map((p) => p.netInMbps)),
+				avgNetOutMbps: avg(points.map((p) => p.netOutMbps)),
+				peakNetMbps: Math.max(...points.map((p) => Math.round((p.netInMbps + p.netOutMbps) * 10) / 10)),
+				estimatedTransferGb: Math.round(count * stepSecs * 32 / 8192 * 100) / 100
+			},
+			points
+		};
+	}
+
+	function buildMockTenantHistory(range: TimeSeriesRange): LiveTenantUsageHistoryResponse {
+		const tenants = panelStore.hosting.tenants.slice(0, 6);
+		const pkgs = panelStore.hosting.packages;
+		const count = range === '24h' ? 12 : range === '7d' ? 14 : 15;
+		const now = Math.floor(Date.now() / 1000);
+		return {
+			ok: true,
+			range,
+			retentionDays: 30,
+			tenants: tenants.map((ten, tIdx) => {
+				const pkg = pkgs.find((p) => p.id === ten.packageId);
+				const diskMb = Math.round(ten.diskUsedGb * 1024 * 100) / 100;
+				const pts = Array.from({ length: count }, (_, i) => ({
+					ts: now - (count - 1 - i) * 3600,
+					label: `T-${count - 1 - i}`,
+					diskUsedMb: Math.max(4, Math.round((diskMb * (0.88 + (i / count) * 0.12) + tIdx) * 10) / 10),
+					inodesUsed: Math.round(ten.inodesUsed * (0.92 + (i / count) * 0.08)),
+					bandwidthGb: Math.round(ten.bandwidthUsedGb * ((i + 1) / count) * 100) / 100
+				}));
+				return {
+					tenantId: ten.id,
+					username: ten.username,
+					primaryDomain: ten.primaryDomain,
+					packageName: pkg?.name ?? ten.packageId,
+					status: ten.status,
+					diskUsedMb: diskMb,
+					diskQuotaMb: (pkg?.diskQuotaGb ?? 10) * 1024,
+					deltaDiskMb: Math.round((pts[pts.length - 1].diskUsedMb - pts[0].diskUsedMb) * 10) / 10,
+					inodesUsed: ten.inodesUsed,
+					maxInodes: pkg?.maxInodes ?? 150000,
+					bandwidthUsedGb: ten.bandwidthUsedGb,
+					bandwidthQuotaGb: pkg?.bandwidthGb ?? 250,
+					points: pts
+				};
+			})
+		};
+	}
+
+	async function loadHistoricalMetrics(range: TimeSeriesRange = tsRange) {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
+			liveHistory = null;
+			liveTenantHistory = null;
+			return;
+		}
+		tsLoading = true;
+		const [hist, tenHist] = await Promise.all([
+			fetchLiveMetricsHistory(panelStore.liveApiBase, range),
+			fetchLiveTenantUsageHistory(panelStore.liveApiBase, range)
+		]);
+		tsLoading = false;
+		if (hist) liveHistory = hist;
+		if (tenHist) liveTenantHistory = tenHist;
+	}
+
+	async function handleSnapshotNow() {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			tsSampling = true;
+			const res = await triggerLiveMetricsSample(panelStore.liveApiBase);
+			tsSampling = false;
+			if (!res.ok) {
+				toastStore.push('Snapshot failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push('Time-series snapshot saved', { description: res.message, tone: 'ok' });
+			await loadHistoricalMetrics(tsRange);
+			return;
+		}
+		toastStore.push('Snapshot recorded (mock mode)', { tone: 'ok' });
+	}
+
+	$effect(() => {
+		const range = tsRange;
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const srv = panelStore.activeServerId;
+		if (isLive && srv) {
+			void loadHistoricalMetrics(range);
+		}
+	});
+
+	const activeHistory = $derived(liveHistory ?? buildMockHistory(tsRange));
+	const activeTenantHistory = $derived(liveTenantHistory ?? buildMockTenantHistory(tsRange));
+	const historyLabels = $derived(activeHistory.points.map((p) => p.label));
+	const resourceSeries = $derived([
+		{ id: 'cpu', label: 'CPU', color: 'var(--accent)', values: activeHistory.points.map((p) => p.cpuPct) },
+		{ id: 'ram', label: 'RAM', color: 'var(--ok)', values: activeHistory.points.map((p) => p.ramPct) },
+		{ id: 'disk', label: 'Disk', color: 'var(--warn)', values: activeHistory.points.map((p) => p.diskPct), fill: false }
+	]);
+	const bandwidthSeries = $derived([
+		{ id: 'net-in', label: 'Inbound', color: 'var(--ok)', values: activeHistory.points.map((p) => p.netInMbps) },
+		{ id: 'net-out', label: 'Outbound', color: 'var(--info)', values: activeHistory.points.map((p) => p.netOutMbps) }
+	]);
+
+	function tenantDiskPct(diskUsedMb: number, diskQuotaMb: number): number {
+		return Math.min(100, Math.round((diskUsedMb / Math.max(diskQuotaMb, 1)) * 100));
+	}
 
 	function formatUptime(sec: number): string {
 		const days = Math.floor(sec / 86400);
@@ -319,6 +495,189 @@
 				</span>
 			</div>
 		</article>
+	</section>
+
+	<!-- Historical Resource Metrics, Bandwidth & Tenant Quota Trends (SQLite Time-Series 24h / 7d / 30d) -->
+	<section class="vp-card p-5 space-y-4" aria-label="Historical Resource Metrics">
+		<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+			<div>
+				<div class="flex flex-wrap items-center gap-2">
+					<BarChart3 size={16} style="color: var(--accent);" />
+					<h3 class="text-sm font-semibold tracking-tight">Historical Metrics &amp; Bandwidth (SQLite Time-Series)</h3>
+					<Badge tone="info">{activeHistory.retentionDays}d retention</Badge>
+					<Badge tone="neutral">{activeHistory.storageKb} KB DB</Badge>
+				</div>
+				<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+					Persisted 1-minute host samples &amp; 15-minute per-tenant quota history surviving daemon restarts ({activeHistory.sampleCount} samples in window).
+				</p>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-2">
+				<div
+					class="inline-flex rounded-lg border p-0.5 text-xs"
+					style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+					role="group"
+					aria-label="Time range"
+				>
+					{#each [
+						{ id: '24h', label: '24 Hours' },
+						{ id: '7d', label: '7 Days' },
+						{ id: '30d', label: '30 Days' }
+					] as opt (opt.id)}
+						<button
+							type="button"
+							class="rounded-md px-2.5 py-1 font-medium transition-colors"
+							style={tsRange === opt.id
+								? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+								: 'color: var(--text-secondary);'}
+							onclick={() => (tsRange = opt.id as TimeSeriesRange)}
+						>
+							{opt.label}
+						</button>
+					{/each}
+				</div>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary px-2.5 py-1.5 text-xs"
+					disabled={tsSampling}
+					onclick={() => void handleSnapshotNow()}
+					title="Record immediate SQLite metrics & tenant quota snapshot"
+				>
+					<Camera size={13} />
+					{tsSampling ? 'Recording…' : 'Snapshot'}
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-ghost p-1.5"
+					aria-label="Refresh historical metrics"
+					disabled={tsLoading}
+					onclick={() => void loadHistoricalMetrics(tsRange)}
+				>
+					<RefreshCw size={13} class={tsLoading ? 'animate-spin' : ''} />
+				</button>
+			</div>
+		</div>
+
+		<!-- Metric View Switcher + Window KPI Summary -->
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+			<div
+				class="inline-flex rounded-lg border p-0.5 text-xs"
+				style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+				role="tablist"
+				aria-label="Historical chart view"
+			>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={tsView === 'resources'}
+					class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium"
+					style={tsView === 'resources'
+						? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+						: 'color: var(--text-secondary);'}
+					onclick={() => (tsView = 'resources')}
+				>
+					<Cpu size={12} />
+					CPU / RAM / Disk
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={tsView === 'bandwidth'}
+					class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium"
+					style={tsView === 'bandwidth'
+						? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+						: 'color: var(--text-secondary);'}
+					onclick={() => (tsView = 'bandwidth')}
+				>
+					<Network size={12} />
+					Bandwidth (Mbps)
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={tsView === 'tenants'}
+					class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium"
+					style={tsView === 'tenants'
+						? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+						: 'color: var(--text-secondary);'}
+					onclick={() => (tsView = 'tenants')}
+				>
+					<Users size={12} />
+					Tenant Quotas ({activeTenantHistory.tenants.length})
+				</button>
+			</div>
+
+			<div class="flex flex-wrap items-center gap-3 font-mono text-[11px]" style="color: var(--text-secondary);">
+				<span>CPU Avg/Peak: <strong style="color: var(--text-primary);">{activeHistory.summary.avgCpuPct}% / {activeHistory.summary.peakCpuPct}%</strong></span>
+				<span>RAM Peak: <strong style="color: var(--text-primary);">{activeHistory.summary.peakRamPct}%</strong></span>
+				<span>Peak Net: <strong style="color: var(--text-primary);">{activeHistory.summary.peakNetMbps} Mbps</strong></span>
+				<span>Est. Transfer: <strong style="color: var(--text-primary);">{activeHistory.summary.estimatedTransferGb} GB</strong></span>
+			</div>
+		</div>
+
+		{#if tsView === 'resources'}
+			<TimeSeriesChart
+				labels={historyLabels}
+				series={resourceSeries}
+				unit="%"
+				max={100}
+				ariaLabel="Historical CPU, RAM, and Disk usage over {tsRange}"
+			/>
+		{:else if tsView === 'bandwidth'}
+			<TimeSeriesChart
+				labels={historyLabels}
+				series={bandwidthSeries}
+				unit="Mbps"
+				ariaLabel="Historical inbound and outbound bandwidth over {tsRange}"
+			/>
+		{:else}
+			{#if activeTenantHistory.tenants.length === 0}
+				<div class="rounded-xl border py-8 text-center text-xs" style="border-color: var(--border-subtle); color: var(--text-muted);">
+					No hosting tenants provisioned yet. Create a tenant in Multi-Tenant Hosting to track per-tenant disk &amp; quota history.
+				</div>
+			{:else}
+				<div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+					{#each activeTenantHistory.tenants as ten (ten.tenantId)}
+						<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+							<div class="flex items-start justify-between gap-2">
+								<div class="min-w-0">
+									<p class="truncate font-mono text-xs font-semibold">{ten.username}</p>
+									<p class="truncate text-[11px]" style="color: var(--text-secondary);">
+										{ten.primaryDomain} · {ten.packageName}
+									</p>
+								</div>
+								<Badge tone={ten.deltaDiskMb > 50 ? 'warn' : 'ok'}>
+									{ten.deltaDiskMb >= 0 ? `+${ten.deltaDiskMb}` : ten.deltaDiskMb} MB
+								</Badge>
+							</div>
+							<Sparkline
+								values={ten.points.map((p) => p.diskUsedMb)}
+								max={Math.max(ten.diskUsedMb * 1.2, 10)}
+								color="var(--accent)"
+								height={42}
+								label="Disk trend for {ten.username}"
+							/>
+							<div class="grid grid-cols-3 gap-2 font-mono text-[11px]" style="color: var(--text-secondary);">
+								<div>
+									<span class="block text-[10px]" style="color: var(--text-muted);">
+										Disk ({tenantDiskPct(ten.diskUsedMb, ten.diskQuotaMb)}%)
+									</span>
+									<strong>{ten.diskUsedMb.toFixed(1)} MB</strong>
+								</div>
+								<div>
+									<span class="block text-[10px]" style="color: var(--text-muted);">Inodes</span>
+									<strong>{ten.inodesUsed.toLocaleString()}</strong>
+								</div>
+								<div>
+									<span class="block text-[10px]" style="color: var(--text-muted);">Bandwidth</span>
+									<strong>{ten.bandwidthUsedGb} / {ten.bandwidthQuotaGb} GB</strong>
+								</div>
+							</div>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		{/if}
 	</section>
 
 	<!-- Dynamic Plugin Widgets Slot -->

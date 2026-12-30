@@ -8,6 +8,7 @@ mod portal;
 mod portal_apps;
 mod portal_backups;
 mod routes;
+mod timeseries;
 
 use tokio::net::TcpListener;
 use tracing::info;
