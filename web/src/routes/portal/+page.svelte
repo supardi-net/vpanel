@@ -16,30 +16,38 @@
 		deleteLivePortalSshKey,
 		dropLivePortalDatabase,
 		exchangeLivePortalSso,
+		extractLivePortalFile,
 		fetchLivePortalApps,
 		fetchLivePortalBackups,
+		fetchLivePortalDomainsSsl,
 		fetchLivePortalFiles,
 		fetchLivePortalMailboxes,
 		fetchLivePortalMe,
 		fetchLivePortalResources,
 		fetchLivePortalSftp,
 		installLivePortalApp,
+		issueLivePortalDomainSsl,
 		logoutLivePortal,
+		mkdirLivePortalFile,
 		pushLivePortalStaging,
 		readLivePortalFile,
 		removeLivePortalDomain,
+		renameLivePortalFile,
 		resolveLiveApiBase,
 		restoreLivePortalBackup,
 		toggleLivePortalSftp,
+		uploadLivePortalFile,
 		writeLivePortalFile,
 		type LivePortalAppEntry,
 		type LivePortalBackupEntry,
 		type LivePortalDatabase,
+		type LivePortalDomainSslEntry,
 		type LivePortalFileItem,
 		type LivePortalMailboxEntry,
 		type LivePortalSftpState
 	} from '#lib/api/client';
 	import type { HostingPackage, HostingTenant } from '#lib/api/types';
+	import DbTableBrowser from '#lib/components/plugins/DbTableBrowser.svelte';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
@@ -47,6 +55,7 @@
 	import { themeStore } from '#lib/stores/theme.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		AlertTriangle,
 		Archive,
 		ArrowLeft,
 		ArrowUpRight,
@@ -58,6 +67,7 @@
 		FileText,
 		Folder,
 		FolderOpen,
+		FolderPlus,
 		GitBranch,
 		Globe,
 		KeyRound,
@@ -66,14 +76,17 @@
 		LogOut,
 		Mail,
 		Moon,
+		Pencil,
 		Plus,
 		RefreshCw,
 		Rocket,
 		RotateCcw,
 		ShieldCheck,
 		Sun,
+		Table2,
 		Terminal,
 		Trash2,
+		Upload,
 		XCircle
 	} from '@lucide/svelte';
 
@@ -100,7 +113,20 @@
 	let editingFileContent = $state('');
 	let savingFile = $state(false);
 	let newFileName = $state('');
+	let newFolderName = $state('');
+	let uploadingFile = $state(false);
+	let extractingPath = $state<string | null>(null);
+	let renameEntry = $state<LivePortalFileItem | null>(null);
+	let renameNextName = $state('');
+	let renamingFile = $state(false);
 	let portalBooted = false;
+
+	// Live Feature Parity: Scoped DB Browser, Per-Domain SSL Status
+	let dbBrowserOpen = $state(false);
+	let dbBrowserTarget = $state('');
+	let liveDomainsSsl = $state<LivePortalDomainSslEntry[]>([]);
+	let loadingSsl = $state(false);
+	let issuingSslDomain = $state<string | null>(null);
 
 	// Milestone 1: Live 1-Click Apps, Tenant Mailboxes, & SFTP Chroot Jail
 	let liveApps = $state<LivePortalAppEntry[]>([]);
@@ -429,10 +455,179 @@
 	function selectPortalTab(next: 'overview' | 'domains' | 'apps' | 'mail' | 'backups' | 'access') {
 		activeTab = next;
 		if (!livePortalDetected || livePortalBase === null) return;
+		if (next === 'domains') void loadLiveDomainsSsl(livePortalBase);
 		if (next === 'apps') void loadLiveApps(livePortalBase);
 		if (next === 'mail') void loadLiveMailboxes(livePortalBase);
 		if (next === 'backups') void loadLiveBackups(livePortalBase);
 		if (next === 'access') void loadLiveSftp(livePortalBase);
+	}
+
+	async function loadLiveDomainsSsl(base: string) {
+		loadingSsl = true;
+		try {
+			const res = await fetchLivePortalDomainsSsl(base);
+			if (res.ok) {
+				liveDomainsSsl = res.domains;
+			}
+		} finally {
+			loadingSsl = false;
+		}
+	}
+
+	function sslInfoFor(domain: string): LivePortalDomainSslEntry | null {
+		return liveDomainsSsl.find((d) => d.domain.toLowerCase() === domain.toLowerCase()) ?? null;
+	}
+
+	function sslBadgeTone(status: string | undefined): 'ok' | 'warn' | 'danger' | 'neutral' {
+		if (status === 'valid') return 'ok';
+		if (status === 'expiring' || status === 'san-mismatch') return 'warn';
+		if (status === 'expired' || status === 'missing-cert') return 'danger';
+		return 'neutral';
+	}
+
+	function sslBadgeLabel(info: LivePortalDomainSslEntry | null): string {
+		if (!info) return 'TLS 1.3 Active';
+		if (info.status === 'valid') {
+			return info.expiresDays ? `TLS Valid (${info.expiresDays}d)` : 'TLS Valid';
+		}
+		if (info.status === 'expiring') {
+			return `Expiring (${info.expiresDays ?? 0}d)`;
+		}
+		if (info.status === 'san-mismatch') return 'SAN Mismatch';
+		if (info.status === 'expired') return 'Cert Expired';
+		if (info.status === 'missing-cert') return 'No Cert';
+		return 'HTTPS Off';
+	}
+
+	async function handleIssuePortalSsl(domain: string) {
+		if (!livePortalBase || issuingSslDomain) return;
+		issuingSslDomain = domain;
+		try {
+			const res = await issueLivePortalDomainSsl(livePortalBase, domain);
+			toastStore.push(res.ok ? `Auto-SSL updated for ${domain}` : 'Auto-SSL issue failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			await loadLiveDomainsSsl(livePortalBase);
+		} finally {
+			issuingSslDomain = null;
+		}
+	}
+
+	function openPortalDbBrowser(dbName?: string) {
+		if (dbName) {
+			dbBrowserTarget = dbName;
+		} else if (!dbBrowserTarget && portalDbNames.length > 0) {
+			dbBrowserTarget = portalDbNames[0];
+		}
+		dbBrowserOpen = true;
+		selectPortalTab('apps');
+	}
+
+	async function createNewPortalFolder(e: SubmitEvent) {
+		e.preventDefault();
+		const clean = newFolderName.trim().replace(/^\/+/, '');
+		if (!clean || !livePortalBase || !fileDomain) return;
+		const rel = filePath ? `${filePath}/${clean}` : clean;
+		const res = await mkdirLivePortalFile(livePortalBase, fileDomain, rel);
+		if (!res.ok) {
+			toastStore.push('Failed creating folder', { description: res.message, tone: 'danger' });
+			return;
+		}
+		newFolderName = '';
+		await loadPortalFiles(fileDomain, filePath);
+		toastStore.push(res.message, { tone: 'ok' });
+	}
+
+	async function handlePortalFileUpload(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file || !livePortalBase || !fileDomain) return;
+		if (file.size > 25 * 1024 * 1024) {
+			toastStore.push('Upload too large', {
+				description: 'Maximum browser upload size is 25 MiB. Use SFTP for larger files.',
+				tone: 'danger'
+			});
+			return;
+		}
+		uploadingFile = true;
+		try {
+			const buf = await file.arrayBuffer();
+			const bytes = new Uint8Array(buf);
+			let binary = '';
+			const chunkSize = 0x8000;
+			for (let i = 0; i < bytes.length; i += chunkSize) {
+				binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+			}
+			const b64 = btoa(binary);
+			const res = await uploadLivePortalFile(livePortalBase, fileDomain, filePath, file.name, b64);
+			toastStore.push(res.ok ? `Uploaded ${file.name}` : 'Upload failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) {
+				await Promise.all([loadPortalFiles(fileDomain, filePath), loadLiveResources(livePortalBase)]);
+			}
+		} finally {
+			uploadingFile = false;
+		}
+	}
+
+	function isExtractableArchive(name: string): boolean {
+		const lower = name.toLowerCase();
+		return lower.endsWith('.zip') || lower.endsWith('.tar.gz') || lower.endsWith('.tgz');
+	}
+
+	async function handleExtractPortalArchive(entry: LivePortalFileItem) {
+		if (!livePortalBase || !fileDomain || extractingPath) return;
+		extractingPath = entry.path;
+		try {
+			const res = await extractLivePortalFile(livePortalBase, fileDomain, entry.path);
+			toastStore.push(res.ok ? 'Archive extracted' : 'Extract failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) {
+				await Promise.all([loadPortalFiles(fileDomain, filePath), loadLiveResources(livePortalBase)]);
+			}
+		} finally {
+			extractingPath = null;
+		}
+	}
+
+	function openRenamePortalModal(entry: LivePortalFileItem) {
+		renameEntry = entry;
+		renameNextName = entry.name;
+	}
+
+	async function submitRenamePortalFile(e: SubmitEvent) {
+		e.preventDefault();
+		if (!renameEntry || !livePortalBase || !fileDomain || !renameNextName.trim() || renamingFile) return;
+		const cleanName = renameNextName.trim().replace(/^\/+/, '');
+		if (cleanName.includes('/') || cleanName.includes('..')) {
+			toastStore.push('Invalid filename', { description: 'Name cannot contain / or ..', tone: 'danger' });
+			return;
+		}
+		const parentDir = renameEntry.path.includes('/')
+			? renameEntry.path.slice(0, renameEntry.path.lastIndexOf('/'))
+			: '';
+		const nextPath = parentDir ? `${parentDir}/${cleanName}` : cleanName;
+		renamingFile = true;
+		try {
+			const res = await renameLivePortalFile(livePortalBase, fileDomain, renameEntry.path, nextPath);
+			toastStore.push(res.ok ? 'Item renamed' : 'Rename failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) {
+				if (editingFilePath === renameEntry.path) editingFilePath = nextPath;
+				renameEntry = null;
+				await loadPortalFiles(fileDomain, filePath);
+			}
+		} finally {
+			renamingFile = false;
+		}
 	}
 
 	async function loadLiveResources(base: string) {
@@ -646,6 +841,14 @@
 						s.domain.endsWith(`.${tenant.primaryDomain}`)
 				)
 			: []
+	);
+
+	const portalDbNames = $derived(
+		livePortalDetected
+			? liveDatabases.map((d) => d.name)
+			: tenant
+				? [`tn_${tenant.username}_wp`]
+				: []
 	);
 
 	let activeTab = $state<'overview' | 'domains' | 'apps' | 'mail' | 'backups' | 'access'>('overview');
@@ -964,8 +1167,8 @@
 						<p class="text-xs" style="color: var(--text-secondary);">
 							Primary domain <strong class="font-mono">{tenant.primaryDomain}</strong> with Auto-SSL TLS 1.3.
 						</p>
-						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => (activeTab = 'domains')}>
-							Manage Domains →
+						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => selectPortalTab('domains')}>
+							Manage Domains &amp; SSL →
 						</button>
 					</div>
 
@@ -1006,23 +1209,20 @@
 						<div class="flex items-center justify-between">
 							<div class="flex items-center gap-2 font-semibold text-sm">
 								<Database size={16} style="color: var(--accent);" />
-								MariaDB &amp; Adminer
+								MariaDB &amp; Table Browser
 							</div>
 							<Badge tone="neutral">{tenant.databasesCount} / {pkg.maxDatabases}</Badge>
 						</div>
 						<p class="text-xs" style="color: var(--text-secondary);">
-							Launch isolated Web DB Explorer for your databases with zero exposed public URL.
+							Browse tables, inspect schema, run scoped SQL queries &amp; import <code class="font-mono">.sql</code> dumps directly — zero exposed phpMyAdmin URL.
 						</p>
 						<button
 							type="button"
 							class="vp-btn vp-btn-secondary text-xs"
-							onclick={() =>
-								toastStore.push(`Launched scoped Adminer SSO for ${tenant.username}`, {
-									tone: 'ok'
-								})}
+							onclick={() => openPortalDbBrowser()}
 						>
-							<ExternalLink size={12} />
-							Launch Web DB Explorer
+							<Table2 size={12} />
+							Open Table Browser &amp; SQL
 						</button>
 					</div>
 
@@ -1053,12 +1253,18 @@
 							<Badge tone="ok">Port 22 TLS</Badge>
 						</div>
 						<p class="font-mono text-[11px]" style="color: var(--text-secondary);">
-							/home/{tenant.username}/public_html
+							/home/{tenant.username}/sites
 						</p>
-						<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => void copySftp()}>
-							<Copy size={12} />
-							Copy FileZilla SFTP URI
-						</button>
+						<div class="flex flex-wrap gap-2">
+							<button type="button" class="vp-btn vp-btn-primary text-xs" onclick={() => selectPortalTab('access')}>
+								<FolderOpen size={12} />
+								Open File Manager
+							</button>
+							<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => void copySftp()}>
+								<Copy size={12} />
+								Copy SFTP URI
+							</button>
+						</div>
 					</div>
 
 					<div class="vp-card p-5 space-y-3">
@@ -1079,11 +1285,24 @@
 				</section>
 			{:else if activeTab === 'domains'}
 				<section class="vp-card p-5 space-y-4">
-					<div>
-						<h3 class="text-sm font-semibold">Your Domains ({tenant.domainsCount} / {pkg.maxDomains})</h3>
-						<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-							Add addon domains directly under <code class="font-mono">/home/{tenant.username}</code>.
-						</p>
+					<div class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+						<div>
+							<h3 class="text-sm font-semibold">Your Domains &amp; Auto-SSL ({tenant.domainsCount} / {pkg.maxDomains})</h3>
+							<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+								Add addon domains directly under <code class="font-mono">/home/{tenant.username}/sites</code> with live per-domain X.509 certificate inspection &amp; Auto-SSL.
+							</p>
+						</div>
+						{#if livePortalDetected && livePortalBase}
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs shrink-0 self-start sm:self-auto"
+								disabled={loadingSsl}
+								onclick={() => void loadLiveDomainsSsl(livePortalBase!)}
+							>
+								<RefreshCw size={12} class={loadingSsl ? 'animate-spin' : ''} />
+								Refresh SSL Status
+							</button>
+						{/if}
 					</div>
 
 					<form class="flex flex-col gap-2 sm:flex-row" onsubmit={handleAddAddon}>
@@ -1101,56 +1320,77 @@
 						</button>
 					</form>
 
-					<div class="space-y-2">
-						<div
-							class="flex items-center justify-between rounded-xl border px-4 py-2.5"
-							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
-						>
-							<div class="flex items-center gap-2">
-								<a
-									href={`https://${tenant.primaryDomain}`}
-									target="_blank"
-									rel="noreferrer"
-									class="inline-flex items-center gap-1 font-mono text-xs font-semibold hover:underline"
-								>
-									{tenant.primaryDomain}
-									<ExternalLink size={11} style="color: var(--text-muted);" />
-								</a>
-								<Badge tone="ok">Primary</Badge>
-							</div>
-							<span class="font-mono text-[11px]" style="color: var(--text-muted);">TLS 1.3 Active</span>
-						</div>
-						{#each tenant.addonDomains as dom (dom)}
+					<div class="space-y-2.5">
+						{#each [
+							{ dom: tenant.primaryDomain, primary: true },
+							...tenant.addonDomains.map((d) => ({ dom: d, primary: false }))
+						] as item (item.dom)}
 							<div
-								class="flex items-center justify-between rounded-xl border px-4 py-2.5"
+								class="rounded-xl border px-4 py-3 space-y-1.5"
 								style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
 							>
-								<a
-									href={`https://${dom}`}
-									target="_blank"
-									rel="noreferrer"
-									class="inline-flex items-center gap-1 font-mono text-xs font-semibold hover:underline"
-								>
-									{dom}
-									<ExternalLink size={11} style="color: var(--text-muted);" />
-								</a>
-								<button
-									type="button"
-									class="vp-btn vp-btn-ghost p-1.5"
-									aria-label={`Remove ${dom}`}
-									onclick={async () => {
-										const ok = await confirmStore.ask({
-											title: 'Remove Addon Domain?',
-											description:
-												'Detaches this addon domain from your hosting account immediately.',
-											target: dom,
-											confirmLabel: 'Remove Domain'
-										});
-										if (ok) await handleRemoveAddon(dom);
-									}}
-								>
-									<Trash2 size={13} style="color: var(--danger);" />
-								</button>
+								<div class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+									<div class="flex flex-wrap items-center gap-2">
+										<a
+											href={`https://${item.dom}`}
+											target="_blank"
+											rel="noreferrer"
+											class="inline-flex items-center gap-1 font-mono text-xs font-semibold hover:underline"
+										>
+											{item.dom}
+											<ExternalLink size={11} style="color: var(--text-muted);" />
+										</a>
+										{#if item.primary}
+											<Badge tone="ok">Primary</Badge>
+										{/if}
+										<Badge tone={sslBadgeTone(sslInfoFor(item.dom)?.status)} dot>
+											{sslBadgeLabel(sslInfoFor(item.dom))}
+										</Badge>
+										{#if sslInfoFor(item.dom)?.issuer}
+											<span class="font-mono text-[11px]" style="color: var(--text-muted);">
+												{sslInfoFor(item.dom)?.issuer}
+											</span>
+										{/if}
+									</div>
+									<div class="flex items-center gap-1.5 shrink-0">
+										{#if livePortalDetected}
+											<button
+												type="button"
+												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+												disabled={issuingSslDomain !== null}
+												onclick={() => void handleIssuePortalSsl(item.dom)}
+											>
+												<ShieldCheck size={12} />
+												{issuingSslDomain === item.dom ? 'Issuing…' : 'Issue / Verify SSL'}
+											</button>
+										{/if}
+										{#if !item.primary}
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												aria-label={`Remove ${item.dom}`}
+												onclick={async () => {
+													const ok = await confirmStore.ask({
+														title: 'Remove Addon Domain?',
+														description:
+															'Detaches this addon domain from your hosting account immediately.',
+														target: item.dom,
+														confirmLabel: 'Remove Domain'
+													});
+													if (ok) await handleRemoveAddon(item.dom);
+												}}
+											>
+												<Trash2 size={13} style="color: var(--danger);" />
+											</button>
+										{/if}
+									</div>
+								</div>
+								{#if sslInfoFor(item.dom)?.warning}
+									<p class="flex items-center gap-1.5 text-[11px]" style="color: var(--warn);">
+										<AlertTriangle size={12} class="shrink-0" />
+										<span>{sslInfoFor(item.dom)?.warning}</span>
+									</p>
+								{/if}
 							</div>
 						{/each}
 					</div>
@@ -1224,19 +1464,75 @@
 												{db.username}@{db.host} · {db.sizeMb} MB · {db.tablesCount} table(s)
 											</p>
 										</div>
-										<button
-											type="button"
-											class="vp-btn vp-btn-ghost p-1.5"
-											style="color: var(--danger);"
-											aria-label={`Drop ${db.name}`}
-											onclick={() => void handleDropPortalDb(db.name)}
-										>
-											<Trash2 size={14} />
-										</button>
+										<div class="flex items-center gap-1.5 shrink-0">
+											<button
+												type="button"
+												class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+												onclick={() => openPortalDbBrowser(db.name)}
+											>
+												<Table2 size={12} />
+												Browse Tables &amp; SQL
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1.5"
+												style="color: var(--danger);"
+												aria-label={`Drop ${db.name}`}
+												onclick={() => void handleDropPortalDb(db.name)}
+											>
+												<Trash2 size={14} />
+											</button>
+										</div>
 									</div>
 								{/each}
 							</div>
 						{/if}
+					</section>
+				{/if}
+
+				<!-- Scoped Tenant Table Browser & SQL Runner (Adminer-lite) -->
+				{#if dbBrowserOpen}
+					<section class="space-y-2">
+						<div class="flex items-center justify-between">
+							<p class="text-xs font-medium" style="color: var(--text-secondary);">
+								Tenant-isolated SQL &amp; Table Browser — restricted strictly to <code class="font-mono">tn_{tenant.username}_*</code> databases.
+							</p>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+								onclick={() => (dbBrowserOpen = false)}
+							>
+								Hide Browser
+							</button>
+						</div>
+						<DbTableBrowser
+							pluginId="mariadb-db"
+							engineLabel="MariaDB (Tenant Scoped)"
+							apiMode="portal"
+							portalBase={livePortalDetected ? livePortalBase : null}
+							databases={portalDbNames}
+							initialDb={dbBrowserTarget}
+						/>
+					</section>
+				{:else if !livePortalDetected}
+					<section class="vp-card p-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+						<div class="flex items-center gap-2.5">
+							<Table2 size={16} style="color: var(--accent);" />
+							<div>
+								<h3 class="text-sm font-semibold">Tenant Table Browser &amp; SQL Runner</h3>
+								<p class="text-xs" style="color: var(--text-secondary);">
+									Inspect tables, browse rows, run SQL queries &amp; import <code class="font-mono">.sql</code> dumps scoped to <code class="font-mono">tn_{tenant.username}_*</code>.
+								</p>
+							</div>
+						</div>
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary text-xs shrink-0"
+							onclick={() => openPortalDbBrowser()}
+						>
+							<Table2 size={13} />
+							Open Table Browser &amp; SQL
+						</button>
 					</section>
 				{/if}
 
@@ -1749,14 +2045,46 @@
 										type="text"
 										placeholder="newfile.html"
 										aria-label="New file name"
-										class="vp-input w-32 font-mono text-xs"
+										class="vp-input w-28 font-mono text-xs"
 										bind:value={newFileName}
 									/>
 									<button type="submit" class="vp-btn vp-btn-secondary text-xs">
 										<Plus size={12} />
-										New
+										File
 									</button>
 								</form>
+								<form class="flex items-center gap-1.5" onsubmit={createNewPortalFolder}>
+									<input
+										type="text"
+										placeholder="assets"
+										aria-label="New folder name"
+										class="vp-input w-24 font-mono text-xs"
+										bind:value={newFolderName}
+									/>
+									<button type="submit" class="vp-btn vp-btn-secondary text-xs">
+										<FolderPlus size={12} />
+										Folder
+									</button>
+								</form>
+								<label class="vp-btn vp-btn-primary text-xs cursor-pointer">
+									<Upload size={12} />
+									{uploadingFile ? 'Uploading…' : 'Upload'}
+									<input
+										type="file"
+										class="sr-only"
+										disabled={uploadingFile}
+										onchange={handlePortalFileUpload}
+									/>
+								</label>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost p-1.5"
+									aria-label="Refresh files"
+									disabled={loadingFiles}
+									onclick={() => void loadPortalFiles(fileDomain || tenant.primaryDomain, filePath)}
+								>
+									<RefreshCw size={13} class={loadingFiles ? 'animate-spin' : ''} />
+								</button>
 							</div>
 						</div>
 
@@ -1808,15 +2136,47 @@
 												</span>
 											{/if}
 										</button>
-										<button
-											type="button"
-											class="vp-btn vp-btn-ghost p-1"
-											style="color: var(--danger);"
-											aria-label={`Delete ${entry.name}`}
-											onclick={() => void removePortalFile(entry)}
-										>
-											<Trash2 size={13} />
-										</button>
+										<div class="flex items-center gap-1 shrink-0">
+											{#if !entry.isDir && isExtractableArchive(entry.name)}
+												<button
+													type="button"
+													class="vp-btn vp-btn-secondary px-2 py-1 text-[11px]"
+													disabled={extractingPath !== null}
+													onclick={() => void handleExtractPortalArchive(entry)}
+												>
+													<Archive size={12} />
+													{extractingPath === entry.path ? 'Extracting…' : 'Extract'}
+												</button>
+											{/if}
+											{#if !entry.isDir && livePortalBase}
+												<a
+													href={`${livePortalBase}/api/portal/v1/files/download?domain=${encodeURIComponent(fileDomain)}&path=${encodeURIComponent(entry.path)}`}
+													class="vp-btn vp-btn-ghost p-1"
+													title={`Download ${entry.name}`}
+													aria-label={`Download ${entry.name}`}
+												>
+													<Download size={13} />
+												</a>
+											{/if}
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1"
+												title={`Rename ${entry.name}`}
+												aria-label={`Rename ${entry.name}`}
+												onclick={() => openRenamePortalModal(entry)}
+											>
+												<Pencil size={13} />
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost p-1"
+												style="color: var(--danger);"
+												aria-label={`Delete ${entry.name}`}
+												onclick={() => void removePortalFile(entry)}
+											>
+												<Trash2 size={13} />
+											</button>
+										</div>
 									</div>
 								{/each}
 							</div>
@@ -2034,6 +2394,36 @@
 		{/if}
 	</main>
 </div>
+
+<Modal
+	open={renameEntry !== null}
+	title={renameEntry ? `Rename ${renameEntry.isDir ? 'Folder' : 'File'}` : 'Rename'}
+	subtitle={renameEntry ? `${fileDomain}/${renameEntry.path}` : undefined}
+	onclose={() => (renameEntry = null)}
+>
+	<form id="portal-rename-form" class="space-y-3" onsubmit={submitRenamePortalFile}>
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>New Name</span>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input
+				type="text"
+				required
+				autofocus
+				class="vp-input w-full font-mono text-xs"
+				bind:value={renameNextName}
+			/>
+		</label>
+	</form>
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (renameEntry = null)}>
+			Cancel
+		</button>
+		<button type="submit" form="portal-rename-form" class="vp-btn vp-btn-primary" disabled={renamingFile}>
+			<Pencil size={13} />
+			{renamingFile ? 'Renaming…' : 'Rename'}
+		</button>
+	{/snippet}
+</Modal>
 
 <Modal
 	open={logoutConfirmOpen}

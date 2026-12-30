@@ -7994,3 +7994,372 @@ export async function importLiveDbSql(
 		};
 	}
 }
+
+// ---------- Customer Portal (:2083) Live Feature Parity (Scoped DB Browser, Files, Per-Domain SSL) ----------
+
+export interface LivePortalDomainSslEntry {
+	domain: string;
+	isPrimary: boolean;
+	httpsEnabled: boolean;
+	status: 'valid' | 'expiring' | 'expired' | 'san-mismatch' | 'missing-cert' | 'disabled' | string;
+	provider: string;
+	issuer?: string | null;
+	expiresDays?: number | null;
+	matchedSan?: string | null;
+	warning?: string | null;
+}
+
+export async function fetchLivePortalDbTables(
+	base: string,
+	db: string
+): Promise<{ ok: boolean; tables: DbTableInfo[]; message?: string }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/databases/${encodeURIComponent(db)}/tables`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			tables?: DbTableInfo[];
+			message?: string;
+		};
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				tables: [],
+				message: data.message ?? `Failed loading tables (HTTP ${res.status})`
+			};
+		}
+		return { ok: true, tables: data.tables ?? [] };
+	} catch {
+		return { ok: false, tables: [], message: 'Could not reach Customer Portal DB API' };
+	}
+}
+
+export async function fetchLivePortalDbTableSchema(
+	base: string,
+	db: string,
+	table: string
+): Promise<DbTableSchemaResponse> {
+	try {
+		const res = await fetch(
+			`${base}/api/portal/v1/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/schema`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<DbTableSchemaResponse>;
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				database: db,
+				table,
+				columns: [],
+				indexes: [],
+				message: data.message ?? `Failed loading schema (HTTP ${res.status})`
+			};
+		}
+		return {
+			ok: true,
+			database: data.database ?? db,
+			table: data.table ?? table,
+			columns: data.columns ?? [],
+			indexes: data.indexes ?? []
+		};
+	} catch {
+		return {
+			ok: false,
+			database: db,
+			table,
+			columns: [],
+			indexes: [],
+			message: 'Could not reach Customer Portal DB API'
+		};
+	}
+}
+
+export async function fetchLivePortalDbTableRows(
+	base: string,
+	db: string,
+	table: string,
+	limit = 50,
+	offset = 0
+): Promise<DbTableRowsResponse> {
+	try {
+		const res = await fetch(
+			`${base}/api/portal/v1/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}/rows?limit=${limit}&offset=${offset}`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<DbTableRowsResponse>;
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				database: db,
+				table,
+				totalRows: 0,
+				limit,
+				offset,
+				columns: [],
+				rows: [],
+				message: data.message ?? `Failed loading rows (HTTP ${res.status})`
+			};
+		}
+		return {
+			ok: true,
+			database: data.database ?? db,
+			table: data.table ?? table,
+			totalRows: data.totalRows ?? 0,
+			limit: data.limit ?? limit,
+			offset: data.offset ?? offset,
+			columns: data.columns ?? [],
+			rows: data.rows ?? []
+		};
+	} catch {
+		return {
+			ok: false,
+			database: db,
+			table,
+			totalRows: 0,
+			limit,
+			offset,
+			columns: [],
+			rows: [],
+			message: 'Could not reach Customer Portal DB API'
+		};
+	}
+}
+
+export async function runLivePortalDbSqlQuery(
+	base: string,
+	db: string,
+	sql: string
+): Promise<DbSqlQueryResponse> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/databases/${encodeURIComponent(db)}/query`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ sql })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<DbSqlQueryResponse>;
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				database: db,
+				durationMs: 0,
+				columns: [],
+				rows: [],
+				rowCount: 0,
+				message: data.message ?? `Query failed (HTTP ${res.status})`
+			};
+		}
+		return {
+			ok: true,
+			database: data.database ?? db,
+			durationMs: data.durationMs ?? 0,
+			columns: data.columns ?? [],
+			rows: data.rows ?? [],
+			rowCount: data.rowCount ?? 0,
+			message: data.message ?? 'Query executed'
+		};
+	} catch {
+		return {
+			ok: false,
+			database: db,
+			durationMs: 0,
+			columns: [],
+			rows: [],
+			rowCount: 0,
+			message: 'Could not reach Customer Portal DB API'
+		};
+	}
+}
+
+export async function importLivePortalDbSql(
+	base: string,
+	db: string,
+	sql: string,
+	filename = 'import.sql'
+): Promise<DbSqlImportResponse> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/databases/${encodeURIComponent(db)}/import`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ sql, filename })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<DbSqlImportResponse>;
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				database: db,
+				filename,
+				bytes: sql.length,
+				durationMs: 0,
+				message: data.message ?? `SQL import failed (HTTP ${res.status})`
+			};
+		}
+		return {
+			ok: true,
+			database: data.database ?? db,
+			filename: data.filename ?? filename,
+			bytes: data.bytes ?? sql.length,
+			durationMs: data.durationMs ?? 0,
+			message: data.message ?? `Imported ${filename}`
+		};
+	} catch {
+		return {
+			ok: false,
+			database: db,
+			filename,
+			bytes: sql.length,
+			durationMs: 0,
+			message: 'Could not reach Customer Portal DB API'
+		};
+	}
+}
+
+export async function mkdirLivePortalFile(
+	base: string,
+	domain: string,
+	path: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/files/mkdir`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain, path })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Directory created' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Portal Files API' };
+	}
+}
+
+export async function renameLivePortalFile(
+	base: string,
+	domain: string,
+	from: string,
+	to: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/files/rename`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain, from, to })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Renamed' : `Rename failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Portal Files API' };
+	}
+}
+
+export async function uploadLivePortalFile(
+	base: string,
+	domain: string,
+	dir: string,
+	filename: string,
+	contentBase64: string
+): Promise<LiveApiMessage & { path?: string; bytes?: number }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/files/upload`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain, dir, filename, contentBase64 })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { path?: string; bytes?: number }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Uploaded ${filename}` : `Upload failed (HTTP ${res.status})`),
+			path: data.path,
+			bytes: data.bytes
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Portal Files API' };
+	}
+}
+
+export async function extractLivePortalFile(
+	base: string,
+	domain: string,
+	path: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/files/extract`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ domain, path })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Archive extracted' : `Extract failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Portal Files API' };
+	}
+}
+
+export async function fetchLivePortalDomainsSsl(
+	base: string
+): Promise<{ ok: boolean; domains: LivePortalDomainSslEntry[] }> {
+	try {
+		const res = await fetch(`${base}/api/portal/v1/domains/ssl`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			domains?: LivePortalDomainSslEntry[];
+		};
+		if (!res.ok || data.ok === false) {
+			return { ok: false, domains: [] };
+		}
+		return { ok: true, domains: data.domains ?? [] };
+	} catch {
+		return { ok: false, domains: [] };
+	}
+}
+
+export async function issueLivePortalDomainSsl(
+	base: string,
+	domain: string
+): Promise<LiveApiMessage & { mode?: string }> {
+	try {
+		const res = await fetch(
+			`${base}/api/portal/v1/domains/${encodeURIComponent(domain)}/ssl/issue`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage & { mode?: string }>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message:
+				data.message ?? (res.ok ? `Auto-SSL updated for ${domain}` : `Auto-SSL failed (HTTP ${res.status})`),
+			mode: data.mode
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach Customer Portal SSL API' };
+	}
+}

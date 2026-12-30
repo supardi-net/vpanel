@@ -726,6 +726,8 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page).toHaveURL(/\/portal\?tenant=tokobagus$/);
 		await expect(page.locator('aside')).toHaveCount(0);
 		await expect(page.getByText('Hosting Portal', { exact: true })).toBeVisible();
+		await page.getByRole('button', { name: /Open Table Browser & SQL/i }).click();
+		await expect(page.getByText('MariaDB (Tenant Scoped) Table Browser & SQL Runner')).toBeVisible();
 
 		await page.getByRole('button', { name: /Customer account menu \(tokobagus\)/i }).click();
 		await page.getByRole('menuitem', { name: /Sign Out/i }).click();

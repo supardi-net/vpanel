@@ -73,6 +73,14 @@ pub fn build_customer_portal_api_router(state: PortalState) -> Router {
         )
         .route("/api/portal/v1/domains", post(portal_add_domain_handler))
         .route(
+            "/api/portal/v1/domains/ssl",
+            get(crate::portal_parity::portal_domains_ssl_handler),
+        )
+        .route(
+            "/api/portal/v1/domains/{domain}/ssl/issue",
+            post(crate::portal_parity::portal_issue_domain_ssl_handler),
+        )
+        .route(
             "/api/portal/v1/domains/{domain}",
             delete(portal_remove_domain_handler),
         )
@@ -86,12 +94,54 @@ pub fn build_customer_portal_api_router(state: PortalState) -> Router {
             delete(portal_drop_database_handler),
         )
         .route(
+            "/api/portal/v1/databases/{db}/tables",
+            get(crate::portal_parity::portal_db_list_tables_handler),
+        )
+        .route(
+            "/api/portal/v1/databases/{db}/tables/{table}/schema",
+            get(crate::portal_parity::portal_db_table_schema_handler),
+        )
+        .route(
+            "/api/portal/v1/databases/{db}/tables/{table}/rows",
+            get(crate::portal_parity::portal_db_table_rows_handler),
+        )
+        .route(
+            "/api/portal/v1/databases/{db}/query",
+            post(crate::portal_parity::portal_db_run_query_handler),
+        )
+        .route(
+            "/api/portal/v1/databases/{db}/import",
+            post(crate::portal_parity::portal_db_import_sql_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
             "/api/portal/v1/files",
             get(portal_list_files_handler).delete(portal_delete_file_handler),
         )
         .route(
             "/api/portal/v1/files/content",
             get(portal_read_file_handler).put(portal_write_file_handler),
+        )
+        .route(
+            "/api/portal/v1/files/mkdir",
+            post(crate::portal_parity::portal_mkdir_handler),
+        )
+        .route(
+            "/api/portal/v1/files/rename",
+            post(crate::portal_parity::portal_rename_file_handler),
+        )
+        .route(
+            "/api/portal/v1/files/upload",
+            post(crate::portal_parity::portal_upload_file_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(36 * 1024 * 1024)),
+        )
+        .route(
+            "/api/portal/v1/files/download",
+            get(crate::portal_parity::portal_download_file_handler),
+        )
+        .route(
+            "/api/portal/v1/files/extract",
+            post(crate::portal_parity::portal_extract_file_handler),
         )
         .route(
             "/api/portal/v1/apps",
@@ -862,7 +912,7 @@ pub(crate) fn tenant_owns_domain(tenant: &HostingTenantRecord, domain: &str) -> 
             .any(|d| d.eq_ignore_ascii_case(&clean))
 }
 
-fn resolve_tenant_file_path(
+pub(crate) fn resolve_tenant_file_path(
     files_root: &StdPath,
     tenant: &HostingTenantRecord,
     domain: &str,

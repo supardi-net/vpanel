@@ -4,8 +4,13 @@
 		fetchLiveDbTableRows,
 		fetchLiveDbTableSchema,
 		fetchLiveDbTables,
+		fetchLivePortalDbTableRows,
+		fetchLivePortalDbTableSchema,
+		fetchLivePortalDbTables,
 		importLiveDbSql,
+		importLivePortalDbSql,
 		runLiveDbSqlQuery,
+		runLivePortalDbSqlQuery,
 		type DbBrowserPluginId,
 		type DbColumnInfo,
 		type DbIndexInfo,
@@ -37,9 +42,19 @@
 		pluginId: DbBrowserPluginId;
 		engineLabel: string;
 		databases: string[];
+		apiMode?: 'admin' | 'portal';
+		portalBase?: string | null;
+		initialDb?: string;
 	}
 
-	let { pluginId, engineLabel, databases }: Props = $props();
+	let {
+		pluginId,
+		engineLabel,
+		databases,
+		apiMode = 'admin',
+		portalBase = null,
+		initialDb = ''
+	}: Props = $props();
 
 	type ActiveTab = 'rows' | 'schema' | 'sql' | 'import';
 
@@ -80,7 +95,11 @@
 	let importResultMsg = $state<string | null>(null);
 	let importError = $state<string | null>(null);
 
-	const isLive = $derived(panelStore.backendMode === 'live' && panelStore.liveApiBase !== null);
+	const isLive = $derived(
+		apiMode === 'portal'
+			? portalBase !== null
+			: panelStore.backendMode === 'live' && panelStore.liveApiBase !== null
+	);
 
 	const filteredTables = $derived(
 		tableFilter.trim()
@@ -185,8 +204,16 @@
 		}
 		loadingTables = true;
 		tablesError = null;
-		if (isLive && panelStore.liveApiBase !== null) {
-			const res = await fetchLiveDbTables(pluginId, panelStore.liveApiBase, db, panelStore.liveNodeId());
+		if (isLive) {
+			const res =
+				apiMode === 'portal' && portalBase !== null
+					? await fetchLivePortalDbTables(portalBase, db)
+					: await fetchLiveDbTables(
+							pluginId,
+							panelStore.liveApiBase!,
+							db,
+							panelStore.liveNodeId()
+						);
 			loadingTables = false;
 			if (!res.ok) {
 				tablesError = res.message ?? 'Failed to list tables';
@@ -228,16 +255,19 @@
 		if (!db || !table) return;
 		loadingRows = true;
 		rowsError = null;
-		if (isLive && panelStore.liveApiBase !== null) {
-			const res = await fetchLiveDbTableRows(
-				pluginId,
-				panelStore.liveApiBase,
-				db,
-				table,
-				limit,
-				offset,
-				panelStore.liveNodeId()
-			);
+		if (isLive) {
+			const res =
+				apiMode === 'portal' && portalBase !== null
+					? await fetchLivePortalDbTableRows(portalBase, db, table, limit, offset)
+					: await fetchLiveDbTableRows(
+							pluginId,
+							panelStore.liveApiBase!,
+							db,
+							table,
+							limit,
+							offset,
+							panelStore.liveNodeId()
+						);
 			loadingRows = false;
 			if (!res.ok) {
 				rowsError = res.message ?? 'Failed to browse rows';
@@ -264,14 +294,17 @@
 		if (!db || !table) return;
 		loadingSchema = true;
 		schemaError = null;
-		if (isLive && panelStore.liveApiBase !== null) {
-			const res = await fetchLiveDbTableSchema(
-				pluginId,
-				panelStore.liveApiBase,
-				db,
-				table,
-				panelStore.liveNodeId()
-			);
+		if (isLive) {
+			const res =
+				apiMode === 'portal' && portalBase !== null
+					? await fetchLivePortalDbTableSchema(portalBase, db, table)
+					: await fetchLiveDbTableSchema(
+							pluginId,
+							panelStore.liveApiBase!,
+							db,
+							table,
+							panelStore.liveNodeId()
+						);
 			loadingSchema = false;
 			if (!res.ok) {
 				schemaError = res.message ?? 'Failed to inspect schema';
@@ -334,14 +367,17 @@
 		runningSql = true;
 		sqlError = null;
 		sqlResult = null;
-		if (isLive && panelStore.liveApiBase !== null) {
-			const res = await runLiveDbSqlQuery(
-				pluginId,
-				panelStore.liveApiBase,
-				selectedDb,
-				sqlInput,
-				panelStore.liveNodeId()
-			);
+		if (isLive) {
+			const res =
+				apiMode === 'portal' && portalBase !== null
+					? await runLivePortalDbSqlQuery(portalBase, selectedDb, sqlInput)
+					: await runLiveDbSqlQuery(
+							pluginId,
+							panelStore.liveApiBase!,
+							selectedDb,
+							sqlInput,
+							panelStore.liveNodeId()
+						);
 			runningSql = false;
 			if (!res.ok) {
 				sqlError = res.message;
@@ -409,15 +445,23 @@
 		importError = null;
 		importResultMsg = null;
 
-		if (isLive && panelStore.liveApiBase !== null) {
-			const res = await importLiveDbSql(
-				pluginId,
-				panelStore.liveApiBase,
-				selectedDb,
-				importSqlText,
-				importFilename || 'import.sql',
-				panelStore.liveNodeId()
-			);
+		if (isLive) {
+			const res =
+				apiMode === 'portal' && portalBase !== null
+					? await importLivePortalDbSql(
+							portalBase,
+							selectedDb,
+							importSqlText,
+							importFilename || 'import.sql'
+						)
+					: await importLiveDbSql(
+							pluginId,
+							panelStore.liveApiBase!,
+							selectedDb,
+							importSqlText,
+							importFilename || 'import.sql',
+							panelStore.liveNodeId()
+						);
 			importing = false;
 			if (!res.ok) {
 				importError = res.message;
@@ -444,15 +488,20 @@
 		}
 	}
 
-	// Sync initial selected database from URL query param (?db=...) or databases prop
+	// Sync initial selected database from initialDb prop, URL query param (?db=...), or databases prop
 	$effect(() => {
-		const requestedDb = page.url.searchParams.get('db') ?? '';
+		const requestedDb = initialDb || page.url.searchParams.get('db') || '';
 		if (databases.length === 0) {
 			if (selectedDb !== '') {
 				selectedDb = '';
 				tables = [];
 				selectedTable = '';
 			}
+			return;
+		}
+		if (initialDb && databases.includes(initialDb) && selectedDb !== initialDb) {
+			selectedDb = initialDb;
+			void loadTables(initialDb);
 			return;
 		}
 		if (!selectedDb || !databases.includes(selectedDb)) {
