@@ -346,6 +346,24 @@ pub fn apply_verified_tarball_atomic(
             format!("Atomic binary swap failed: {e}")
         })?;
 
+        // Also atomically refresh any bundled official sidecar binaries (`vpanel-plugin-*`) in the same dir
+        if let Ok(entries) = fs::read_dir(&extract_dir) {
+            for ent in entries.flatten() {
+                let fname = ent.file_name().to_string_lossy().to_string();
+                if fname.starts_with("vpanel-plugin-") && ent.path().is_file() {
+                    let dst = parent.join(&fname);
+                    let tmp = parent.join(format!(".{fname}.new.{}", Utc::now().timestamp_millis()));
+                    if fs::copy(ent.path(), &tmp).is_ok() {
+                        #[cfg(unix)]
+                        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755));
+                        if fs::rename(&tmp, &dst).is_err() {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    }
+                }
+            }
+        }
+
         Ok((actual, backup_path))
     })();
 
@@ -407,7 +425,21 @@ fn spawn_systemd_restart_with_auto_rollback(target_binary: &Path, backup_path: O
            systemctl restart vpaneld.service || true; \
          fi"
     );
-    let _ = StdCommand::new("sh").args(["-c", &script]).spawn();
+    // Prefer `systemd-run --no-block` so the restart + 15s health/rollback watchdog runs in its own
+    // transient unit and is NOT killed when `vpaneld.service` stops during restart.
+    let detached = StdCommand::new("systemd-run")
+        .args([
+            "--no-block",
+            "--collect",
+            "--description=vPanel Self-Update Restart & Auto-Rollback Watchdog",
+            "/bin/sh",
+            "-c",
+            &script,
+        ])
+        .spawn();
+    if detached.is_err() {
+        let _ = StdCommand::new("sh").args(["-c", &script]).spawn();
+    }
 }
 
 impl UpdaterState {
@@ -426,7 +458,8 @@ impl UpdaterState {
                 std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/vpaneld"))
             });
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
             .user_agent(format!("vpanel-updater/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("updater http client");
