@@ -150,6 +150,10 @@ EOF
   if [ -d /etc/apparmor.d/local ]; then
     if ! grep -q "/var/lib/vpanel/plugins/installed/powerdns/data" /etc/apparmor.d/local/usr.sbin.named 2>/dev/null; then
       echo '/var/lib/vpanel/plugins/installed/powerdns/data/** r,' >> /etc/apparmor.d/local/usr.sbin.named
+    fi
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -f /etc/apparmor.d/usr.sbin.named ]; then
+      apparmor_parser -r /etc/apparmor.d/usr.sbin.named >/dev/null 2>&1 || true
+    else
       systemctl reload apparmor >/dev/null 2>&1 || true
     fi
   fi
