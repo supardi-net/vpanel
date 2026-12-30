@@ -72,7 +72,8 @@ impl CoreApiState {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             let provided = auth.strip_prefix("Bearer ").unwrap_or("");
-            return if provided == expected {
+            return if crate::security_mw::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            {
                 Ok(())
             } else {
                 Err(StatusCode::UNAUTHORIZED)

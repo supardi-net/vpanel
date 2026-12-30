@@ -4,14 +4,17 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    middleware,
     response::{IntoResponse, Response},
     routing::{any, get},
     Json, Router,
 };
-use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
+use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use vpanel_core::{
-    build_core_api_router, ApiMessage, AuthManager, CoreApiState, HealthResponse, MetricsCollector,
-    NodeSettingsStore, PluginEngine, PluginError, SafeFs, SecurityAuditor, SftpAccountManager,
+    auth_rate_limit_middleware, build_core_api_router, origin_guard_and_cors_middleware,
+    security_headers_middleware, ApiMessage, AuthManager, AuthRateLimiter, CoreApiState,
+    HealthResponse, MetricsCollector, NodeSettingsStore, PluginEngine, PluginError, SafeFs,
+    SecurityAuditor, SftpAccountManager,
 };
 
 use crate::db::ControlPlaneDb;
@@ -198,9 +201,15 @@ pub fn build_admin_router(
         });
     }
 
+    let rate_limiter = AuthRateLimiter::from_env();
     router
+        .layer(middleware::from_fn_with_state(
+            rate_limiter,
+            auth_rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn(origin_guard_and_cors_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(CompressionLayer::new())
-        .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
 }
 
@@ -224,6 +233,7 @@ pub fn build_customer_portal_router(
     });
     let webmail_api = build_standalone_webmail_api_router(plugins);
 
+    let portal_rate_limiter = AuthRateLimiter::from_env();
     Router::new()
         .route(
             "/api/v1/health",
@@ -247,6 +257,12 @@ pub fn build_customer_portal_router(
         .merge(portal_api)
         .merge(webmail_api)
         .fallback(customer_portal_fallback)
+        .layer(middleware::from_fn_with_state(
+            portal_rate_limiter,
+            auth_rate_limit_middleware,
+        ))
+        .layer(middleware::from_fn(origin_guard_and_cors_middleware))
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
 }

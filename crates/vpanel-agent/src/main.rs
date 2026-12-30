@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
-use axum::Router;
+use axum::{middleware, Router};
 use tokio::net::TcpListener;
 use tower_http::{compression::CompressionLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use vpanel_core::{
-    build_core_api_router, AgentConfig, CoreApiState, MetricsCollector, NodeSettingsStore,
-    PluginEngine, SafeFs, SecurityAuditor, SftpAccountManager,
+    build_core_api_router, security_headers_middleware, serve_axum_with_rustls, AgentConfig,
+    CoreApiState, MetricsCollector, NodeSettingsStore, PluginEngine, SafeFs, SecurityAuditor,
+    SftpAccountManager, TlsServerConfigPaths,
 };
 
 pub fn build_agent_router(
@@ -35,6 +36,7 @@ pub fn build_agent_router(
     };
 
     build_core_api_router(state)
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
 }
@@ -61,9 +63,15 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("failed to bind vpanel-agent on {}: {e}", cfg.bind_addr));
 
+    let tls_paths = TlsServerConfigPaths::from_env();
     info!(
         addr = %cfg.bind_addr,
         auth_token_required = cfg.auth_token.is_some(),
+        native_tls = tls_paths.is_some(),
+        mtls_required = tls_paths
+            .as_ref()
+            .and_then(|t| t.client_ca_path.as_ref())
+            .is_some(),
         files_root = %cfg.files_root.display(),
         plugins_dir = %cfg.plugins_dir.display(),
         ui_embedded = false,
@@ -71,13 +79,19 @@ async fn main() {
         "vpanel-agent (headless target VPS daemon, 0 KB WebUI) listening"
     );
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("received Ctrl+C, shutting down vpanel-agent...");
-        })
-        .await
-        .expect("vpanel-agent server error");
+    if let Some(tls) = tls_paths {
+        serve_axum_with_rustls(listener, app, &tls)
+            .await
+            .expect("vpanel-agent native TLS/mTLS server error");
+    } else {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = tokio::signal::ctrl_c().await;
+                info!("received Ctrl+C, shutting down vpanel-agent...");
+            })
+            .await
+            .expect("vpanel-agent server error");
+    }
 }
 
 #[cfg(test)]

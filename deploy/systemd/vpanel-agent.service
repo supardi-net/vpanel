@@ -15,8 +15,15 @@ LimitNOFILE=65536
 UMask=0027
 SyslogIdentifier=vpanel-agent
 
-# Security hardening
+# Security hardening (native rustls TLS/mTLS recommended via VPANEL_TLS_CERT/KEY/CLIENT_CA)
 PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
 
 [Install]
 WantedBy=multi-user.target

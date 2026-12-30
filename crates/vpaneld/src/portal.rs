@@ -207,11 +207,28 @@ struct PortalMeResponse {
     package: Option<HostingPackageRecord>,
 }
 
-fn portal_cookie_header(value: &str, clear: bool) -> HeaderValue {
+fn is_https_request(headers: &HeaderMap) -> bool {
+    if headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    std::env::var("VPANEL_TLS_CERT")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn portal_cookie_header(value: &str, clear: bool, secure: bool) -> HeaderValue {
+    let sec = if secure { "; Secure" } else { "" };
     let raw = if clear {
-        "vpanel_portal_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0".to_string()
+        format!("vpanel_portal_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{sec}")
     } else {
-        format!("vpanel_portal_session={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800")
+        format!(
+            "vpanel_portal_session={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800{sec}"
+        )
     };
     HeaderValue::from_str(&raw).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -398,33 +415,59 @@ fn tenant_fpm_socket_path(username: &str) -> PathBuf {
 fn render_tenant_fpm_pool(username: &str, max_children: u32) -> String {
     let sock = tenant_fpm_socket_path(username);
     let home = tenant_home_dir(username);
+    let sock_str = sock.display();
+    let home_str = home.display();
+    let max_c = max_children.clamp(2, 32);
     format!(
         "; Managed by vPanel Multi-Tenant Hosting — Kernel UID Isolated Pool\n\
          [vpanel-tenant-{username}]\n\
          user = {username}\n\
          group = {username}\n\
-         listen = {}\n\
+         listen = {sock_str}\n\
          listen.owner = {username}\n\
          listen.group = www-data\n\
          listen.mode = 0660\n\
          pm = ondemand\n\
-         pm.max_children = {}\n\
+         pm.max_children = {max_c}\n\
          pm.process_idle_timeout = 30s\n\
          pm.max_requests = 500\n\
-         chdir = {}\n\
-         php_admin_value[open_basedir] = {}:/tmp\n\
-         php_admin_value[sys_temp_dir] = {}/tmp\n\
-         php_admin_value[upload_tmp_dir] = {}/tmp\n\
-         php_admin_value[session.save_path] = {}/tmp\n\
-         php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen\n",
-        sock.display(),
-        max_children.clamp(2, 32),
-        home.display(),
-        home.display(),
-        home.display(),
-        home.display(),
-        home.display(),
+         chdir = {home_str}\n\
+         php_admin_value[open_basedir] = {home_str}:{home_str}/tmp\n\
+         php_admin_value[sys_temp_dir] = {home_str}/tmp\n\
+         php_admin_value[upload_tmp_dir] = {home_str}/tmp\n\
+         php_admin_value[session.save_path] = {home_str}/tmp\n\
+         php_admin_flag[allow_url_include] = off\n\
+         php_admin_flag[expose_php] = off\n\
+         php_admin_flag[session.cookie_httponly] = on\n\
+         php_admin_flag[session.use_strict_mode] = on\n\
+         php_admin_value[disable_functions] = exec,passthru,shell_exec,system,proc_open,popen,pcntl_exec,pcntl_fork,dl,show_source,highlight_file,posix_kill,posix_mkfifo,posix_setuid\n"
     )
+}
+
+fn ensure_php_fpm_systemd_hardening(ver: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let unit_dir = PathBuf::from(format!("/etc/systemd/system/php{ver}-fpm.service.d"));
+    let dropin = unit_dir.join("99-vpanel-hardening.conf");
+    if dropin.is_file() {
+        return;
+    }
+    if fs::create_dir_all(&unit_dir).is_ok() {
+        let _ = fs::write(
+            &dropin,
+            "# Managed by vPanel — Defense-in-depth PHP-FPM systemd sandboxing\n\
+             [Service]\n\
+             NoNewPrivileges=yes\n\
+             PrivateTmp=yes\n\
+             ProtectSystem=full\n\
+             ProtectKernelTunables=yes\n\
+             ProtectKernelModules=yes\n\
+             ProtectControlGroups=yes\n\
+             LockPersonality=yes\n\
+             RestrictRealtime=yes\n",
+        );
+    }
 }
 
 fn reload_php_fpm_ver(ver: &str) {
@@ -460,6 +503,7 @@ pub(crate) fn sync_tenant_php_fpm_pool(username: &str, max_children: u32, suspen
         return false;
     }
     let prev = fs::read_to_string(&pool_path).ok();
+    ensure_php_fpm_systemd_hardening(ver);
     let body = render_tenant_fpm_pool(username, max_children);
     if fs::write(&pool_path, &body).is_err() {
         return false;
@@ -1400,8 +1444,10 @@ struct PortalLoginResponse {
 
 async fn portal_login_handler(
     State(state): State<PortalState>,
+    headers: HeaderMap,
     Json(body): Json<PortalLoginRequest>,
 ) -> Response {
+    let secure = is_https_request(&headers);
     match state
         .db
         .verify_hosting_tenant_login(&body.identifier, &body.password)
@@ -1436,7 +1482,7 @@ async fn portal_login_handler(
             })
             .into_response();
             resp.headers_mut()
-                .insert(header::SET_COOKIE, portal_cookie_header(&cookie_val, false));
+                .insert(header::SET_COOKIE, portal_cookie_header(&cookie_val, false, secure));
             resp
         }
         Err((code, message)) => {
@@ -1454,8 +1500,10 @@ struct PortalSsoExchangeRequest {
 
 async fn portal_sso_exchange_handler(
     State(state): State<PortalState>,
+    headers: HeaderMap,
     Json(body): Json<PortalSsoExchangeRequest>,
 ) -> Response {
+    let secure = is_https_request(&headers);
     let Some(tenant_id) = state.db.consume_portal_token(&body.token, "sso") else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -1505,7 +1553,7 @@ async fn portal_sso_exchange_handler(
     })
     .into_response();
     resp.headers_mut()
-        .insert(header::SET_COOKIE, portal_cookie_header(&cookie_val, false));
+        .insert(header::SET_COOKIE, portal_cookie_header(&cookie_val, false, secure));
     resp
 }
 
@@ -1522,8 +1570,9 @@ async fn portal_logout_handler(
         message: "Signed out of Customer Hosting Portal".to_string(),
     })
     .into_response();
+    let secure = is_https_request(&headers);
     resp.headers_mut()
-        .insert(header::SET_COOKIE, portal_cookie_header("", true));
+        .insert(header::SET_COOKIE, portal_cookie_header("", true, secure));
     resp
 }
 
@@ -2287,7 +2336,10 @@ mod tests {
         assert!(pool.contains("group = acme"));
         assert!(pool.contains("pm = ondemand"));
         assert!(pool.contains("listen = /run/php/vpanel-tenant-acme.sock"));
-        assert!(pool.contains("php_admin_value[open_basedir] = /home/acme:/tmp"));
+        assert!(pool.contains("php_admin_value[open_basedir] = /home/acme:/home/acme/tmp"));
+        assert!(!pool.contains(":/tmp\n"));
+        assert!(pool.contains("php_admin_flag[allow_url_include] = off"));
+        assert!(pool.contains("php_admin_flag[expose_php] = off"));
         assert!(pool.contains("disable_functions"));
     }
 }

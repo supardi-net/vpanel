@@ -11,7 +11,10 @@ mod routes;
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vpanel_core::{AuthManager, ControlPlaneConfig, MetricsCollector, PluginEngine};
+use vpanel_core::{
+    serve_axum_with_rustls, AuthManager, ControlPlaneConfig, MetricsCollector, PluginEngine,
+    TlsServerConfigPaths,
+};
 
 use crate::db::ControlPlaneDb;
 use crate::embed::ui_is_compiled;
@@ -62,11 +65,13 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("failed to bind admin listener on {}: {e}", cfg.admin_addr));
 
+    let tls_paths = TlsServerConfigPaths::from_env();
     info!(
         addr = %cfg.admin_addr,
         ui_embedded = ui_is_compiled() && !cfg.headless,
         headless = cfg.headless,
         require_auth = cfg.require_auth,
+        native_tls = tls_paths.is_some(),
         totp_enabled = cfg.totp_secret.is_some(),
         files_root = %cfg.files_root.display(),
         plugins_dir = %cfg.plugins_dir.display(),
@@ -75,6 +80,7 @@ async fn main() {
         "vpaneld Admin Control Plane listening"
     );
 
+    let portal_tls = tls_paths.clone();
     let portal_handle = if !cfg.headless {
         if let Some(portal_addr) = cfg.portal_addr {
             if portal_addr != cfg.admin_addr {
@@ -89,10 +95,15 @@ async fn main() {
                 });
                 info!(
                     addr = %portal_addr,
+                    native_tls = portal_tls.is_some(),
                     "vpaneld Customer Hosting Portal listening (isolated from Admin APIs)"
                 );
                 Some(tokio::spawn(async move {
-                    if let Err(err) = axum::serve(portal_listener, portal_app).await {
+                    if let Some(tls) = portal_tls {
+                        if let Err(err) = serve_axum_with_rustls(portal_listener, portal_app, &tls).await {
+                            tracing::error!(error = %err, "customer portal TLS server exited with error");
+                        }
+                    } else if let Err(err) = axum::serve(portal_listener, portal_app).await {
                         tracing::error!(error = %err, "customer portal server exited with error");
                     }
                 }))
@@ -107,10 +118,16 @@ async fn main() {
         None
     };
 
-    axum::serve(admin_listener, admin_app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("vpaneld admin server error");
+    if let Some(tls) = tls_paths {
+        serve_axum_with_rustls(admin_listener, admin_app, &tls)
+            .await
+            .expect("vpaneld native TLS server error");
+    } else {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .expect("vpaneld admin server error");
+    }
 
     if let Some(handle) = portal_handle {
         handle.abort();

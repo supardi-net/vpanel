@@ -8,11 +8,13 @@ pub mod os_updates;
 pub mod plugins;
 pub mod router;
 pub mod security;
+pub mod security_mw;
 pub mod settings;
 pub mod sftp_accounts;
 pub mod ssh_keys;
 pub mod systemd;
 pub mod terminal;
+pub mod tls;
 pub mod types;
 pub mod updater;
 
@@ -31,6 +33,13 @@ pub use plugins::{
 pub use router::{build_core_api_router, CoreApiState};
 pub use security::{
     HostSecurityConfig, SecurityAuditor, SecurityBaselineResult, UpdateHostSecurityRequest,
+};
+pub use security_mw::{
+    auth_rate_limit_middleware, constant_time_eq, origin_guard_and_cors_middleware,
+    security_headers_middleware, AuthRateLimiter,
+};
+pub use tls::{
+    build_rustls_server_config, serve_axum_with_rustls, TlsServerConfigPaths,
 };
 pub use settings::{
     NodeSettingsStore, PersistedNodeSettings, UpdateNodeSettingsRequest,

@@ -34,7 +34,8 @@ Please include as much of the following as possible to help us reproduce and res
 
 The following trust boundaries are explicitly **in scope**:
 
-- **Control Plane & Portal Separation**: `:8443` Admin Control Plane (`vpanel_session`) vs `:2083` Customer Hosting Portal (`vpanel_portal_session`) and standalone Zero-Trust Webmail (`/webmail`).
+- **Control Plane & Portal Separation**: `:8443` Admin Control Plane (`vpanel_session`) vs `:2083` Customer Hosting Portal (`vpanel_portal_session`) and standalone Zero-Trust Webmail (`/webmail`), protected by per-IP login rate limiting (`HTTP 429`), strict same-origin CORS + Anti-CSRF/WebSocket CSWSH Origin Guard (`HTTP 403`), full CSP/Clickjacking security headers, and HTTPS-aware `Secure` cookies.
+- **Native TLS / mTLS Agent Transport**: Optional native `rustls` TLS & mutual TLS client-certificate verification (`VPANEL_TLS_CERT`, `VPANEL_TLS_KEY`, `VPANEL_TLS_CLIENT_CA`, `VPANEL_FLEET_REQUIRE_TLS`) with constant-time Bearer token verification.
 - **Authentication & Secrets at Rest**: Argon2id password hashing, TOTP 2FA, HMAC-SHA256 cookies, `0600` key/DB file permissions, and AES-256-GCM encryption at rest (`vpanel.db`) for fleet bearer tokens, deploy webhook secrets, and WHMCS/FOSSBilling `vpb_*` API keys.
 - **Signed `.vpkg` Plugin Engine**: Ed25519 manifest signature & SHA-256 digest verification, Permission Diff Guard on upgrades, and Unix Domain Socket sidecar isolation.
 - **Multi-Tenant Isolation**: Per-tenant Linux UID accounts (`/home/<user>` `0750`), isolated PHP-FPM pools (`open_basedir`, `disable_functions`), OpenSSH `internal-sftp` chroot jail, `cgroups v2` slices, scoped `tn_<user>_*` MariaDB privileges, and SHA-256 verified backup/restore anti-path-traversal checks.

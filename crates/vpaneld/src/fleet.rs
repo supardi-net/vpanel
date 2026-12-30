@@ -78,10 +78,30 @@ pub struct FleetState {
 
 impl FleetState {
     pub fn new(auth: AuthManager, db: ControlPlaneDb) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("failed to build reqwest client");
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
+        // Optional custom CA certificate for verifying self-signed/internal mTLS vpanel-agent nodes
+        if let Ok(ca_path) = std::env::var("VPANEL_FLEET_CA_CERT") {
+            let trimmed = ca_path.trim();
+            if !trimmed.is_empty() {
+                if let Ok(pem) = std::fs::read(trimmed) {
+                    if let Ok(cert) = reqwest::Certificate::from_pem(&pem) {
+                        builder = builder.add_root_certificate(cert);
+                    }
+                }
+            }
+        }
+        // Optional client certificate + private key PEM bundle for mutual TLS (mTLS) to vpanel-agent
+        if let Ok(id_path) = std::env::var("VPANEL_FLEET_CLIENT_IDENTITY") {
+            let trimmed = id_path.trim();
+            if !trimmed.is_empty() {
+                if let Ok(pem) = std::fs::read(trimmed) {
+                    if let Ok(identity) = reqwest::Identity::from_pem(&pem) {
+                        builder = builder.identity(identity);
+                    }
+                }
+            }
+        }
+        let client = builder.build().expect("failed to build reqwest client");
         let mut initial = HashMap::new();
         for node in db.load_fleet_nodes() {
             initial.insert(node.id.clone(), node);
@@ -137,6 +157,24 @@ async fn register_node(
     let actor = state.authorize(&headers)?;
 
     let endpoint = req.endpoint.trim().trim_end_matches('/').to_string();
+    let require_tls = matches!(
+        std::env::var("VPANEL_FLEET_REQUIRE_TLS")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes" | "on"
+    );
+    if require_tls && !endpoint.starts_with("https://") {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "VPANEL_FLEET_REQUIRE_TLS is enabled: remote agent endpoints must use https:// (TLS/mTLS)"
+                    .to_string(),
+            }),
+        )
+            .into_response());
+    }
     if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
         return Ok((
             StatusCode::BAD_REQUEST,

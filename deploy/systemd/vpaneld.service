@@ -15,8 +15,15 @@ LimitNOFILE=65536
 UMask=0027
 SyslogIdentifier=vpaneld
 
-# Security hardening (compatible with nginx, ufw, systemd & sidecar management)
+# Security hardening (compatible with nginx, ufw, useradd, systemd & sidecar management)
 PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+MemoryDenyWriteExecute=true
 ProtectKernelTunables=false
 ProtectControlGroups=false
 
