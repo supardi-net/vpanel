@@ -1,4 +1,11 @@
 <script lang="ts">
+	import {
+		fetchLiveProcesses,
+		fetchLiveSystemLogs,
+		signalLiveProcess,
+		type LiveProcessEntry,
+		type LiveSystemLogResponse
+	} from '#lib/api/client';
 	import type { SystemService } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -6,22 +13,177 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		Activity,
 		ArrowUpCircle,
 		CheckCircle2,
+		Copy,
 		FileText,
+		OctagonX,
 		Play,
+		RefreshCw,
 		RotateCw,
+		ScrollText,
 		Search,
+		Shield,
 		ShieldAlert,
 		Square
 	} from '@lucide/svelte';
 
-	let activeSection = $state<'services' | 'os-updates'>('services');
+	let activeSection = $state<'services' | 'logs' | 'processes' | 'os-updates'>('services');
 	let search = $state('');
 	let filter = $state<'all' | 'active' | 'inactive' | 'plugin'>('all');
 	let viewingServiceName = $state<string | null>(null);
 	let logQuery = $state('');
+
+	// Live Server Log Viewer state
+	let selectedLogSource = $state('nginx-error');
+	let sysLogLines = $state(150);
+	let sysLogQuery = $state('');
+	let sysLogLoading = $state(false);
+	let sysLogAutoRefresh = $state(false);
+	let sysLogData = $state<LiveSystemLogResponse | null>(null);
+
+	// Top Processes Manager state
+	let procSort = $state<'cpu' | 'mem'>('cpu');
+	let procQuery = $state('');
+	let procLoading = $state(false);
+	let procAutoRefresh = $state(false);
+	let processes = $state<LiveProcessEntry[]>([]);
+
+	const MOCK_LOG_SOURCES = [
+		{ id: 'nginx-error', label: 'Nginx Error Log', path: '/var/log/nginx/error.log', available: true },
+		{ id: 'nginx-access', label: 'Nginx Access Log', path: '/var/log/nginx/access.log', available: true },
+		{ id: 'php-fpm', label: 'PHP-FPM Log', path: '/var/log/php8.2-fpm.log', available: true },
+		{ id: 'mail', label: 'Mail Server (Postfix/Dovecot)', path: '/var/log/mail.log', available: true },
+		{ id: 'mariadb', label: 'MariaDB / MySQL Log', path: '/var/log/mysql/error.log', available: true },
+		{ id: 'postgres', label: 'PostgreSQL Log', path: '/var/log/postgresql/postgresql-16-main.log', available: false },
+		{ id: 'fail2ban', label: 'Fail2Ban Intrusion Log', path: '/var/log/fail2ban.log', available: true },
+		{ id: 'syslog', label: 'System / Auth Log', path: '/var/log/syslog', available: true }
+	];
+
+	async function loadSystemLogs() {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			sysLogLoading = true;
+			const res = await fetchLiveSystemLogs(
+				panelStore.liveApiBase,
+				selectedLogSource,
+				sysLogLines,
+				sysLogQuery,
+				panelStore.liveNodeId()
+			);
+			sysLogLoading = false;
+			if (res) sysLogData = res;
+			return;
+		}
+		const sampleLines = [
+			`2026-12-30 09:12:04 [notice] ${selectedLogSource}: service healthy and listening on configured socket`,
+			`2026-12-30 09:14:22 [info] ${selectedLogSource}: TLS 1.3 handshake completed (ECDHE-ECDSA-AES256-GCM-SHA384)`,
+			`2026-12-30 09:18:55 [info] ${selectedLogSource}: zero critical errors in recent window`
+		].filter((l) => !sysLogQuery.trim() || l.toLowerCase().includes(sysLogQuery.trim().toLowerCase()));
+		const meta = MOCK_LOG_SOURCES.find((s) => s.id === selectedLogSource) ?? MOCK_LOG_SOURCES[0];
+		sysLogData = {
+			ok: true,
+			source: meta.id,
+			path: meta.path,
+			totalLines: sampleLines.length,
+			lines: sampleLines,
+			sources: MOCK_LOG_SOURCES
+		};
+	}
+
+	async function loadProcesses() {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			procLoading = true;
+			const res = await fetchLiveProcesses(
+				panelStore.liveApiBase,
+				procSort,
+				50,
+				panelStore.liveNodeId()
+			);
+			procLoading = false;
+			if (res) processes = res;
+			return;
+		}
+		const sample: LiveProcessEntry[] = [
+			{ pid: 1, name: 'systemd', cpuPct: 0.1, memoryMb: 12.4, status: 'Sleep', cmd: '/sbin/init', protected: true },
+			{ pid: 412, name: 'vpaneld', cpuPct: 0.6, memoryMb: 28.5, status: 'Sleep', cmd: '/usr/local/bin/vpaneld', protected: true },
+			{ pid: 688, name: 'nginx', cpuPct: 1.4, memoryMb: 42.1, status: 'Sleep', cmd: 'nginx: worker process', protected: false },
+			{ pid: 904, name: 'php-fpm8.2', cpuPct: 3.8, memoryMb: 96.2, status: 'Run', cmd: 'php-fpm: pool www', protected: false },
+			{ pid: 1120, name: 'mariadbd', cpuPct: 2.1, memoryMb: 184.0, status: 'Sleep', cmd: '/usr/sbin/mariadbd', protected: false }
+		];
+		processes = sample.sort((a, b) => (procSort === 'mem' ? b.memoryMb - a.memoryMb : b.cpuPct - a.cpuPct));
+	}
+
+	async function handleSignalProcess(proc: LiveProcessEntry, signal: 'TERM' | 'KILL') {
+		const ok = await confirmStore.ask({
+			title: signal === 'KILL' ? 'Force Kill Process (SIGKILL)?' : 'Terminate Process (SIGTERM)?',
+			description:
+				signal === 'KILL'
+					? 'SIGKILL immediately terminates the process without cleanup or flushing open buffers.'
+					: 'SIGTERM asks the process to shut down cleanly.',
+			target: `${proc.name} (PID ${proc.pid})`,
+			consequence: proc.cmd || proc.name,
+			confirmLabel: signal === 'KILL' ? 'Hold to Send SIGKILL' : 'Hold to Send SIGTERM',
+			tone: signal === 'KILL' ? 'danger' : 'warn',
+			mode: 'hold'
+		});
+		if (!ok) return;
+
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const res = await signalLiveProcess(
+				panelStore.liveApiBase,
+				proc.pid,
+				signal,
+				panelStore.liveNodeId()
+			);
+			if (!res.ok) {
+				toastStore.push('Signal blocked', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(res.message, { tone: 'ok' });
+			await loadProcesses();
+			return;
+		}
+		processes = processes.filter((p) => p.pid !== proc.pid);
+		toastStore.push(`Sent SIG${signal} to PID ${proc.pid} (${proc.name})`, { tone: 'ok' });
+	}
+
+	const filteredProcesses = $derived.by(() => {
+		const q = procQuery.trim().toLowerCase();
+		if (!q) return processes;
+		return processes.filter(
+			(p) =>
+				p.name.toLowerCase().includes(q) ||
+				p.cmd.toLowerCase().includes(q) ||
+				String(p.pid).includes(q)
+		);
+	});
+
+	$effect(() => {
+		if (activeSection === 'logs' && sysLogAutoRefresh) {
+			const id = setInterval(() => void loadSystemLogs(), 5000);
+			return () => clearInterval(id);
+		}
+	});
+
+	$effect(() => {
+		if (activeSection === 'processes' && procAutoRefresh) {
+			const id = setInterval(() => void loadProcesses(), 5000);
+			return () => clearInterval(id);
+		}
+	});
+
+	async function copySystemLogs() {
+		if (!sysLogData) return;
+		try {
+			await navigator.clipboard.writeText(sysLogData.lines.join('\n'));
+		} catch {
+			// ignore headless
+		}
+		toastStore.push('Logs copied to clipboard', { tone: 'ok' });
+	}
 
 	const viewingService = $derived<SystemService | null>(
 		viewingServiceName ? panelStore.services.find((s) => s.name === viewingServiceName) ?? null : null
@@ -65,6 +227,38 @@
 			onclick={() => (activeSection = 'services')}
 		>
 			Systemd Units ({panelStore.services.length})
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'logs'}
+			class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'logs'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => {
+				activeSection = 'logs';
+				void loadSystemLogs();
+			}}
+		>
+			<ScrollText size={13} />
+			Live Logs
+		</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeSection === 'processes'}
+			class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'processes'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => {
+				activeSection = 'processes';
+				void loadProcesses();
+			}}
+		>
+			<Activity size={13} />
+			Top Processes
 		</button>
 		<button
 			type="button"
@@ -271,6 +465,249 @@
 			</tbody>
 		</table>
 	</div>
+	{:else if activeSection === 'logs'}
+	<!-- Live Server Log Viewer -->
+	<section class="space-y-4">
+		<div class="vp-card flex flex-col justify-between gap-3 p-4 lg:flex-row lg:items-center">
+			<div class="flex flex-wrap items-center gap-2">
+				<select
+					aria-label="Log source"
+					class="vp-input text-xs font-medium"
+					bind:value={selectedLogSource}
+					onchange={() => void loadSystemLogs()}
+				>
+					{#each sysLogData?.sources ?? MOCK_LOG_SOURCES as src (src.id)}
+						<option value={src.id}>
+							{src.label}{src.available ? '' : ' (journalctl fallback)'}
+						</option>
+					{/each}
+				</select>
+				<select
+					aria-label="Tail lines"
+					class="vp-input text-xs font-mono"
+					bind:value={sysLogLines}
+					onchange={() => void loadSystemLogs()}
+				>
+					<option value={50}>Last 50 lines</option>
+					<option value={150}>Last 150 lines</option>
+					<option value={300}>Last 300 lines</option>
+				</select>
+				<form
+					class="relative"
+					onsubmit={(e) => {
+						e.preventDefault();
+						void loadSystemLogs();
+					}}
+				>
+					<Search
+						size={13}
+						class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+						style="color: var(--text-muted);"
+					/>
+					<input
+						type="search"
+						placeholder="Filter grep..."
+						aria-label="Filter log lines"
+						class="vp-input pl-8 text-xs font-mono"
+						bind:value={sysLogQuery}
+					/>
+				</form>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<label class="inline-flex items-center gap-1.5 text-xs" style="color: var(--text-secondary);">
+					<input type="checkbox" bind:checked={sysLogAutoRefresh} class="size-3.5 accent-indigo-500" />
+					Auto (5s)
+				</label>
+				<button type="button" class="vp-btn vp-btn-secondary text-xs" onclick={() => void copySystemLogs()}>
+					<Copy size={13} />
+					Copy
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-primary text-xs"
+					disabled={sysLogLoading}
+					onclick={() => void loadSystemLogs()}
+				>
+					<RefreshCw size={13} class={sysLogLoading ? 'animate-spin' : ''} />
+					{sysLogLoading ? 'Loading…' : 'Refresh'}
+				</button>
+			</div>
+		</div>
+
+		<div class="vp-card overflow-hidden">
+			<div
+				class="flex items-center justify-between border-b px-4 py-2 font-mono text-[11px]"
+				style="border-color: var(--border-subtle); color: var(--text-muted);"
+			>
+				<span>{sysLogData?.path ?? selectedLogSource}</span>
+				<span>{sysLogData ? `${sysLogData.lines.length} / ${sysLogData.totalLines} lines` : ''}</span>
+			</div>
+			<div
+				class="max-h-[520px] overflow-auto p-4 font-mono text-xs leading-relaxed"
+				style="background: var(--bg-terminal); color: #e4e4e7; color-scheme: dark;"
+			>
+				{#if sysLogLoading && !sysLogData}
+					<div class="text-slate-400">Loading server logs…</div>
+				{:else if !sysLogData || sysLogData.lines.length === 0}
+					<div class="text-slate-400">No log entries found for this source / filter.</div>
+				{:else}
+					{#each sysLogData.lines as line, idx (idx)}
+						<div class="whitespace-pre-wrap break-all py-0.5 hover:bg-white/5">{line}</div>
+					{/each}
+				{/if}
+			</div>
+		</div>
+	</section>
+	{:else if activeSection === 'processes'}
+	<!-- Top Processes Manager -->
+	<section class="space-y-4">
+		<div class="vp-card flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
+			<div class="flex flex-wrap items-center gap-2">
+				<div class="relative">
+					<Search
+						size={13}
+						class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+						style="color: var(--text-muted);"
+					/>
+					<input
+						type="search"
+						placeholder="Filter PID or process..."
+						aria-label="Filter processes"
+						class="vp-input pl-8 text-xs font-mono"
+						bind:value={procQuery}
+					/>
+				</div>
+				<div
+					class="inline-flex rounded-lg border p-0.5 text-xs"
+					style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);"
+				>
+					<button
+						type="button"
+						class="rounded-md px-2.5 py-1 font-medium"
+						style={procSort === 'cpu'
+							? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+							: 'color: var(--text-secondary);'}
+						onclick={() => {
+							procSort = 'cpu';
+							void loadProcesses();
+						}}
+					>
+						Sort CPU %
+					</button>
+					<button
+						type="button"
+						class="rounded-md px-2.5 py-1 font-medium"
+						style={procSort === 'mem'
+							? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+							: 'color: var(--text-secondary);'}
+						onclick={() => {
+							procSort = 'mem';
+							void loadProcesses();
+						}}
+					>
+						Sort Memory
+					</button>
+				</div>
+			</div>
+			<div class="flex items-center gap-2">
+				<label class="inline-flex items-center gap-1.5 text-xs" style="color: var(--text-secondary);">
+					<input type="checkbox" bind:checked={procAutoRefresh} class="size-3.5 accent-indigo-500" />
+					Auto (5s)
+				</label>
+				<button
+					type="button"
+					class="vp-btn vp-btn-primary text-xs"
+					disabled={procLoading}
+					onclick={() => void loadProcesses()}
+				>
+					<RefreshCw size={13} class={procLoading ? 'animate-spin' : ''} />
+					{procLoading ? 'Scanning…' : 'Refresh'}
+				</button>
+			</div>
+		</div>
+
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div tabindex="0" role="region" aria-label="Running processes" class="vp-table-wrapper">
+			<table class="vp-table">
+				<thead>
+					<tr>
+						<th>PID</th>
+						<th>Process &amp; Command</th>
+						<th>CPU %</th>
+						<th>Memory</th>
+						<th>Status</th>
+						<th class="text-right">Signal</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#if procLoading && processes.length === 0}
+						{#each [1, 2, 3, 4] as row (row)}
+							<tr aria-busy="true">
+								<td colspan="6" class="py-3"><Skeleton class="h-4 w-full" /></td>
+							</tr>
+						{/each}
+					{:else if filteredProcesses.length === 0}
+						<tr>
+							<td colspan="6" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+								No matching processes found.
+							</td>
+						</tr>
+					{:else}
+						{#each filteredProcesses as proc (proc.pid)}
+							<tr>
+								<th scope="row" class="font-mono text-xs">{proc.pid}</th>
+								<td>
+									<div class="font-mono text-xs font-semibold">{proc.name}</div>
+									{#if proc.cmd}
+										<div class="max-w-md truncate font-mono text-[11px]" style="color: var(--text-muted);">
+											{proc.cmd}
+										</div>
+									{/if}
+								</td>
+								<td class="font-mono text-xs" style={proc.cpuPct >= 50 ? 'color: var(--danger); font-weight: 600;' : ''}>
+									{proc.cpuPct.toFixed(1)}%
+								</td>
+								<td class="font-mono text-xs" style="color: var(--text-secondary);">
+									{proc.memoryMb.toFixed(1)} MB
+								</td>
+								<td>
+									<Badge tone={proc.status === 'Run' ? 'ok' : 'neutral'}>{proc.status}</Badge>
+								</td>
+								<td>
+									<div class="flex items-center justify-end gap-1">
+										{#if proc.protected}
+											<Badge tone="info">
+												<Shield size={11} />
+												Protected
+											</Badge>
+										{:else}
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+												style="color: var(--warn);"
+												onclick={() => void handleSignalProcess(proc, 'TERM')}
+											>
+												TERM
+											</button>
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+												style="color: var(--danger);"
+												onclick={() => void handleSignalProcess(proc, 'KILL')}
+											>
+												<OctagonX size={12} />
+												KILL
+											</button>
+										{/if}
+									</div>
+								</td>
+							</tr>
+						{/each}
+					{/if}
+				</tbody>
+			</table>
+		</div>
+	</section>
 	{:else}
 	<!-- OS Security Updates Panel (Strictly Isolated from .vpkg Plugins) -->
 	<section class="space-y-4">

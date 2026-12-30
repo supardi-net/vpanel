@@ -2,11 +2,18 @@
 	import { untrack } from 'svelte';
 	import {
 		chmodLive,
+		compressLiveFile,
 		deleteLiveFile,
+		extractLiveArchive,
+		fetchLiveDiskUsage,
 		fetchLiveFiles,
+		liveFileDownloadUrl,
 		mkdirLive,
 		readLiveFile,
-		writeLiveFile
+		searchLiveFiles,
+		uploadLiveFileBase64,
+		writeLiveFile,
+		type LiveDiskUsageResponse
 	} from '#lib/api/client';
 	import type { FileEntry, FtpAccount } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
@@ -17,6 +24,7 @@
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		Archive,
 		ArrowUp,
 		ChevronRight,
 		Copy,
@@ -24,24 +32,36 @@
 		FileCode2,
 		FilePlus2,
 		Folder,
+		FolderOutput,
 		FolderPlus,
+		HardDrive,
 		Lock,
 		Plus,
+		RefreshCw,
 		Save,
 		Search,
 		Shield,
 		ShieldCheck,
 		Trash2,
 		Unlock,
-		Upload
+		Upload,
+		X
 	} from '@lucide/svelte';
 
-	let activeSection = $state<'explorer' | 'sftp'>('explorer');
+	let activeSection = $state<'explorer' | 'disk-usage' | 'sftp'>('explorer');
 	let currentPath = $state('/etc/vpanel');
 	let liveRoot = $state<string | null>(null);
 	let liveEntries = $state<FileEntry[]>([]);
 	let liveLoading = $state(false);
 	let searchQuery = $state('');
+	let deepSearchActive = $state(false);
+	let deepSearchLoading = $state(false);
+	let deepSearchResults = $state<FileEntry[] | null>(null);
+	let uploading = $state(false);
+	let busyPath = $state<string | null>(null);
+	let diskUsagePath = $state('');
+	let diskUsageLoading = $state(false);
+	let diskUsageData = $state<LiveDiskUsageResponse | null>(null);
 	let editingFile = $state<FileEntry | null>(null);
 	let editorBuffer = $state('');
 	let chmodEntry = $state<FileEntry | null>(null);
@@ -197,12 +217,37 @@
 		chmodEntry = null;
 	}
 
-	async function downloadEntry(entry: FileEntry) {
-		let content = entry.content ?? '';
-		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
-			const res = await readLiveFile(panelStore.liveApiBase, entry.path, panelStore.liveNodeId());
-			if (res.ok) content = res.entry.content ?? '';
+	function isArchiveName(name: string): boolean {
+		const lower = name.toLowerCase();
+		return lower.endsWith('.tar.gz') || lower.endsWith('.tgz') || lower.endsWith('.zip');
+	}
+
+	function arrayBufferToBase64(buffer: ArrayBuffer): string {
+		const bytes = new Uint8Array(buffer);
+		const chunkSize = 0x8000;
+		let binary = '';
+		for (let i = 0; i < bytes.length; i += chunkSize) {
+			binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
 		}
+		return btoa(binary);
+	}
+
+	async function downloadEntry(entry: FileEntry) {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			try {
+				const url = liveFileDownloadUrl(panelStore.liveApiBase, entry.path, panelStore.liveNodeId());
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = entry.name;
+				document.body.appendChild(a);
+				a.click();
+				a.remove();
+			} catch {
+				// headless fallback
+			}
+			return;
+		}
+		const content = entry.content ?? '';
 		try {
 			const blob = new Blob([content], { type: 'text/plain' });
 			const url = URL.createObjectURL(blob);
@@ -220,26 +265,168 @@
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
 		if (!file) return;
-		const text = await file.text();
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			if (file.size > 25 * 1024 * 1024) {
+				toastStore.push('File too large', {
+					description: 'Maximum web upload size is 25 MiB. Use SFTP for larger files.',
+					tone: 'danger'
+				});
+				input.value = '';
+				return;
+			}
+			uploading = true;
+			const buf = await file.arrayBuffer();
+			const b64 = arrayBufferToBase64(buf);
 			const fullPath = `${currentPath.replace(/\/$/, '')}/${file.name}`;
-			const res = await writeLiveFile(
+			const res = await uploadLiveFileBase64(
 				panelStore.liveApiBase,
 				fullPath,
-				text,
+				b64,
 				panelStore.liveNodeId()
 			);
+			uploading = false;
 			if (!res.ok) {
 				toastStore.push('Upload failed', { description: res.message, tone: 'danger' });
 			} else {
-				toastStore.push(`Uploaded ${file.name}`, { description: fullPath, tone: 'ok' });
+				toastStore.push(`Uploaded ${file.name}`, {
+					description: `${formatSize(res.entry.sizeBytes, 'file')} · ${fullPath}`,
+					tone: 'ok'
+				});
 				await loadLiveDir(currentPath);
 			}
 			input.value = '';
 			return;
 		}
+		const text = await file.text();
 		panelStore.createFileOrDir(currentPath, file.name, 'file', text);
 		input.value = '';
+	}
+
+	async function handleCompressEntry(entry: FileEntry) {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			busyPath = entry.path;
+			const res = await compressLiveFile(
+				panelStore.liveApiBase,
+				entry.path,
+				panelStore.liveNodeId()
+			);
+			busyPath = null;
+			if (!res.ok) {
+				toastStore.push('Compress failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(`Created ${res.entry.name}`, {
+				description: formatSize(res.entry.sizeBytes, 'file'),
+				tone: 'ok'
+			});
+			await loadLiveDir(currentPath);
+			return;
+		}
+		panelStore.createFileOrDir(currentPath, `${entry.name}.tar.gz`, 'file', '[compressed archive]');
+	}
+
+	async function handleExtractEntry(entry: FileEntry) {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			busyPath = entry.path;
+			const res = await extractLiveArchive(
+				panelStore.liveApiBase,
+				entry.path,
+				panelStore.liveNodeId()
+			);
+			busyPath = null;
+			if (!res.ok) {
+				toastStore.push('Extract failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push('Archive extracted', { description: res.message, tone: 'ok' });
+			await loadLiveDir(currentPath);
+			return;
+		}
+		toastStore.push(`Extracted ${entry.name}`, { description: currentPath, tone: 'ok' });
+	}
+
+	async function runDeepSearch(e?: SubmitEvent) {
+		e?.preventDefault();
+		const q = searchQuery.trim();
+		if (!q) {
+			deepSearchActive = false;
+			deepSearchResults = null;
+			return;
+		}
+		deepSearchActive = true;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			deepSearchLoading = true;
+			const found = await searchLiveFiles(
+				panelStore.liveApiBase,
+				currentPath,
+				q,
+				panelStore.liveNodeId()
+			);
+			deepSearchLoading = false;
+			deepSearchResults = found ?? [];
+			return;
+		}
+		const lower = q.toLowerCase();
+		deepSearchResults = panelStore.files.filter(
+			(f) => f.path.startsWith(currentPath) && f.name.toLowerCase().includes(lower)
+		);
+	}
+
+	function clearDeepSearch() {
+		deepSearchActive = false;
+		deepSearchResults = null;
+	}
+
+	async function loadDiskUsage(targetPath = '') {
+		const path = targetPath || currentPath;
+		diskUsagePath = path;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			diskUsageLoading = true;
+			const res = await fetchLiveDiskUsage(panelStore.liveApiBase, path, panelStore.liveNodeId());
+			diskUsageLoading = false;
+			if (res) {
+				diskUsageData = res;
+				diskUsagePath = res.path;
+			}
+			return;
+		}
+		const prefix = path.replace(/\/+$/, '');
+		const direct = panelStore.files.filter((f) => f.parent === (prefix || '/'));
+		let totalBytes = 0;
+		const rows = direct.map((f) => {
+			const bytes =
+				f.type === 'dir'
+					? panelStore.files
+							.filter((c) => c.path.startsWith(`${f.path}/`))
+							.reduce((acc, c) => acc + (c.type === 'file' ? c.sizeBytes : 4096), 4096)
+					: f.sizeBytes;
+			totalBytes += bytes;
+			return { entry: f, bytes };
+		});
+		rows.sort((a, b) => b.bytes - a.bytes);
+		diskUsageData = {
+			ok: true,
+			path,
+			totalBytes,
+			totalMb: Math.round((totalBytes / (1024 * 1024)) * 100) / 100,
+			entries: rows.map(({ entry, bytes }) => ({
+				name: entry.name,
+				path: entry.path,
+				entryType: entry.type,
+				sizeBytes: bytes,
+				sizeMb: Math.round((bytes / (1024 * 1024)) * 100) / 100,
+				percent: totalBytes > 0 ? Math.round((bytes / totalBytes) * 1000) / 10 : 0,
+				itemsCount: entry.type === 'dir' ? 1 : 1
+			}))
+		};
+	}
+
+	function goDiskUsageUp() {
+		if (!diskUsagePath || diskUsagePath === '/' || (liveRoot && diskUsagePath === liveRoot)) return;
+		const parts = diskUsagePath.split('/').filter(Boolean);
+		parts.pop();
+		const next = parts.length ? `/${parts.join('/')}` : '/';
+		void loadDiskUsage(next);
 	}
 
 	const breadcrumbs = $derived.by(() => {
@@ -270,6 +457,12 @@
 	});
 
 	const entries = $derived.by(() => {
+		if (deepSearchActive && deepSearchResults !== null) {
+			return [...deepSearchResults].sort((a, b) => {
+				if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+				return a.path.localeCompare(b.path);
+			});
+		}
 		const q = searchQuery.trim().toLowerCase();
 		const source =
 			panelStore.backendMode === 'live'
@@ -284,9 +477,11 @@
 	});
 
 	function formatSize(bytes: number, type: 'file' | 'dir'): string {
-		if (type === 'dir') return '4.0 KB';
+		if (type === 'dir' && bytes === 0) return '4.0 KB';
 		if (bytes < 1024) return `${bytes} B`;
-		return `${(bytes / 1024).toFixed(1)} KB`;
+		if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+		return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 	}
 
 	function goUp() {
@@ -430,6 +625,22 @@
 		<button
 			type="button"
 			role="tab"
+			aria-selected={activeSection === 'disk-usage'}
+			class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors"
+			style={activeSection === 'disk-usage'
+				? 'background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-sm);'
+				: 'color: var(--text-secondary);'}
+			onclick={() => {
+				activeSection = 'disk-usage';
+				void loadDiskUsage(diskUsagePath || currentPath);
+			}}
+		>
+			<HardDrive size={13} />
+			Disk Usage
+		</button>
+		<button
+			type="button"
+			role="tab"
 			aria-selected={activeSection === 'sftp'}
 			class="rounded-lg px-3 py-1.5 font-medium transition-colors"
 			style={activeSection === 'sftp'
@@ -469,10 +680,11 @@
 			<button
 				type="button"
 				class="vp-btn vp-btn-secondary"
+				disabled={uploading}
 				onclick={() => uploadInputEl?.click()}
 			>
 				<Upload size={14} />
-				Upload
+				{uploading ? 'Uploading…' : 'Upload'}
 			</button>
 			<button
 				type="button"
@@ -535,7 +747,7 @@
 			{/each}
 		</div>
 
-		<div class="flex items-center gap-3">
+		<form class="flex flex-wrap items-center gap-2" onsubmit={runDeepSearch}>
 			<div class="relative w-44 sm:w-56">
 				<Search
 					size={13}
@@ -544,16 +756,38 @@
 				/>
 				<input
 					type="search"
-					aria-label="Filter files in directory"
-					placeholder="Filter files..."
+					aria-label="Filter or deep search files"
+					placeholder="Filter or deep search..."
 					class="vp-input w-full py-1 pl-8 text-xs"
 					bind:value={searchQuery}
+					oninput={() => {
+						if (!searchQuery.trim() && deepSearchActive) clearDeepSearch();
+					}}
 				/>
 			</div>
+			<button
+				type="submit"
+				class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+				disabled={!searchQuery.trim() || deepSearchLoading}
+				title="Recursively search subfolders"
+			>
+				<Search size={12} />
+				{deepSearchLoading ? 'Searching…' : 'Deep Search'}
+			</button>
+			{#if deepSearchActive}
+				<button
+					type="button"
+					class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+					onclick={clearDeepSearch}
+				>
+					<X size={12} />
+					Reset
+				</button>
+			{/if}
 			<span class="font-mono text-xs whitespace-nowrap" style="color: var(--text-muted);">
 				{t('files.itemsCount', { count: entries.length })}
 			</span>
-		</div>
+		</form>
 	</div>
 
 	<!-- Files Table -->
@@ -612,7 +846,14 @@
 									{:else}
 										<FileCode2 size={16} style="color: var(--text-secondary);" />
 									{/if}
-									<span class="font-mono text-xs">{entry.name}</span>
+									<span class="font-mono text-xs">
+										{entry.name}
+										{#if deepSearchActive}
+											<span class="block text-[10px] font-normal" style="color: var(--text-muted);">
+												{entry.parent}
+											</span>
+										{/if}
+									</span>
 								</button>
 							</th>
 							<td class="font-mono text-xs" style="color: var(--text-secondary);">
@@ -633,6 +874,28 @@
 										onclick={() => openEntry(entry)}
 									>
 										{entry.type === 'dir' ? t('common.open') : t('common.edit')}
+									</button>
+									{#if entry.type === 'file' && isArchiveName(entry.name)}
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost p-1.5"
+											aria-label="Extract {entry.name}"
+											title="Extract archive here (Anti-Zip-Slip)"
+											disabled={busyPath === entry.path}
+											onclick={() => void handleExtractEntry(entry)}
+										>
+											<FolderOutput size={13} style="color: var(--ok);" />
+										</button>
+									{/if}
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Compress {entry.name}"
+										title="Compress as .tar.gz"
+										disabled={busyPath === entry.path}
+										onclick={() => void handleCompressEntry(entry)}
+									>
+										<Archive size={13} />
 									</button>
 									<button
 										type="button"
@@ -670,6 +933,146 @@
 			</tbody>
 		</table>
 	</div>
+	{:else if activeSection === 'disk-usage'}
+	<!-- Disk Usage Analyzer (ncdu-style) -->
+	<section class="space-y-4">
+		<div class="vp-card flex flex-col justify-between gap-3 p-5 sm:flex-row sm:items-center">
+			<div>
+				<div class="flex items-center gap-2">
+					<HardDrive size={16} style="color: var(--accent);" />
+					<h2 class="text-base font-semibold tracking-tight">Disk Usage Analyzer</h2>
+					{#if diskUsageData}
+						<Badge tone="accent">{formatSize(diskUsageData.totalBytes, 'file')} total</Badge>
+					{/if}
+				</div>
+				<p class="mt-1 font-mono text-xs" style="color: var(--text-secondary);">
+					{diskUsagePath || currentPath}
+				</p>
+			</div>
+			<div class="flex items-center gap-2">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					disabled={!diskUsagePath || diskUsagePath === '/' || (liveRoot !== null && diskUsagePath === liveRoot)}
+					onclick={goDiskUsageUp}
+				>
+					<ArrowUp size={13} />
+					Parent Dir
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary text-xs"
+					disabled={diskUsageLoading}
+					onclick={() => void loadDiskUsage(diskUsagePath || currentPath)}
+				>
+					<RefreshCw size={13} class={diskUsageLoading ? 'animate-spin' : ''} />
+					{diskUsageLoading ? 'Scanning…' : 'Rescan'}
+				</button>
+			</div>
+		</div>
+
+		<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+		<div tabindex="0" role="region" aria-label="Disk usage breakdown" class="vp-table-wrapper">
+			<table class="vp-table">
+				<thead>
+					<tr>
+						<th>Entry</th>
+						<th>Usage Share</th>
+						<th>Size</th>
+						<th>Items</th>
+						<th class="text-right">Action</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#if diskUsageLoading && !diskUsageData}
+						{#each [1, 2, 3, 4] as row (row)}
+							<tr aria-busy="true">
+								<td colspan="5" class="py-3"><Skeleton class="h-4 w-full" /></td>
+							</tr>
+						{/each}
+					{:else if !diskUsageData || diskUsageData.entries.length === 0}
+						<tr>
+							<td colspan="5" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+								Directory is empty.
+							</td>
+						</tr>
+					{:else}
+						{#each diskUsageData.entries as item (item.path)}
+							<tr>
+								<th scope="row">
+									{#if item.entryType === 'dir'}
+										<button
+											type="button"
+											class="flex items-center gap-2 font-mono text-xs font-medium hover:underline"
+											onclick={() => void loadDiskUsage(item.path)}
+										>
+											<Folder size={15} style="color: var(--accent);" />
+											{item.name}
+										</button>
+									{:else}
+										<div class="flex items-center gap-2 font-mono text-xs font-normal">
+											<FileCode2 size={15} style="color: var(--text-secondary);" />
+											{item.name}
+										</div>
+									{/if}
+								</th>
+								<td class="w-56">
+									<div class="flex items-center gap-2">
+										<div
+											class="h-2 flex-1 overflow-hidden rounded-full"
+											style="background: var(--bg-surface-subtle);"
+										>
+											<div
+												class="h-full rounded-full"
+												style="width: {Math.max(item.percent, 2)}%; background: {item.percent >= 50 ? 'var(--warn)' : 'var(--accent)'};"
+											></div>
+										</div>
+										<span class="w-11 text-right font-mono text-[11px]" style="color: var(--text-secondary);">
+											{item.percent.toFixed(1)}%
+										</span>
+									</div>
+								</td>
+								<td class="font-mono text-xs font-medium">
+									{formatSize(item.sizeBytes, 'file')}
+								</td>
+								<td class="font-mono text-xs" style="color: var(--text-muted);">
+									{item.itemsCount}
+								</td>
+								<td>
+									<div class="flex justify-end gap-1">
+										{#if item.entryType === 'dir'}
+											<button
+												type="button"
+												class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+												onclick={() => void loadDiskUsage(item.path)}
+											>
+												Inspect
+											</button>
+										{/if}
+										<button
+											type="button"
+											class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+											onclick={() => {
+												activeSection = 'explorer';
+												const target = item.entryType === 'dir' ? item.path : diskUsagePath;
+												if (panelStore.backendMode === 'live') {
+													void loadLiveDir(target);
+												} else {
+													currentPath = target;
+												}
+											}}
+										>
+											Explorer
+										</button>
+									</div>
+								</td>
+							</tr>
+						{/each}
+					{/if}
+				</tbody>
+			</table>
+		</div>
+	</section>
 	{:else}
 	<!-- SFTP Chroot & FTPS Explicit TLS Accounts -->
 	<section class="space-y-4">

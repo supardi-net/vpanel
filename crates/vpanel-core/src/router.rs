@@ -111,6 +111,12 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/health", get(health_handler))
         .route("/api/v1/system/summary", get(summary_handler))
         .route("/api/v1/system/metrics", get(metrics_handler))
+        .route("/api/v1/system/logs", get(system_logs_handler))
+        .route("/api/v1/system/processes", get(system_processes_handler))
+        .route(
+            "/api/v1/system/processes/{pid}/signal",
+            post(system_process_signal_handler),
+        )
         .route(
             "/api/v1/system/settings",
             get(system_settings_get_handler).put(system_settings_put_handler),
@@ -160,6 +166,12 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         )
         .route("/api/v1/files/mkdir", post(files_mkdir_handler))
         .route("/api/v1/files/chmod", post(files_chmod_handler))
+        .route("/api/v1/files/upload", post(files_upload_handler))
+        .route("/api/v1/files/download", get(files_download_handler))
+        .route("/api/v1/files/compress", post(files_compress_handler))
+        .route("/api/v1/files/extract", post(files_extract_handler))
+        .route("/api/v1/files/search", get(files_search_handler))
+        .route("/api/v1/files/disk-usage", get(files_disk_usage_handler))
         // SFTP Chroot & FTPS Accounts
         .route(
             "/api/v1/sftp-accounts",
@@ -567,6 +579,231 @@ async fn files_chmod_handler(
     match state.safe_fs.chmod(&body.path, &body.mode) {
         Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
         Err(msg) => Ok((StatusCode::BAD_REQUEST, Json(ApiMessage { ok: false, message: msg })).into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadFileRequest {
+    path: String,
+    content_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PathActionRequest {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct FileSearchQuery {
+    path: Option<String>,
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SystemLogsQuery {
+    source: Option<String>,
+    lines: Option<usize>,
+    q: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProcessesQuery {
+    sort: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct SignalProcessRequest {
+    signal: String,
+}
+
+async fn files_upload_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<UploadFileRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state
+        .safe_fs
+        .upload_base64(&body.path, &body.content_base64)
+    {
+        Ok(entry) => Ok((StatusCode::CREATED, Json::<FileEntry>(entry)).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_download_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state
+        .safe_fs
+        .read_bytes_for_download(q.path.as_deref().unwrap_or(""))
+    {
+        Ok((name, bytes)) => {
+            let safe_name = name.replace(['"', '\r', '\n', '\\'], "_");
+            let mut resp = Response::new(axum::body::Body::from(bytes));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            if let Ok(cd) =
+                HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\""))
+            {
+                resp.headers_mut().insert(header::CONTENT_DISPOSITION, cd);
+            }
+            Ok(resp)
+        }
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_compress_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<PathActionRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.compress_tar_gz(&body.path) {
+        Ok(entry) => Ok((StatusCode::CREATED, Json::<FileEntry>(entry)).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_extract_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<PathActionRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.extract_archive(&body.path) {
+        Ok(message) => Ok(Json(ApiMessage { ok: true, message }).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_search_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FileSearchQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.search_recursive(
+        q.path.as_deref().unwrap_or(""),
+        q.q.as_deref().unwrap_or(""),
+    ) {
+        Ok(entries) => Ok(Json(serde_json::json!({
+            "ok": true,
+            "entries": entries
+        }))
+        .into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_disk_usage_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<FilePathQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.disk_usage(q.path.as_deref().unwrap_or("")) {
+        Ok(report) => Ok(Json(report).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn system_logs_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<SystemLogsQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let resp = crate::diagnostics::read_system_logs(
+        q.source.as_deref().unwrap_or("nginx-error"),
+        q.lines.unwrap_or(150),
+        q.q.as_deref(),
+    );
+    Ok(Json(resp).into_response())
+}
+
+async fn system_processes_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Query(q): Query<ProcessesQuery>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let processes = crate::diagnostics::list_top_processes(
+        q.sort.as_deref().unwrap_or("cpu"),
+        q.limit.unwrap_or(40),
+    );
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "processes": processes
+    }))
+    .into_response())
+}
+
+async fn system_process_signal_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(pid): Path<u32>,
+    Json(body): Json<SignalProcessRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match crate::diagnostics::signal_process(pid, &body.signal) {
+        Ok(message) => Ok(Json(ApiMessage { ok: true, message }).into_response()),
+        Err((code, message)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            Ok((status, Json(ApiMessage { ok: false, message })).into_response())
+        }
     }
 }
 

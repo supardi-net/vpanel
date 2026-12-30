@@ -1,12 +1,39 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::process::Command as StdCommand;
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 use crate::types::{FileEntry, FileListResponse};
 
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024; // 2 MiB text preview limit
+const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024; // 25 MiB binary upload limit
+const MAX_DOWNLOAD_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB direct download limit
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageItem {
+    pub name: String,
+    pub path: String,
+    pub entry_type: String,
+    pub size_bytes: u64,
+    pub size_mb: f64,
+    pub percent: f64,
+    pub items_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageResponse {
+    pub ok: bool,
+    pub path: String,
+    pub total_bytes: u64,
+    pub total_mb: f64,
+    pub entries: Vec<DiskUsageItem>,
+}
 
 #[derive(Debug, Clone)]
 pub struct SafeFs {
@@ -186,6 +213,299 @@ impl SafeFs {
         let meta = fs::metadata(&path).map_err(|e| format!("Failed to stat file: {e}"))?;
         Ok(metadata_to_entry(&path, &meta))
     }
+
+    /// Uploads raw binary bytes (base64-encoded, up to 25 MiB) safely inside `self.root`.
+    pub fn upload_base64(&self, requested: &str, content_base64: &str) -> Result<FileEntry, String> {
+        let bytes = BASE64
+            .decode(content_base64.trim().as_bytes())
+            .map_err(|e| format!("Invalid base64 payload: {e}"))?;
+        if bytes.len() > MAX_UPLOAD_BYTES {
+            return Err(format!(
+                "Upload exceeds {} MiB limit",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            ));
+        }
+        let path = self.resolve_for_write(requested)?;
+        fs::write(&path, &bytes).map_err(|e| format!("Failed writing uploaded file: {e}"))?;
+        let meta = fs::metadata(&path).map_err(|e| format!("Failed to stat uploaded file: {e}"))?;
+        Ok(metadata_to_entry(&path, &meta))
+    }
+
+    /// Reads raw binary bytes for direct file download (up to 50 MiB).
+    pub fn read_bytes_for_download(&self, requested: &str) -> Result<(String, Vec<u8>), String> {
+        let path = self.resolve_existing(requested)?;
+        let meta = fs::metadata(&path).map_err(|e| format!("Cannot stat file: {e}"))?;
+        if !meta.is_file() {
+            return Err("Only regular files can be downloaded directly".to_string());
+        }
+        if meta.len() > MAX_DOWNLOAD_BYTES {
+            return Err(format!(
+                "File exceeds {} MiB direct download limit",
+                MAX_DOWNLOAD_BYTES / (1024 * 1024)
+            ));
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "download.bin".to_string());
+        let bytes = fs::read(&path).map_err(|e| format!("Failed reading file: {e}"))?;
+        Ok((name, bytes))
+    }
+
+    /// Compresses a file or directory inside `self.root` into `<name>.tar.gz`.
+    pub fn compress_tar_gz(&self, requested: &str) -> Result<FileEntry, String> {
+        let target = self.resolve_existing(requested)?;
+        if target == self.root {
+            return Err("Cannot compress sandbox root directly".to_string());
+        }
+        let parent = target
+            .parent()
+            .ok_or_else(|| "Invalid parent directory".to_string())?;
+        let name = target
+            .file_name()
+            .ok_or_else(|| "Invalid file name".to_string())?
+            .to_string_lossy()
+            .to_string();
+        let archive_path = parent.join(format!("{name}.tar.gz"));
+        let out = StdCommand::new("tar")
+            .args(["-czf"])
+            .arg(&archive_path)
+            .args(["-C"])
+            .arg(parent)
+            .arg(&name)
+            .output()
+            .map_err(|e| format!("Failed running tar: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let meta = fs::metadata(&archive_path).map_err(|e| format!("Failed to stat archive: {e}"))?;
+        Ok(metadata_to_entry(&archive_path, &meta))
+    }
+
+    /// Safely extracts `.tar.gz`, `.tgz`, or `.zip` inside `self.root` AFTER inspecting all entries
+    /// to strictly block Zip-Slip / Tar-Slip (`..` or absolute paths).
+    pub fn extract_archive(&self, requested: &str) -> Result<String, String> {
+        let archive = self.resolve_existing(requested)?;
+        if !archive.is_file() {
+            return Err("Archive path must be a regular file".to_string());
+        }
+        let dest = archive
+            .parent()
+            .ok_or_else(|| "Invalid archive parent directory".to_string())?;
+        if !dest.starts_with(&self.root) {
+            return Err("Destination escapes sandbox root".to_string());
+        }
+        let lower = archive
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+            let list_out = StdCommand::new("tar")
+                .args(["-tzf"])
+                .arg(&archive)
+                .output()
+                .map_err(|e| format!("Failed listing tar archive: {e}"))?;
+            if !list_out.status.success() {
+                return Err(String::from_utf8_lossy(&list_out.stderr).trim().to_string());
+            }
+            for entry in String::from_utf8_lossy(&list_out.stdout).lines() {
+                validate_archive_member_path(entry)?;
+            }
+            let ex = StdCommand::new("tar")
+                .args(["-xzf"])
+                .arg(&archive)
+                .args(["-C"])
+                .arg(dest)
+                .output()
+                .map_err(|e| format!("Failed extracting tar archive: {e}"))?;
+            if !ex.status.success() {
+                return Err(String::from_utf8_lossy(&ex.stderr).trim().to_string());
+            }
+            return Ok(format!("Extracted archive to {}", dest.display()));
+        }
+
+        if lower.ends_with(".zip") {
+            let list_out = StdCommand::new("unzip")
+                .args(["-Z1"])
+                .arg(&archive)
+                .output()
+                .map_err(|e| format!("unzip command failed (ensure unzip is installed): {e}"))?;
+            if !list_out.status.success() {
+                return Err(String::from_utf8_lossy(&list_out.stderr).trim().to_string());
+            }
+            for entry in String::from_utf8_lossy(&list_out.stdout).lines() {
+                validate_archive_member_path(entry)?;
+            }
+            let ex = StdCommand::new("unzip")
+                .args(["-o", "-q"])
+                .arg(&archive)
+                .args(["-d"])
+                .arg(dest)
+                .output()
+                .map_err(|e| format!("Failed extracting zip archive: {e}"))?;
+            if !ex.status.success() {
+                return Err(String::from_utf8_lossy(&ex.stderr).trim().to_string());
+            }
+            return Ok(format!("Extracted zip archive to {}", dest.display()));
+        }
+
+        Err("Supported archive formats: .tar.gz, .tgz, .zip".to_string())
+    }
+
+    /// Recursively searches filenames inside a directory within `self.root` (max depth 6, cap 100).
+    pub fn search_recursive(&self, requested: &str, query: &str) -> Result<Vec<FileEntry>, String> {
+        let dir = self.resolve_existing(requested)?;
+        if !dir.is_dir() {
+            return Err("Search path must be a directory".to_string());
+        }
+        let needle = query.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut results = Vec::new();
+        search_walk(&dir, &needle, 0, &mut results);
+        Ok(results)
+    }
+
+    /// Computes directory disk usage breakdown (`ncdu`-style) sorted largest-first.
+    pub fn disk_usage(&self, requested: &str) -> Result<DiskUsageResponse, String> {
+        let dir = self.resolve_existing(requested)?;
+        if !dir.is_dir() {
+            return Err("Target path must be a directory".to_string());
+        }
+        let read_dir = fs::read_dir(&dir).map_err(|e| format!("Failed reading directory: {e}"))?;
+        let mut raw_items = Vec::new();
+        let mut grand_total: u64 = 0;
+
+        for entry in read_dir.flatten() {
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let (bytes, count, etype) = if meta.is_dir() {
+                let (b, c) = recursive_size(&p, 0);
+                (b, c, "dir")
+            } else {
+                (meta.len(), 1, "file")
+            };
+            grand_total = grand_total.saturating_add(bytes);
+            raw_items.push((
+                entry.file_name().to_string_lossy().to_string(),
+                p.display().to_string(),
+                etype.to_string(),
+                bytes,
+                count,
+            ));
+        }
+
+        raw_items.sort_by(|a, b| b.3.cmp(&a.3));
+        let entries = raw_items
+            .into_iter()
+            .take(50)
+            .map(|(name, path, entry_type, size_bytes, items_count)| {
+                let size_mb = ((size_bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+                let percent = if grand_total > 0 {
+                    ((size_bytes as f64 / grand_total as f64) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                };
+                DiskUsageItem {
+                    name,
+                    path,
+                    entry_type,
+                    size_bytes,
+                    size_mb,
+                    percent,
+                    items_count,
+                }
+            })
+            .collect();
+
+        Ok(DiskUsageResponse {
+            ok: true,
+            path: dir.display().to_string(),
+            total_bytes: grand_total,
+            total_mb: ((grand_total as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0,
+            entries,
+        })
+    }
+}
+
+pub fn validate_archive_member_path(entry: &str) -> Result<(), String> {
+    let clean = entry.trim();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    if clean.starts_with('/') || clean.starts_with('\\') {
+        return Err(format!("Blocked unsafe absolute archive path: {clean}"));
+    }
+    for seg in clean.split(['/', '\\']) {
+        if seg == ".." {
+            return Err(format!("Blocked Zip-Slip / path traversal entry: {clean}"));
+        }
+    }
+    Ok(())
+}
+
+fn search_walk(dir: &Path, needle: &str, depth: usize, out: &mut Vec<FileEntry>) {
+    if depth > 6 || out.len() >= 100 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for item in entries.flatten() {
+        if out.len() >= 100 {
+            break;
+        }
+        let p = item.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.to_ascii_lowercase().contains(needle) {
+            out.push(metadata_to_entry(&p, &meta));
+        }
+        if meta.is_dir() {
+            search_walk(&p, needle, depth + 1, out);
+        }
+    }
+}
+
+fn recursive_size(dir: &Path, depth: usize) -> (u64, u64) {
+    if depth > 8 {
+        return (0, 0);
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut bytes = 0u64;
+    let mut count = 0u64;
+    for item in entries.flatten() {
+        let p = item.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        count += 1;
+        if meta.is_dir() {
+            let (b, c) = recursive_size(&p, depth + 1);
+            bytes = bytes.saturating_add(b);
+            count = count.saturating_add(c);
+        } else {
+            bytes = bytes.saturating_add(meta.len());
+        }
+    }
+    (bytes, count)
 }
 
 fn metadata_to_entry(path: &Path, meta: &fs::Metadata) -> FileEntry {
@@ -258,6 +578,31 @@ mod tests {
 
         sfs.mkdir("subdir").unwrap();
         sfs.delete_entry("subdir").unwrap();
+
+        // Binary upload, download, compress tar.gz, extract, recursive search & disk usage
+        let up = sfs
+            .upload_base64("bin.dat", &BASE64.encode(b"\x00\x01\x02vPanel"))
+            .unwrap();
+        assert_eq!(up.size_bytes, 9);
+        let (dl_name, dl_bytes) = sfs.read_bytes_for_download("bin.dat").unwrap();
+        assert_eq!(dl_name, "bin.dat");
+        assert_eq!(dl_bytes, b"\x00\x01\x02vPanel");
+
+        let arc = sfs.compress_tar_gz("hello.txt").unwrap();
+        assert_eq!(arc.name, "hello.txt.tar.gz");
+        sfs.delete_entry("hello.txt").unwrap();
+        sfs.extract_archive("hello.txt.tar.gz").unwrap();
+        assert_eq!(
+            sfs.read_file("hello.txt").unwrap().content.as_deref(),
+            Some("vPanel Rust Core!")
+        );
+        assert!(validate_archive_member_path("../etc/shadow").is_err());
+        assert!(validate_archive_member_path("/etc/passwd").is_err());
+
+        let found = sfs.search_recursive("", "hello").unwrap();
+        assert!(!found.is_empty());
+        let du = sfs.disk_usage("").unwrap();
+        assert!(du.total_bytes > 0);
         sfs.delete_entry("hello.txt").unwrap();
         let _ = fs::remove_dir_all(&temp_dir);
     }

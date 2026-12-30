@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod cron;
+pub mod diagnostics;
 pub mod files;
 pub mod firewall;
 pub mod metrics;
@@ -23,7 +24,11 @@ pub use auth::{
     CreatedApiTokenResponse, CreatedPanelUserResponse, PanelUserView, ToggleTotpResponse,
 };
 pub use config::{AgentConfig, ControlPlaneConfig};
-pub use files::SafeFs;
+pub use diagnostics::{
+    list_log_sources, list_top_processes, read_system_logs, signal_process, LogSourceInfo,
+    ProcessEntry, SystemLogResponse,
+};
+pub use files::{DiskUsageItem, DiskUsageResponse, SafeFs};
 pub use metrics::MetricsCollector;
 pub use os_updates::{ApplyOsUpdatesRequest, ApplyOsUpdatesResponse, OsPackageUpdateRecord};
 pub use plugins::{

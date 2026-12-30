@@ -6470,3 +6470,223 @@ export async function evaluateLiveAlertWatchdog(
 		return { ok: false, message: 'Network error running watchdog check' };
 	}
 }
+
+// ---------- Batch 2: File Manager (Binary Upload/Download, Archives, Search, Disk Usage) & Live Logs / Processes ----------
+
+export interface LiveDiskUsageItem {
+	name: string;
+	path: string;
+	entryType: 'file' | 'dir';
+	sizeBytes: number;
+	sizeMb: number;
+	percent: number;
+	itemsCount: number;
+}
+
+export interface LiveDiskUsageResponse {
+	ok: boolean;
+	path: string;
+	totalBytes: number;
+	totalMb: number;
+	entries: LiveDiskUsageItem[];
+}
+
+export interface LiveLogSourceInfo {
+	id: string;
+	label: string;
+	path: string;
+	available: boolean;
+}
+
+export interface LiveSystemLogResponse {
+	ok: boolean;
+	source: string;
+	path: string;
+	totalLines: number;
+	lines: string[];
+	sources: LiveLogSourceInfo[];
+}
+
+export interface LiveProcessEntry {
+	pid: number;
+	name: string;
+	cpuPct: number;
+	memoryMb: number;
+	status: string;
+	cmd: string;
+	protected: boolean;
+}
+
+export async function uploadLiveFileBase64(
+	base: string,
+	path: string,
+	contentBase64: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/upload`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path, contentBase64 })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `Upload failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error uploading file' };
+	}
+}
+
+export function liveFileDownloadUrl(base: string, path: string, nodeId?: string): string {
+	return `${nodeApiPrefix(base, nodeId)}/files/download?path=${encodeURIComponent(path)}`;
+}
+
+export async function compressLiveFile(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/compress`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) {
+			return { ok: true, entry: data as FileEntry };
+		}
+		return { ok: false, message: data.message ?? `Compression failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error compressing file' };
+	}
+}
+
+export async function extractLiveArchive(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/extract`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ path })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Archive extracted' : `Extraction failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error extracting archive' };
+	}
+}
+
+export async function searchLiveFiles(
+	base: string,
+	path: string,
+	query: string,
+	nodeId?: string
+): Promise<FileEntry[] | null> {
+	try {
+		const params = new URLSearchParams({ path, q: query });
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/search?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		const data = (await res.json()) as { entries?: FileEntry[] };
+		return data.entries ?? [];
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveDiskUsage(
+	base: string,
+	path: string,
+	nodeId?: string
+): Promise<LiveDiskUsageResponse | null> {
+	try {
+		const params = new URLSearchParams();
+		if (path) params.set('path', path);
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/disk-usage?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveDiskUsageResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveSystemLogs(
+	base: string,
+	source: string,
+	lines = 150,
+	query = '',
+	nodeId?: string
+): Promise<LiveSystemLogResponse | null> {
+	try {
+		const params = new URLSearchParams({ source, lines: String(lines) });
+		if (query.trim()) params.set('q', query.trim());
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/logs?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveSystemLogResponse;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveProcesses(
+	base: string,
+	sort: 'cpu' | 'mem' = 'cpu',
+	limit = 40,
+	nodeId?: string
+): Promise<LiveProcessEntry[] | null> {
+	try {
+		const params = new URLSearchParams({ sort, limit: String(limit) });
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/processes?${params.toString()}`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		const data = (await res.json()) as { processes?: LiveProcessEntry[] };
+		return data.processes ?? [];
+	} catch {
+		return null;
+	}
+}
+
+export async function signalLiveProcess(
+	base: string,
+	pid: number,
+	signal: 'TERM' | 'KILL' | 'HUP',
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/system/processes/${pid}/signal`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ signal })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Sent SIG${signal} to PID ${pid}` : `Signal rejected (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error signaling process' };
+	}
+}
