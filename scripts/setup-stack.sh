@@ -125,10 +125,11 @@ if [ "$DO_DNS" = "true" ]; then
   log "Installing & hardening Authoritative BIND9 (port 53)..."
   apt_install bind9 bind9-utils dnsutils
 
-  mkdir -p /var/lib/vpanel/plugins/data/powerdns/zones
-  touch /var/lib/vpanel/plugins/data/powerdns/named.conf.vpanel
-  chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/data \
-            /var/lib/vpanel/plugins/data/powerdns /var/lib/vpanel/plugins/data/powerdns/zones
+  mkdir -p /var/lib/vpanel/plugins/installed/powerdns/data/zones
+  touch /var/lib/vpanel/plugins/installed/powerdns/data/named.conf.vpanel
+  chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/installed \
+            /var/lib/vpanel/plugins/installed/powerdns /var/lib/vpanel/plugins/installed/powerdns/data \
+            /var/lib/vpanel/plugins/installed/powerdns/data/zones
 
   cat > /etc/bind/named.conf.options <<'EOF'
 options {
@@ -142,13 +143,13 @@ options {
 };
 EOF
 
-  if ! grep -q "named.conf.vpanel" /etc/bind/named.conf.local 2>/dev/null; then
-    echo 'include "/var/lib/vpanel/plugins/data/powerdns/named.conf.vpanel";' >> /etc/bind/named.conf.local
+  if ! grep -q "installed/powerdns/data/named.conf.vpanel" /etc/bind/named.conf.local 2>/dev/null; then
+    echo 'include "/var/lib/vpanel/plugins/installed/powerdns/data/named.conf.vpanel";' >> /etc/bind/named.conf.local
   fi
 
   if [ -d /etc/apparmor.d/local ]; then
-    if ! grep -q "/var/lib/vpanel/plugins/data/powerdns" /etc/apparmor.d/local/usr.sbin.named 2>/dev/null; then
-      echo '/var/lib/vpanel/plugins/data/powerdns/** r,' >> /etc/apparmor.d/local/usr.sbin.named
+    if ! grep -q "/var/lib/vpanel/plugins/installed/powerdns/data" /etc/apparmor.d/local/usr.sbin.named 2>/dev/null; then
+      echo '/var/lib/vpanel/plugins/installed/powerdns/data/** r,' >> /etc/apparmor.d/local/usr.sbin.named
       systemctl reload apparmor >/dev/null 2>&1 || true
     fi
   fi
