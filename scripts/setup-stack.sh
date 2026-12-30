@@ -1,0 +1,308 @@
+#!/usr/bin/env sh
+set -eu
+
+# ==============================================================================
+# vPanel 1-Line Linux Stack Provisioner (Ubuntu 22.04/24.04 & Debian 12/13)
+# Repository: https://github.com/supardi-net/vpanel
+#
+# Installs & wires the underlying Linux daemons managed by vPanel sidecar plugins
+# so you never have to copy-paste manual apt/config blocks.
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sh -s -- --dns
+#   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sh -s -- --nginx --panel-domain panel.vpanel.dev --portal-domain portal.vpanel.dev --email admin@vpanel.dev
+#   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sh -s -- --all-web
+#
+# Stack flags (combinable):
+#   --dns                       Install & harden Authoritative BIND9 (port 53) wired to vPanel DNS plugin
+#   --nginx                     Install Nginx + Certbot (+ optional HTTPS reverse proxy for panel/portal)
+#   --panel-domain <FQDN>       With --nginx: configure Admin Control Plane reverse proxy (:8443)
+#   --portal-domain <FQDN>      With --nginx: configure Customer Portal reverse proxy (:2083)
+#   --email <EMAIL>             With --nginx + domains: run Certbot Let's Encrypt automatically
+#   --lock-local                With --nginx + HTTPS: bind vpaneld to 127.0.0.1:8443 & 127.0.0.1:2083
+#   --mariadb                   Install & enable MariaDB Server (bound to 127.0.0.1)
+#   --postgres                  Install & enable PostgreSQL Server
+#   --redis                     Install & enable Redis Server (bound to 127.0.0.1)
+#   --php                       Install PHP-FPM + common WordPress/Laravel extensions
+#   --fail2ban                  Install & enable Fail2Ban intrusion shield
+#   --backup                    Install Restic encrypted backup CLI
+#   --all-web                   Shortcut: --nginx --mariadb --php --redis --fail2ban --backup
+#   -h, --help                  Show this help message
+# ==============================================================================
+
+DO_DNS="false"
+DO_NGINX="false"
+DO_MARIADB="false"
+DO_POSTGRES="false"
+DO_REDIS="false"
+DO_PHP="false"
+DO_FAIL2BAN="false"
+DO_BACKUP="false"
+LOCK_LOCAL="false"
+PANEL_DOMAIN=""
+PORTAL_DOMAIN=""
+ACME_EMAIL=""
+
+if [ $# -eq 0 ]; then
+  sed -n '4,32p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dns)           DO_DNS="true"; shift ;;
+    --nginx)         DO_NGINX="true"; shift ;;
+    --mariadb)       DO_MARIADB="true"; shift ;;
+    --postgres)      DO_POSTGRES="true"; shift ;;
+    --redis)         DO_REDIS="true"; shift ;;
+    --php)           DO_PHP="true"; shift ;;
+    --fail2ban)      DO_FAIL2BAN="true"; shift ;;
+    --backup)        DO_BACKUP="true"; shift ;;
+    --all-web)
+      DO_NGINX="true"
+      DO_MARIADB="true"
+      DO_PHP="true"
+      DO_REDIS="true"
+      DO_FAIL2BAN="true"
+      DO_BACKUP="true"
+      shift
+      ;;
+    --panel-domain)  PANEL_DOMAIN="${2:?Missing value for --panel-domain}"; shift 2 ;;
+    --portal-domain) PORTAL_DOMAIN="${2:?Missing value for --portal-domain}"; shift 2 ;;
+    --email)         ACME_EMAIL="${2:?Missing value for --email}"; shift 2 ;;
+    --lock-local)    LOCK_LOCAL="true"; shift ;;
+    -h|--help)
+      sed -n '4,32p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      printf '\033[1;31m[error ]\033[0m Unknown option: %s (use --help)\n' "$1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+log()  { printf '\033[1;34m[vpanel]\033[0m %s\n' "$*"; }
+ok()   { printf '\033[1;32m[  ok  ]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[ warn ]\033[0m %s\n' "$*"; }
+err()  { printf '\033[1;31m[error ]\033[0m %s\n' "$*" >&2; exit 1; }
+
+if [ "$(id -u)" -ne 0 ]; then
+  err "Please run as root (e.g., via sudo)."
+fi
+
+command -v apt-get >/dev/null 2>&1 || err "Currently supports apt-based Linux (Debian 12/13 & Ubuntu 22.04/24.04)."
+
+export DEBIAN_FRONTEND=noninteractive
+APT_UPDATED="false"
+apt_install() {
+  if [ "$APT_UPDATED" = "false" ]; then
+    log "Updating apt package index..."
+    apt-get update -qq
+    APT_UPDATED="true"
+  fi
+  apt-get install -y -qq "$@"
+}
+
+set_env_var() {
+  key="$1"
+  val="$2"
+  env_file="/etc/vpanel/vpaneld.env"
+  if [ ! -f "$env_file" ]; then
+    return 0
+  fi
+  if grep -q "^${key}=" "$env_file"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$env_file"
+  else
+    printf '%s=%s\n' "$key" "$val" >> "$env_file"
+  fi
+}
+
+NEED_VPANELD_RESTART="false"
+
+# ---------- 1. Authoritative BIND9 DNS (Port 53) ----------
+if [ "$DO_DNS" = "true" ]; then
+  log "Installing & hardening Authoritative BIND9 (port 53)..."
+  apt_install bind9 bind9-utils dnsutils
+
+  mkdir -p /var/lib/vpanel/plugins/data/powerdns/zones
+  touch /var/lib/vpanel/plugins/data/powerdns/named.conf.vpanel
+  chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/data \
+            /var/lib/vpanel/plugins/data/powerdns /var/lib/vpanel/plugins/data/powerdns/zones
+
+  cat > /etc/bind/named.conf.options <<'EOF'
+options {
+    directory "/var/cache/bind";
+    recursion no;
+    allow-transfer { none; };
+    listen-on port 53 { any; };
+    listen-on-v6 port 53 { any; };
+    dnssec-validation auto;
+    version "not currently available";
+};
+EOF
+
+  if ! grep -q "named.conf.vpanel" /etc/bind/named.conf.local 2>/dev/null; then
+    echo 'include "/var/lib/vpanel/plugins/data/powerdns/named.conf.vpanel";' >> /etc/bind/named.conf.local
+  fi
+
+  if [ -d /etc/apparmor.d/local ]; then
+    if ! grep -q "/var/lib/vpanel/plugins/data/powerdns" /etc/apparmor.d/local/usr.sbin.named 2>/dev/null; then
+      echo '/var/lib/vpanel/plugins/data/powerdns/** r,' >> /etc/apparmor.d/local/usr.sbin.named
+      systemctl reload apparmor >/dev/null 2>&1 || true
+    fi
+  fi
+
+  set_env_var "VPANEL_DNS_PORT" "53"
+  NEED_VPANELD_RESTART="true"
+
+  named-checkconf
+  systemctl enable --now named
+  systemctl reload named || systemctl restart named
+  ok "Authoritative BIND9 active on port 53 (recursion disabled, wired to vPanel DNS)."
+fi
+
+# ---------- 2. Nginx + Certbot + Optional Panel/Portal HTTPS ----------
+if [ "$DO_NGINX" = "true" ]; then
+  log "Installing Nginx & Certbot..."
+  apt_install nginx certbot python3-certbot-nginx
+  mkdir -p /var/www/vpanel-acme
+  systemctl enable --now nginx
+
+  if [ -n "$PANEL_DOMAIN" ] || [ -n "$PORTAL_DOMAIN" ]; then
+    CONF_FILE="/etc/nginx/sites-available/vpanel.conf"
+    : > "$CONF_FILE"
+    CERTBOT_DOMAINS=""
+
+    if [ -n "$PANEL_DOMAIN" ]; then
+      cat >> "$CONF_FILE" <<EOF
+server {
+    listen 80;
+    server_name ${PANEL_DOMAIN};
+    client_max_body_size 50M;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/vpanel-acme;
+        default_type "text/plain";
+    }
+    location / {
+        proxy_pass http://127.0.0.1:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 300s;
+    }
+}
+EOF
+      CERTBOT_DOMAINS="${CERTBOT_DOMAINS} -d ${PANEL_DOMAIN}"
+    fi
+
+    if [ -n "$PORTAL_DOMAIN" ]; then
+      cat >> "$CONF_FILE" <<EOF
+server {
+    listen 80;
+    server_name ${PORTAL_DOMAIN};
+    client_max_body_size 50M;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/vpanel-acme;
+        default_type "text/plain";
+    }
+    location / {
+        proxy_pass http://127.0.0.1:2083;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+EOF
+      CERTBOT_DOMAINS="${CERTBOT_DOMAINS} -d ${PORTAL_DOMAIN}"
+    fi
+
+    ln -sf "$CONF_FILE" /etc/nginx/sites-enabled/vpanel.conf
+    rm -f /etc/nginx/sites-enabled/default
+    nginx -t && systemctl reload nginx
+    ok "Configured Nginx reverse proxy in ${CONF_FILE}."
+
+    if [ -n "$ACME_EMAIL" ]; then
+      log "Issuing Let's Encrypt HTTPS certificate via Certbot..."
+      # shellcheck disable=SC2086
+      if certbot --nginx --non-interactive --agree-tos --email "$ACME_EMAIL" --redirect $CERTBOT_DOMAINS; then
+        ok "Let's Encrypt HTTPS active!"
+        if [ "$LOCK_LOCAL" = "true" ]; then
+          set_env_var "VPANEL_ADMIN_ADDR" "127.0.0.1:8443"
+          set_env_var "VPANEL_PORTAL_ADDR" "127.0.0.1:2083"
+          NEED_VPANELD_RESTART="true"
+          ok "Locked vpaneld listeners strictly to 127.0.0.1 (HTTPS via Nginx only)."
+        fi
+      else
+        warn "Certbot failed — verify DNS A records resolve to this VPS IP, then re-run certbot."
+      fi
+    else
+      log "Tip: pass --email you@domain.com to auto-issue Let's Encrypt HTTPS via Certbot."
+    fi
+  fi
+  ok "Nginx ready."
+fi
+
+# ---------- 3. MariaDB Server ----------
+if [ "$DO_MARIADB" = "true" ]; then
+  log "Installing MariaDB Server..."
+  apt_install mariadb-server mariadb-client
+  systemctl enable --now mariadb
+  ok "MariaDB Server active."
+fi
+
+# ---------- 4. PostgreSQL Server ----------
+if [ "$DO_POSTGRES" = "true" ]; then
+  log "Installing PostgreSQL Server..."
+  apt_install postgresql postgresql-client
+  systemctl enable --now postgresql
+  ok "PostgreSQL Server active."
+fi
+
+# ---------- 5. Redis Server ----------
+if [ "$DO_REDIS" = "true" ]; then
+  log "Installing Redis Server..."
+  apt_install redis-server
+  systemctl enable --now redis-server
+  ok "Redis Server active."
+fi
+
+# ---------- 6. PHP-FPM ----------
+if [ "$DO_PHP" = "true" ]; then
+  log "Installing PHP-FPM + WordPress/Laravel extensions..."
+  apt_install php-fpm php-cli php-mysql php-pgsql php-curl php-mbstring php-xml php-zip php-gd php-intl php-bcmath
+  PHP_SVC="$(systemctl list-unit-files 'php*-fpm.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}')"
+  if [ -n "${PHP_SVC:-}" ]; then
+    systemctl enable --now "$PHP_SVC"
+  fi
+  ok "PHP-FPM active."
+fi
+
+# ---------- 7. Fail2Ban ----------
+if [ "$DO_FAIL2BAN" = "true" ]; then
+  log "Installing Fail2Ban..."
+  apt_install fail2ban
+  systemctl enable --now fail2ban
+  ok "Fail2Ban active."
+fi
+
+# ---------- 8. Restic Backup ----------
+if [ "$DO_BACKUP" = "true" ]; then
+  log "Installing Restic..."
+  apt_install restic
+  ok "Restic ready."
+fi
+
+if [ "$NEED_VPANELD_RESTART" = "true" ] && systemctl list-unit-files vpaneld.service >/dev/null 2>&1; then
+  systemctl restart vpaneld
+  ok "Restarted vpaneld.service with updated environment."
+fi
+
+echo ""
+ok "vPanel stack provisioning complete!"
