@@ -1,10 +1,95 @@
 <script lang="ts">
+	import {
+		evaluateLiveAlertWatchdog,
+		fetchLiveAlertWatchdog,
+		resolveLiveApiBase,
+		updateLiveAlertWatchdog,
+		type LiveAlertIncident,
+		type LiveAlertWatchdogPolicy,
+		type LiveAlertWatchdogState
+	} from '#lib/api/client';
 	import type { AlertChannel, SystemMailerConfig } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Bell, Mail, Play, Plus, Power, Save, ShieldCheck, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import { Activity, Bell, Mail, Play, Plus, Power, Save, ShieldCheck, Trash2 } from '@lucide/svelte';
+
+	let liveBase = $state<string | null>(null);
+	let watchdog = $state<LiveAlertWatchdogState | null>(null);
+	let wdEnabled = $state(true);
+	let wdCpu = $state(90);
+	let wdRam = $state(90);
+	let wdDisk = $state(85);
+	let wdSslDays = $state(14);
+	let wdCooldown = $state(30);
+	let savingWd = $state(false);
+	let evaluatingWd = $state(false);
+	let wdLoaded = false;
+
+	async function loadWatchdog(base: string) {
+		const res = await fetchLiveAlertWatchdog(base);
+		if (!res || !res.ok) return;
+		liveBase = base;
+		watchdog = res;
+		wdEnabled = res.policy.enabled;
+		wdCpu = res.policy.cpuThresholdPct;
+		wdRam = res.policy.ramThresholdPct;
+		wdDisk = res.policy.diskThresholdPct;
+		wdSslDays = res.policy.sslExpiryDays;
+		wdCooldown = res.policy.cooldownMins;
+	}
+
+	$effect(() => {
+		if (wdLoaded) return;
+		wdLoaded = true;
+		const base = resolveLiveApiBase();
+		if (base !== null) void loadWatchdog(base);
+	});
+
+	async function saveWatchdogPolicy(e: SubmitEvent) {
+		e.preventDefault();
+		if (!liveBase) {
+			toastStore.push('Alert Watchdog thresholds updated (demo)', { tone: 'ok' });
+			return;
+		}
+		savingWd = true;
+		try {
+			const payload: Partial<LiveAlertWatchdogPolicy> = {
+				enabled: wdEnabled,
+				cpuThresholdPct: Number(wdCpu) || 90,
+				ramThresholdPct: Number(wdRam) || 90,
+				diskThresholdPct: Number(wdDisk) || 85,
+				sslExpiryDays: Number(wdSslDays) || 14,
+				cooldownMins: Number(wdCooldown) || 30
+			};
+			const res = await updateLiveAlertWatchdog(payload, liveBase);
+			toastStore.push(res.ok ? 'Alert Watchdog saved' : 'Save failed', {
+				description: res.message,
+				tone: res.ok ? 'ok' : 'danger'
+			});
+			if (res.ok) await loadWatchdog(liveBase);
+		} finally {
+			savingWd = false;
+		}
+	}
+
+	async function runWatchdogNow() {
+		if (!liveBase || evaluatingWd) return;
+		evaluatingWd = true;
+		try {
+			const res = await evaluateLiveAlertWatchdog(liveBase);
+			toastStore.push(res.message, {
+				tone: res.ok ? ((res.triggeredCount ?? 0) > 0 ? 'warn' : 'ok') : 'danger'
+			});
+			await loadWatchdog(liveBase);
+		} finally {
+			evaluatingWd = false;
+		}
+	}
+
+	const incidents = $derived<LiveAlertIncident[]>(watchdog?.incidents ?? []);
 
 	const mailer = $derived(panelStore.mailer);
 	const localMailPluginActive = $derived(
@@ -80,7 +165,8 @@
 	]);
 
 	const availableEvents = [
-		{ id: 'server.offline', label: 'Server Offline / High Load' },
+		{ id: 'server.offline', label: 'High CPU / RAM / Disk Threshold' },
+		{ id: 'ssl.expiring', label: 'TLS Certificate Expiring (< 14d)' },
 		{ id: 'security.critical_cve', label: 'Critical OS or Docker Image CVE' },
 		{ id: 'fail2ban.spike', label: 'Fail2Ban Intrusion Spike' },
 		{ id: 'backup.failed', label: 'Encrypted Backup Failure' },
@@ -114,7 +200,7 @@
 		type === 'whatsapp'
 			? 'WhatsApp Number / Group ID (e.g. 6281234567890)'
 			: type === 'telegram'
-				? 'Telegram Bot Chat ID (e.g. -10029481022)'
+				? 'Telegram Bot Token & Chat ID (BOT_TOKEN|CHAT_ID)'
 				: type === 'email'
 					? 'Recipient Email Address'
 					: 'Destination Webhook URL'
@@ -124,7 +210,7 @@
 		type === 'whatsapp'
 			? '6281234567890'
 			: type === 'telegram'
-				? 'chat_id: -10029481022'
+				? '123456:ABC-DEF...|-10029481022'
 				: type === 'discord'
 					? 'https://discord.com/api/webhooks/...'
 					: type === 'email'
@@ -134,6 +220,114 @@
 </script>
 
 <div class="space-y-6">
+	<!-- Real-Time Background Alert Watchdog (CPU / RAM / Disk / SSL Expiry) -->
+	<form class="vp-card p-5 space-y-4" onsubmit={saveWatchdogPolicy}>
+		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+			<div>
+				<div class="flex flex-wrap items-center gap-2">
+					<Activity size={16} style="color: var(--accent);" />
+					<h3 class="text-sm font-semibold">Real-Time Resource &amp; SSL Watchdog</h3>
+					<Badge tone={wdEnabled ? 'ok' : 'neutral'} dot>
+						{wdEnabled ? 'Monitoring Active' : 'Paused'}
+					</Badge>
+				</div>
+				<p class="mt-1 text-xs" style="color: var(--text-secondary);">
+					Automatically evaluates CPU, RAM, Disk, and X.509 SSL expiry every 60s and dispatches alerts to Telegram, Discord, Slack, Email, or SIEM Webhooks with anti-spam cooldown.
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center gap-2 shrink-0">
+				{#if liveBase}
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary text-xs"
+						disabled={evaluatingWd}
+						onclick={() => void runWatchdogNow()}
+					>
+						<Play size={12} />
+						{evaluatingWd ? 'Checking…' : 'Run Check Now'}
+					</button>
+				{/if}
+				<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={savingWd}>
+					<Save size={13} />
+					{savingWd ? 'Saving…' : 'Save Watchdog'}
+				</button>
+			</div>
+		</div>
+
+		{#if watchdog}
+			<div class="grid gap-2.5 sm:grid-cols-4 font-mono text-xs">
+				<div class="rounded-xl border px-3.5 py-2.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+					<div class="text-[10px]" style="color: var(--text-muted);">Live CPU</div>
+					<div class="mt-0.5 text-sm font-semibold">{watchdog.readings.cpuPct}%</div>
+				</div>
+				<div class="rounded-xl border px-3.5 py-2.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+					<div class="text-[10px]" style="color: var(--text-muted);">Live RAM</div>
+					<div class="mt-0.5 text-sm font-semibold">{watchdog.readings.ramPct}%</div>
+				</div>
+				<div class="rounded-xl border px-3.5 py-2.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+					<div class="text-[10px]" style="color: var(--text-muted);">Live Disk</div>
+					<div class="mt-0.5 text-sm font-semibold">{watchdog.readings.diskPct}%</div>
+				</div>
+				<div class="rounded-xl border px-3.5 py-2.5" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+					<div class="text-[10px]" style="color: var(--text-muted);">Expiring Certs</div>
+					<div class="mt-0.5 text-sm font-semibold">{watchdog.readings.expiringCerts.length}</div>
+				</div>
+			</div>
+		{/if}
+
+		<div class="grid gap-3 sm:grid-cols-3 lg:grid-cols-6 items-end">
+			<label class="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium cursor-pointer" style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);">
+				<input type="checkbox" class="size-3.5 accent-indigo-500" bind:checked={wdEnabled} />
+				<span>Watchdog On</span>
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>CPU Alert (%)</span>
+				<input type="number" min="10" max="100" class="vp-input w-full font-mono text-xs" bind:value={wdCpu} />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>RAM Alert (%)</span>
+				<input type="number" min="10" max="100" class="vp-input w-full font-mono text-xs" bind:value={wdRam} />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Disk Alert (%)</span>
+				<input type="number" min="10" max="100" class="vp-input w-full font-mono text-xs" bind:value={wdDisk} />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>SSL &lt; Days</span>
+				<input type="number" min="1" max="90" class="vp-input w-full font-mono text-xs" bind:value={wdSslDays} />
+			</label>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Cooldown (min)</span>
+				<input type="number" min="1" max="1440" class="vp-input w-full font-mono text-xs" bind:value={wdCooldown} />
+			</label>
+		</div>
+
+		{#if incidents.length > 0}
+			<div class="space-y-2 pt-1">
+				<p class="text-xs font-semibold">Recent Watchdog Incidents</p>
+				<div class="space-y-1.5">
+					{#each incidents.slice(0, 6) as inc (inc.id)}
+						<div
+							class="flex flex-col justify-between gap-1 rounded-xl border px-3.5 py-2 text-xs sm:flex-row sm:items-center"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+						>
+							<div class="min-w-0">
+								<span class="font-semibold">{inc.title}</span>
+								<span class="ml-2 text-[11px]" style="color: var(--text-secondary);">{inc.message}</span>
+							</div>
+							<div class="flex items-center gap-2 shrink-0">
+								<Badge tone={inc.status === 'delivered' ? 'ok' : inc.status === 'failed' ? 'danger' : 'warn'}>
+									{inc.status} ({inc.channelsNotified})
+								</Badge>
+								<span class="font-mono text-[10px]" style="color: var(--text-muted);">{inc.timestamp}</span>
+							</div>
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+	</form>
+
 	<!-- Centralized System Outbound Transactional Mailer (Core + All Plugins) -->
 	<form class="vp-card p-5 space-y-4" onsubmit={saveMailerConfig}>
 		<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">

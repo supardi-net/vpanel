@@ -1,3 +1,4 @@
+mod alerting;
 mod billing;
 mod db;
 mod embed;

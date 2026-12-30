@@ -172,6 +172,11 @@ pub fn build_admin_router(
 
     let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
     let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins.clone()));
+    let alerting_engine = crate::alerting::AlertingEngine::new(db.clone(), collector.clone(), auth.clone());
+    if !cfg!(test) {
+        alerting_engine.spawn_background_watchdog();
+    }
+    let alerting_router = crate::alerting::build_alerting_router(alerting_engine);
     let admin_hosting_state = AdminHostingState {
         db: db.clone(),
         auth: auth.clone(),
@@ -190,6 +195,7 @@ pub fn build_admin_router(
     let mut router = build_core_api_router(state)
         .merge(fleet_router)
         .merge(ops_router)
+        .merge(alerting_router)
         .merge(admin_hosting_router)
         .merge(billing_router)
         .merge(portal_api_router)

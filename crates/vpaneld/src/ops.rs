@@ -247,47 +247,26 @@ async fn test_alert_handler(
             .into_response());
     };
 
-    let started = Instant::now();
-    let payload_msg = format!(
-        "[vPanel Alert Test] Channel '{}' verified at {}",
-        ch.name,
-        Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
-    );
-
-    let delivery_result: Result<String, String> = if ch.target.starts_with("http://")
-        || ch.target.starts_with("https://")
-    {
-        let body = match ch.channel_type.as_str() {
-            "discord" => serde_json::json!({ "content": payload_msg }),
-            "slack" => serde_json::json!({ "text": payload_msg }),
-            _ => serde_json::json!({
-                "source": "vpanel",
-                "event": "alert.test",
-                "channel": ch.name,
-                "message": payload_msg
-            }),
-        };
-        match state.client.post(&ch.target).json(&body).send().await {
-            Ok(resp) if resp.status().is_success() => Ok(format!(
-                "HTTP {} delivered in {}ms",
-                resp.status().as_u16(),
-                started.elapsed().as_millis()
-            )),
-            Ok(resp) => Err(format!(
-                "Remote endpoint returned HTTP {}",
-                resp.status().as_u16()
-            )),
-            Err(err) => Err(format!("HTTP dispatch failed: {err}")),
-        }
-    } else if ch.channel_type == "email" {
-        let mailer = state.db.get_system_mailer();
+    let payload = crate::alerting::AlertPayload {
+        event: "alert.test".to_string(),
+        severity: "ok".to_string(),
+        hostname: std::env::var("HOSTNAME").unwrap_or_else(|_| "vpanel-node".to_string()),
+        title: format!("vPanel Alert Test — {}", ch.name),
+        message: format!(
+            "Channel '{}' ({}) verified successfully at {}",
+            ch.name,
+            ch.channel_type.to_uppercase(),
+            Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
+        ),
+        metric_value: None,
+        threshold: None,
+        timestamp: Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    };
+    let mailer = state.db.get_system_mailer();
+    let delivery_result = if ch.channel_type == "email" && !ch.target.contains('@') {
         probe_smtp_handshake(&mailer).await
     } else {
-        Ok(format!(
-            "Target '{}' validated for {} gateway (configure full webhook URL for live HTTP delivery)",
-            ch.target,
-            ch.channel_type.to_uppercase()
-        ))
+        crate::alerting::dispatch_to_channel(&state.client, &ch, &mailer, &payload).await
     };
 
     let now_str = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();

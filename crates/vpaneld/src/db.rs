@@ -212,6 +212,32 @@ pub struct PortalSessionRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AlertWatchdogPolicyRecord {
+    pub enabled: bool,
+    pub cpu_threshold_pct: u32,
+    pub ram_threshold_pct: u32,
+    pub disk_threshold_pct: u32,
+    pub ssl_expiry_days: u32,
+    pub cooldown_mins: u32,
+    pub check_interval_secs: u64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlertIncidentRecord {
+    pub id: String,
+    pub timestamp: String,
+    pub event: String,
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub channels_notified: u32,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostingBillingConfigRecord {
     pub api_key_prefix: String,
     pub webhook_url: String,
@@ -507,6 +533,29 @@ impl ControlPlaneDb {
                 account TEXT NOT NULL,
                 status TEXT NOT NULL,
                 detail TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_watchdog_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                enabled INTEGER NOT NULL DEFAULT 1,
+                cpu_threshold_pct INTEGER NOT NULL DEFAULT 90,
+                ram_threshold_pct INTEGER NOT NULL DEFAULT 90,
+                disk_threshold_pct INTEGER NOT NULL DEFAULT 85,
+                ssl_expiry_days INTEGER NOT NULL DEFAULT 14,
+                cooldown_mins INTEGER NOT NULL DEFAULT 30,
+                check_interval_secs INTEGER NOT NULL DEFAULT 60,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_incidents (
+                id TEXT PRIMARY KEY,
+                timestamp TEXT NOT NULL,
+                event TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                channels_notified INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL
             );
             "#,
         )
@@ -1679,6 +1728,119 @@ impl ControlPlaneDb {
                 account: r.get(4)?,
                 status: r.get(5)?,
                 detail: r.get(6)?,
+            })
+        })
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    // ---------- Real-Time Alerting Watchdog Policy & Incidents ----------
+
+    pub fn get_alert_watchdog_policy(&self) -> AlertWatchdogPolicyRecord {
+        if let Ok(guard) = self.conn.lock() {
+            if let Ok(row) = guard.query_row(
+                "SELECT enabled, cpu_threshold_pct, ram_threshold_pct, disk_threshold_pct, ssl_expiry_days, cooldown_mins, check_interval_secs, updated_at FROM alert_watchdog_policy WHERE id = 1",
+                [],
+                |r| {
+                    Ok(AlertWatchdogPolicyRecord {
+                        enabled: r.get::<_, i64>(0)? != 0,
+                        cpu_threshold_pct: r.get::<_, i64>(1)? as u32,
+                        ram_threshold_pct: r.get::<_, i64>(2)? as u32,
+                        disk_threshold_pct: r.get::<_, i64>(3)? as u32,
+                        ssl_expiry_days: r.get::<_, i64>(4)? as u32,
+                        cooldown_mins: r.get::<_, i64>(5)? as u32,
+                        check_interval_secs: r.get::<_, i64>(6)? as u64,
+                        updated_at: r.get(7)?,
+                    })
+                },
+            ) {
+                return row;
+            }
+        }
+        AlertWatchdogPolicyRecord {
+            enabled: true,
+            cpu_threshold_pct: 90,
+            ram_threshold_pct: 90,
+            disk_threshold_pct: 85,
+            ssl_expiry_days: 14,
+            cooldown_mins: 30,
+            check_interval_secs: 60,
+            updated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
+        }
+    }
+
+    pub fn save_alert_watchdog_policy(&self, p: &AlertWatchdogPolicyRecord) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "INSERT INTO alert_watchdog_policy (id, enabled, cpu_threshold_pct, ram_threshold_pct, disk_threshold_pct, ssl_expiry_days, cooldown_mins, check_interval_secs, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                   enabled = excluded.enabled,
+                   cpu_threshold_pct = excluded.cpu_threshold_pct,
+                   ram_threshold_pct = excluded.ram_threshold_pct,
+                   disk_threshold_pct = excluded.disk_threshold_pct,
+                   ssl_expiry_days = excluded.ssl_expiry_days,
+                   cooldown_mins = excluded.cooldown_mins,
+                   check_interval_secs = excluded.check_interval_secs,
+                   updated_at = excluded.updated_at",
+                params![
+                    if p.enabled { 1 } else { 0 },
+                    p.cpu_threshold_pct as i64,
+                    p.ram_threshold_pct as i64,
+                    p.disk_threshold_pct as i64,
+                    p.ssl_expiry_days as i64,
+                    p.cooldown_mins as i64,
+                    p.check_interval_secs as i64,
+                    p.updated_at,
+                ],
+            )
+            .map_err(|e| format!("failed saving alert watchdog policy: {e}"))?;
+        Ok(())
+    }
+
+    pub fn append_alert_incident(&self, inc: &AlertIncidentRecord) {
+        if let Ok(guard) = self.conn.lock() {
+            let _ = guard.execute(
+                "INSERT INTO alert_incidents (id, timestamp, event, severity, title, message, channels_notified, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    inc.id,
+                    inc.timestamp,
+                    inc.event,
+                    inc.severity,
+                    inc.title,
+                    inc.message,
+                    inc.channels_notified as i64,
+                    inc.status
+                ],
+            );
+            // Keep latest 200 incidents
+            let _ = guard.execute(
+                "DELETE FROM alert_incidents WHERE rowid NOT IN (SELECT rowid FROM alert_incidents ORDER BY rowid DESC LIMIT 200)",
+                [],
+            );
+        }
+    }
+
+    pub fn list_alert_incidents(&self, limit: usize) -> Vec<AlertIncidentRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, timestamp, event, severity, title, message, channels_notified, status FROM alert_incidents ORDER BY rowid DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![limit as i64], |r| {
+            Ok(AlertIncidentRecord {
+                id: r.get(0)?,
+                timestamp: r.get(1)?,
+                event: r.get(2)?,
+                severity: r.get(3)?,
+                title: r.get(4)?,
+                message: r.get(5)?,
+                channels_notified: r.get::<_, i64>(6)? as u32,
+                status: r.get(7)?,
             })
         })
         .map(|rows| rows.filter_map(Result::ok).collect())

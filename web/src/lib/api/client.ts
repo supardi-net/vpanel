@@ -6376,3 +6376,97 @@ export async function pushLivePortalStaging(
 		return { ok: false, message: 'Network error pushing staging to live' };
 	}
 }
+
+export interface LiveAlertWatchdogPolicy {
+	enabled: boolean;
+	cpuThresholdPct: number;
+	ramThresholdPct: number;
+	diskThresholdPct: number;
+	sslExpiryDays: number;
+	cooldownMins: number;
+	checkIntervalSecs: number;
+	updatedAt: string;
+}
+
+export interface LiveAlertIncident {
+	id: string;
+	timestamp: string;
+	event: string;
+	severity: string;
+	title: string;
+	message: string;
+	channelsNotified: number;
+	status: string;
+}
+
+export interface LiveAlertWatchdogState {
+	ok: boolean;
+	policy: LiveAlertWatchdogPolicy;
+	readings: {
+		cpuPct: number;
+		ramPct: number;
+		diskPct: number;
+		hostname: string;
+		expiringCerts: { file: string; daysRemaining: number }[];
+	};
+	incidents: LiveAlertIncident[];
+}
+
+export async function fetchLiveAlertWatchdog(base: string): Promise<LiveAlertWatchdogState | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/watchdog`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveAlertWatchdogState;
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveAlertWatchdog(
+	payload: Partial<LiveAlertWatchdogPolicy>,
+	base: string
+): Promise<LiveApiMessage & { policy?: LiveAlertWatchdogPolicy }> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/watchdog`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { policy?: LiveAlertWatchdogPolicy }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Watchdog saved' : `Save failed (HTTP ${res.status})`),
+			policy: data.policy
+		};
+	} catch {
+		return { ok: false, message: 'Network error saving alert watchdog policy' };
+	}
+}
+
+export async function evaluateLiveAlertWatchdog(
+	base: string
+): Promise<LiveApiMessage & { triggeredCount?: number }> {
+	try {
+		const res = await fetch(`${base}/api/v1/alerts/watchdog/evaluate`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { triggeredCount?: number }
+		>;
+		return {
+			ok: res.ok && data.ok === true,
+			message: data.message ?? (res.ok ? 'Watchdog check completed' : `Failed (HTTP ${res.status})`),
+			triggeredCount: data.triggeredCount
+		};
+	} catch {
+		return { ok: false, message: 'Network error running watchdog check' };
+	}
+}
