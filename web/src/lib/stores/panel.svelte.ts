@@ -331,7 +331,8 @@ const LIVE_SIDECAR_PLUGIN_IDS = new Set([
 	'redis-cache',
 	'fail2ban-shield',
 	'mariadb-db',
-	'php-wordpress'
+	'php-wordpress',
+	'uptime-monitor'
 ]);
 
 const SECTION_CACHE_TTL_MS = 30_000;

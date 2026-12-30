@@ -25,7 +25,7 @@ COPY crates ./crates
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-agent,target=/src/target,sharing=locked \
-    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban --bin vpanel-plugin-mariadb --bin vpanel-plugin-php && \
+    cargo build --release --bin vpanel-agent --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban --bin vpanel-plugin-mariadb --bin vpanel-plugin-php --bin vpanel-plugin-uptime && \
     cp /src/target/release/vpanel-agent /usr/local/bin/vpanel-agent && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
@@ -36,7 +36,8 @@ RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,shar
     cp /src/target/release/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-redis && \
     cp /src/target/release/vpanel-plugin-fail2ban /usr/local/bin/vpanel-plugin-fail2ban && \
     cp /src/target/release/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-mariadb && \
-    cp /src/target/release/vpanel-plugin-php /usr/local/bin/vpanel-plugin-php
+    cp /src/target/release/vpanel-plugin-php /usr/local/bin/vpanel-plugin-php && \
+    cp /src/target/release/vpanel-plugin-uptime /usr/local/bin/vpanel-plugin-uptime
 
 # ---------- Stage 2B: Build Control Plane (`vpaneld` + Embedded WebUI) + Official Sidecars ----------
 FROM rust:1-bookworm AS control-builder
@@ -47,7 +48,7 @@ COPY --from=web-builder /src/web/build ./web/build
 RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=vpanel-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=vpanel-target-control,target=/src/target,sharing=locked \
-    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban --bin vpanel-plugin-mariadb --bin vpanel-plugin-php && \
+    cargo build --release --bin vpaneld --bin vpanel-plugin-nginx --bin vpanel-plugin-docker --bin vpanel-plugin-postgres --bin vpanel-plugin-backup --bin vpanel-plugin-mail --bin vpanel-plugin-dns --bin vpanel-plugin-redis --bin vpanel-plugin-fail2ban --bin vpanel-plugin-mariadb --bin vpanel-plugin-php --bin vpanel-plugin-uptime && \
     cp /src/target/release/vpaneld /usr/local/bin/vpaneld && \
     cp /src/target/release/vpanel-plugin-nginx /usr/local/bin/vpanel-plugin-nginx && \
     cp /src/target/release/vpanel-plugin-docker /usr/local/bin/vpanel-plugin-docker && \
@@ -58,7 +59,8 @@ RUN --mount=type=cache,id=vpanel-cargo-reg,target=/usr/local/cargo/registry,shar
     cp /src/target/release/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-redis && \
     cp /src/target/release/vpanel-plugin-fail2ban /usr/local/bin/vpanel-plugin-fail2ban && \
     cp /src/target/release/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-mariadb && \
-    cp /src/target/release/vpanel-plugin-php /usr/local/bin/vpanel-plugin-php
+    cp /src/target/release/vpanel-plugin-php /usr/local/bin/vpanel-plugin-php && \
+    cp /src/target/release/vpanel-plugin-uptime /usr/local/bin/vpanel-plugin-uptime
 
 # ---------- Stage 3A: Control Plane Sandbox Image (`vpaneld` + Embedded WebUI + Real Nginx/PG/Postfix/Dovecot) ----------
 # trivy:ignore:DS-0002
@@ -120,6 +122,7 @@ COPY --from=control-builder /usr/local/bin/vpanel-plugin-redis /usr/local/lib/vp
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-fail2ban /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-mariadb /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mariadb
 COPY --from=control-builder /usr/local/bin/vpanel-plugin-php /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-php
+COPY --from=control-builder /usr/local/bin/vpanel-plugin-uptime /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-uptime
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 COPY deploy/docker/entrypoint-control.sh /usr/local/bin/entrypoint-control.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh \
@@ -133,6 +136,7 @@ RUN chmod +x /usr/local/bin/seed-sandbox.sh /usr/local/bin/entrypoint-control.sh
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mariadb \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-php \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-uptime \
     && /usr/local/bin/seed-sandbox.sh control-plane
 
 EXPOSE 80 443 8443 2083
@@ -172,6 +176,7 @@ COPY --from=agent-builder /usr/local/bin/vpanel-plugin-redis /usr/local/lib/vpan
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-fail2ban /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-mariadb /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mariadb
 COPY --from=agent-builder /usr/local/bin/vpanel-plugin-php /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-php
+COPY --from=agent-builder /usr/local/bin/vpanel-plugin-uptime /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-uptime
 COPY deploy/docker/seed-sandbox.sh /usr/local/bin/seed-sandbox.sh
 RUN chmod +x /usr/local/bin/seed-sandbox.sh \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-nginx \
@@ -184,6 +189,7 @@ RUN chmod +x /usr/local/bin/seed-sandbox.sh \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-fail2ban \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-mariadb \
     /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-php \
+    /usr/local/lib/vpanel/plugin-bins/vpanel-plugin-uptime \
     && /usr/local/bin/seed-sandbox.sh headless-agent
 
 EXPOSE 80 9443

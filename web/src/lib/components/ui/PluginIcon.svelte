@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PluginIconKey } from '#lib/api/types';
 	import {
+		Activity,
 		Archive,
 		Box,
 		Database,
@@ -40,6 +41,8 @@
 	<Layers {size} class={className} />
 {:else if icon === 'users'}
 	<Users {size} class={className} />
+{:else if icon === 'activity'}
+	<Activity {size} class={className} />
 {:else}
 	<ShieldAlert {size} class={className} />
 {/if}

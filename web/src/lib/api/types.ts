@@ -25,7 +25,8 @@ export type PluginIconKey =
 	| 'zap'
 	| 'layers'
 	| 'users'
-	| 'shield-alert';
+	| 'shield-alert'
+	| 'activity';
 
 export interface PluginPermissions {
 	filesystem: string[];

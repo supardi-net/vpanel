@@ -14,6 +14,7 @@ members = [
     "crates/vpanel-plugin-fail2ban",
     "crates/vpanel-plugin-mariadb",
     "crates/vpanel-plugin-php",
+    "crates/vpanel-plugin-uptime",
 ]
 
 [workspace.package]

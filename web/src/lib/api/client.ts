@@ -6969,3 +6969,308 @@ export async function fetchLiveTenantUsageHistory(
 		return null;
 	}
 }
+
+// ---------- Official Sidecar #11: Uptime & Endpoint Monitor (`uptime-monitor`) ----------
+
+export interface UptimeCheckSample {
+	ts: number;
+	label: string;
+	ok: boolean;
+	latencyMs: number;
+	statusCode?: number;
+	error?: string;
+}
+
+export interface UptimeMonitor {
+	id: string;
+	name: string;
+	kind: 'http' | 'tcp';
+	target: string;
+	method: 'GET' | 'HEAD';
+	expectedStatus: number;
+	keyword: string;
+	intervalSecs: number;
+	timeoutSecs: number;
+	maxRetries: number;
+	ignoreTlsErrors: boolean;
+	enabled: boolean;
+	status: 'up' | 'down' | 'pending' | 'paused';
+	consecutiveFailures: number;
+	lastLatencyMs: number;
+	lastStatusCode?: number;
+	lastError?: string;
+	lastCheckedTs: number;
+	lastCheckedAt?: string;
+	lastStatusChangedAt?: string;
+	uptime24hPct: number;
+	uptime7dPct: number;
+	uptime30dPct: number;
+	avgLatencyMs: number;
+	checks: UptimeCheckSample[];
+}
+
+export interface UptimeIncident {
+	id: string;
+	monitorId: string;
+	monitorName: string;
+	target: string;
+	event: 'down' | 'recovered';
+	message: string;
+	timestamp: string;
+	notified: boolean;
+}
+
+export interface UptimeAlertConfig {
+	enabled: boolean;
+	channelType: 'telegram' | 'discord' | 'slack' | 'webhook';
+	notifyOnDown: boolean;
+	notifyOnRecovery: boolean;
+	hasTarget: boolean;
+	targetPreview?: string;
+}
+
+export interface UptimeState {
+	monitors: UptimeMonitor[];
+	incidents: UptimeIncident[];
+	alertConfig: UptimeAlertConfig;
+	summary: {
+		total: number;
+		up: number;
+		down: number;
+		paused: number;
+		overallUptime24h: number;
+		avgLatencyMs: number;
+	};
+}
+
+export async function fetchLiveUptimeState(
+	base: string,
+	nodeId?: string
+): Promise<UptimeState | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as UptimeState;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveUptimeMonitor(
+	base: string,
+	payload: {
+		name: string;
+		kind: 'http' | 'tcp';
+		target: string;
+		method?: 'GET' | 'HEAD';
+		expectedStatus?: number;
+		keyword?: string;
+		intervalSecs?: number;
+		timeoutSecs?: number;
+		maxRetries?: number;
+		ignoreTlsErrors?: boolean;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/monitors`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Monitor added' : `Failed (HTTP ${res.status})`),
+			monitor: data.monitor,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function updateLiveUptimeMonitor(
+	base: string,
+	id: string,
+	patch: Partial<{
+		name: string;
+		target: string;
+		method: 'GET' | 'HEAD';
+		expectedStatus: number;
+		keyword: string;
+		intervalSecs: number;
+		timeoutSecs: number;
+		maxRetries: number;
+		ignoreTlsErrors: boolean;
+		enabled: boolean;
+	}>,
+	nodeId?: string
+): Promise<LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/monitors/${encodeURIComponent(id)}`,
+			{
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Monitor updated' : `Update failed (HTTP ${res.status})`),
+			monitor: data.monitor,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function deleteLiveUptimeMonitor(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: UptimeState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/monitors/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Monitor removed' : `Delete failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function checkLiveUptimeMonitor(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/monitors/${encodeURIComponent(id)}/check`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { monitor?: UptimeMonitor; state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Probe completed' : `Probe failed (HTTP ${res.status})`),
+			monitor: data.monitor,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function checkAllLiveUptimeMonitors(
+	base: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: UptimeState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/check-all`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'All monitors probed' : `Failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function updateLiveUptimeAlerts(
+	base: string,
+	payload: {
+		enabled?: boolean;
+		channelType?: 'telegram' | 'discord' | 'slack' | 'webhook';
+		target?: string;
+		notifyOnDown?: boolean;
+		notifyOnRecovery?: boolean;
+	},
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: UptimeState }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/alerts`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: UptimeState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Alert settings saved' : `Failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+export async function testLiveUptimeAlerts(
+	base: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/uptime-monitor/proxy/alerts/test`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Test alert delivered' : `Failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}

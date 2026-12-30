@@ -1209,6 +1209,7 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "fail2ban-shield" => "vpanel-plugin-fail2ban",
         "mariadb-db" => "vpanel-plugin-mariadb",
         "php-wordpress" => "vpanel-plugin-php",
+        "uptime-monitor" => "vpanel-plugin-uptime",
         _ => return None,
     };
 
@@ -1358,19 +1359,23 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
     let key_path = registry_dir.join("registry.ed25519.key");
     let index_path = registry_dir.join("index.json");
 
-    // Reuse existing seeded registry if both signing key and index.json exist
+    // Reuse existing seeded registry if both signing key and index.json exist AND catalog is up-to-date
+    let mut existing_signing_key: Option<SigningKey> = None;
     if let (Ok(key_bytes), Ok(index_raw)) = (fs::read(&key_path), fs::read_to_string(&index_path)) {
         if key_bytes.len() == 32 {
             let mut arr = [0u8; 32];
             arr.copy_from_slice(&key_bytes);
             let signing_key = SigningKey::from_bytes(&arr);
             if let Ok(index) = serde_json::from_str::<RegistryIndex>(&index_raw) {
-                return (signing_key.verifying_key(), index);
+                if index.plugins.iter().any(|p| p.id == "uptime-monitor") {
+                    return (signing_key.verifying_key(), index);
+                }
             }
+            existing_signing_key = Some(signing_key);
         }
     }
 
-    let signing_key = generate_signing_key();
+    let signing_key = existing_signing_key.unwrap_or_else(generate_signing_key);
     let _ = fs::write(&key_path, signing_key.to_bytes());
     let verifying_key = signing_key.verifying_key();
 
@@ -1521,6 +1526,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
         ("s3-backup", "S3 / R2 Cloud Backup", "backup", "archive", "AES-256 incremental Restic snapshots to S3, Cloudflare R2 & SFTP.", "1.3.0", 10.1, 29.0, 32, vec![], vec!["restic"]),
         ("redis-cache", "Redis In-Memory Cache", "database", "zap", "Redis 7 ACL users, localhost binding & memory eviction policies.", "1.2.0", 6.8, 18.0, 28, vec![6379], vec!["redis-server"]),
         ("fail2ban-shield", "Fail2Ban Intrusion Shield", "security", "shield-alert", "Automated IP banning jails for SSH, Nginx & Mail with allowlist.", "1.1.0", 5.4, 14.0, 26, vec![], vec!["fail2ban"]),
+        ("uptime-monitor", "Uptime & Endpoint Monitor", "network", "activity", "Uptime Kuma-lite HTTP/HTTPS & TCP monitor for any external or internal endpoint with alerts.", "1.0.0", 4.8, 12.0, 24, vec![], vec![]),
     ];
 
     for (id, name, cat, icon, desc, ver, dl, inst, ui_kb, ports, pkgs) in singles {
@@ -1641,9 +1647,9 @@ mod tests {
         let dir = temp_plugins_dir("lifecycle");
         let engine = PluginEngine::init(dir.clone());
 
-        // 1. Seeded catalog lists 11 official signed plugins
+        // 1. Seeded catalog lists 12 official signed plugins
         let list = engine.list_plugins();
-        assert_eq!(list.len(), 11);
+        assert_eq!(list.len(), 12);
 
         // 2. Install mail-suite (default v1.4.2) with Ed25519 + SHA-256 verification
         let installed = engine.install_plugin("mail-suite", None).unwrap();

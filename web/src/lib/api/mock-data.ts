@@ -1063,6 +1063,61 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		}
 	},
 	{
+		id: 'uptime-monitor',
+		name: 'Uptime & Endpoint Monitor',
+		shortName: 'Uptime',
+		tagline: 'Uptime Kuma-lite HTTP/HTTPS & TCP monitor for any external or internal endpoint.',
+		description:
+			'Monitors ANY external website, API endpoint, or TCP port (independent of Nginx) with heartbeat timelines, 24h/7d/30d uptime %, latency graphs, keyword assertions, and instant Telegram/Discord/Slack/Webhook alerts.',
+		version: '1.0.0',
+		latestVersion: '1.0.0',
+		author: 'vPanel Official',
+		verified: true,
+		category: 'network',
+		icon: 'activity',
+		downloadSizeMb: 4.8,
+		installedSizeMb: 12.0,
+		memoryFootprintMb: 14,
+		status: 'available',
+		enabled: false,
+		progress: 0,
+		permissions: {
+			filesystem: ['/etc/uptime-monitor', '/var/lib/uptime-monitor'],
+			systemdUnits: ['uptime-monitor.service'],
+			networkPorts: [],
+			osPackages: [],
+			requireRootHelper: false
+		},
+		widget: {
+			title: 'Uptime Monitor',
+			primaryValue: '99.98%',
+			primaryLabel: '24h Overall Uptime',
+			secondaryValue: '3 Targets',
+			secondaryLabel: 'External HTTP & TCP',
+			status: 'healthy'
+		},
+		workspace: {
+			summaryStats: [
+				{ label: 'Monitors Active', value: '3', hint: 'External + internal targets' },
+				{ label: '24h Uptime', value: '99.98%', hint: 'Zero ongoing incidents' },
+				{ label: 'Avg Latency', value: '42 ms', hint: 'HTTP/HTTPS + TCP' },
+				{ label: 'Alert Channels', value: 'Ready', hint: 'Telegram, Discord, Slack, Webhook' }
+			],
+			resourceTitle: 'Monitored Endpoints',
+			addLabel: 'Add Monitor',
+			addPlaceholder: 'https://example.com/health',
+			addFieldKey: 'target',
+			columns: [
+				{ key: 'name', label: 'Name' },
+				{ key: 'target', label: 'Target', mono: true },
+				{ key: 'uptime', label: 'Uptime 24h', mono: true },
+				{ key: 'latency', label: 'Latency', mono: true }
+			],
+			rows: [],
+			quickConfig: []
+		}
+	},
+	{
 		id: 'mariadb-db',
 		name: 'MariaDB / MySQL Studio',
 		shortName: 'MariaDB',
