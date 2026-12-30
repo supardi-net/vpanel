@@ -5,7 +5,7 @@
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Archive, ChevronRight, Database, Plus, Trash2 } from '@lucide/svelte';
+	import { Archive, ChevronRight, Database, Plus, Table2, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let dbName = $state('');
@@ -144,6 +144,13 @@
 						</div>
 
 						<div class="flex shrink-0 items-center gap-1.5">
+							<a
+								href="/plugins/postgres-db/browser?db={encodeURIComponent(db.name)}"
+								class="vp-btn vp-btn-secondary px-2.5 py-1.5 text-xs"
+							>
+								<Table2 size={13} />
+								Browse Tables
+							</a>
 							<button
 								type="button"
 								class="vp-btn vp-btn-secondary px-2.5 py-1.5 text-xs"

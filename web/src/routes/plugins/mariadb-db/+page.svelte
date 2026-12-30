@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import type { MariaDbDatabase } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -216,13 +217,14 @@
 		<button
 			type="button"
 			class="vp-btn vp-btn-primary"
-			onclick={() => {
+			onclick={async () => {
 				const name = explorerDb?.name ?? 'database';
 				explorerDb = null;
-				toastStore.push(`Launched Adminer SSO for ${name}`, {
-					description: 'Connected via local Unix socket (mock session).',
+				toastStore.push(`Opened Table Browser for ${name}`, {
+					description: 'Connected via isolated sidecar Unix socket.',
 					tone: 'ok'
 				});
+				await goto(`/plugins/mariadb-db/browser?db=${encodeURIComponent(name)}`);
 			}}
 		>
 			<ExternalLink size={13} />

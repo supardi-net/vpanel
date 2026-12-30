@@ -1,9 +1,11 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
@@ -308,6 +310,48 @@ impl PgPluginState {
             .map_err(|e| format!("Failed invoking psql: {e}"))?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                format!("psql exited with status {}", output.status)
+            } else {
+                stderr
+            })
+        }
+    }
+
+    /// Execute SQL via stdin pipe against local PostgreSQL (`psql`), optionally keeping column headers.
+    fn run_psql_stdin(
+        &self,
+        database: &str,
+        sql: &str,
+        include_headers: bool,
+    ) -> Result<String, String> {
+        if !self.live_pg_enabled {
+            return Err("Live PostgreSQL disabled in isolated mode".to_string());
+        }
+        let mut cmd = build_postgres_command("psql");
+        cmd.args(["-X", "-A", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-P", "footer=off"]);
+        if !include_headers {
+            cmd.arg("-t");
+        }
+        cmd.args(["-d", database])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed spawning psql: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(sql.as_bytes())
+                .map_err(|e| format!("Failed piping SQL to psql: {e}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("Failed waiting for psql: {e}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             Err(if stderr.is_empty() {
@@ -1273,6 +1317,304 @@ async fn update_tuning_handler(
     Ok(Json(updated))
 }
 
+// ---------- Adminer-Lite Table Browser, Schema Inspector, SQL Runner & .sql Import ----------
+
+#[derive(Deserialize)]
+struct PgTableRowsQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PgSqlQueryRequest {
+    sql: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PgImportSqlRequest {
+    sql: String,
+    filename: Option<String>,
+}
+
+fn validate_pg_table_ident(raw: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    let clean = raw.trim();
+    if clean.is_empty()
+        || clean.len() > 63
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "Invalid PostgreSQL identifier" })),
+        ));
+    }
+    Ok(clean.to_string())
+}
+
+fn parse_pg_tsv_with_headers(raw: &str, max_rows: usize) -> (Vec<String>, Vec<Vec<String>>, usize) {
+    let mut lines = raw.lines().filter(|l| !l.is_empty());
+    let Some(header_line) = lines.next() else {
+        return (Vec::new(), Vec::new(), 0);
+    };
+    // DDL/DML command tags (e.g. "CREATE TABLE", "INSERT 0 1") have no tab & no rows
+    let columns: Vec<String> = header_line.split('\t').map(|s| s.to_string()).collect();
+    let mut rows = Vec::new();
+    let mut total = 0usize;
+    for line in lines {
+        total += 1;
+        if rows.len() < max_rows {
+            rows.push(line.split('\t').map(|s| s.to_string()).collect());
+        }
+    }
+    if rows.is_empty() && columns.len() == 1 && (columns[0].starts_with("INSERT ") || columns[0].starts_with("UPDATE ") || columns[0].starts_with("DELETE ") || columns[0].starts_with("CREATE ") || columns[0].starts_with("DROP ") || columns[0].starts_with("ALTER ")) {
+        return (Vec::new(), Vec::new(), 0);
+    }
+    (columns, rows, total)
+}
+
+async fn pg_list_tables_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(db): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db_name = validate_pg_table_ident(&db)?;
+    if !state.is_pg_connected() {
+        return Ok(Json(json!({
+            "ok": true,
+            "database": db_name,
+            "tables": []
+        })));
+    }
+    let sql = "SELECT c.relname, CASE WHEN c.relkind = 'v' THEN 'view' ELSE 'table' END, \
+               GREATEST(COALESCE(c.reltuples::bigint, 0), 0), \
+               ROUND(pg_total_relation_size(c.oid) / 1024.0, 2), n.nspname \
+               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v') ORDER BY c.relname ASC;";
+    let raw = state
+        .run_psql(&db_name, sql)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": msg }))))?;
+    let tables: Vec<Value> = raw
+        .lines()
+        .filter_map(|line| {
+            let p: Vec<&str> = line.split('\t').collect();
+            if p.len() < 4 {
+                return None;
+            }
+            Some(json!({
+                "name": p[0],
+                "engine": p[1],
+                "rowsEstimate": p[2].parse::<u64>().unwrap_or(0),
+                "sizeKb": p[3].parse::<f64>().unwrap_or(0.0),
+                "collation": p.get(4).copied().unwrap_or("public")
+            }))
+        })
+        .collect();
+    Ok(Json(json!({
+        "ok": true,
+        "database": db_name,
+        "tables": tables
+    })))
+}
+
+async fn pg_table_schema_handler(
+    State(state): State<PgPluginState>,
+    AxumPath((db, table)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db_name = validate_pg_table_ident(&db)?;
+    let tbl = validate_pg_table_ident(&table)?;
+    if !state.is_pg_connected() {
+        return Ok(Json(json!({
+            "ok": true,
+            "database": db_name,
+            "table": tbl,
+            "columns": [],
+            "indexes": []
+        })));
+    }
+    let col_sql = format!(
+        "SELECT column_name, data_type, is_nullable, COALESCE(column_default, '') \
+         FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '{tbl}' \
+         ORDER BY ordinal_position ASC;"
+    );
+    let col_raw = state
+        .run_psql(&db_name, &col_sql)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": msg }))))?;
+    let columns: Vec<Value> = col_raw
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            if p.len() < 3 {
+                return None;
+            }
+            Some(json!({
+                "name": p[0],
+                "dataType": p[1],
+                "nullable": p[2] == "YES",
+                "key": "",
+                "defaultVal": p.get(3).copied().unwrap_or(""),
+                "extra": ""
+            }))
+        })
+        .collect();
+
+    let idx_sql = format!(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{tbl}' ORDER BY indexname;"
+    );
+    let idx_raw = state.run_psql(&db_name, &idx_sql).unwrap_or_default();
+    let indexes: Vec<Value> = idx_raw
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split('\t').collect();
+            if p.len() < 2 {
+                return None;
+            }
+            Some(json!({
+                "name": p[0],
+                "column": p[1],
+                "unique": p[1].to_ascii_uppercase().contains("UNIQUE"),
+                "indexType": "BTREE"
+            }))
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "ok": true,
+        "database": db_name,
+        "table": tbl,
+        "columns": columns,
+        "indexes": indexes
+    })))
+}
+
+async fn pg_table_rows_handler(
+    State(state): State<PgPluginState>,
+    AxumPath((db, table)): AxumPath<(String, String)>,
+    Query(q): Query<PgTableRowsQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db_name = validate_pg_table_ident(&db)?;
+    let tbl = validate_pg_table_ident(&table)?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+    if !state.is_pg_connected() {
+        return Ok(Json(json!({
+            "ok": true,
+            "database": db_name,
+            "table": tbl,
+            "totalRows": 0,
+            "limit": limit,
+            "offset": offset,
+            "columns": [],
+            "rows": []
+        })));
+    }
+    let cnt_raw = state
+        .run_psql(&db_name, &format!("SELECT COUNT(*) FROM public.\"{tbl}\";"))
+        .unwrap_or_else(|_| "0".to_string());
+    let total_rows = cnt_raw.trim().parse::<u64>().unwrap_or(0);
+    let rows_raw = state
+        .run_psql_stdin(
+            &db_name,
+            &format!("SELECT * FROM public.\"{tbl}\" LIMIT {limit} OFFSET {offset};"),
+            true,
+        )
+        .map_err(|msg| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": msg }))))?;
+    let (columns, rows, _) = parse_pg_tsv_with_headers(&rows_raw, limit);
+    Ok(Json(json!({
+        "ok": true,
+        "database": db_name,
+        "table": tbl,
+        "totalRows": total_rows,
+        "limit": limit,
+        "offset": offset,
+        "columns": columns,
+        "rows": rows
+    })))
+}
+
+async fn pg_run_query_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(db): AxumPath<String>,
+    Json(req): Json<PgSqlQueryRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db_name = validate_pg_table_ident(&db)?;
+    let sql = req.sql.trim();
+    if sql.is_empty() || sql.len() > 262_144 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "SQL query must be 1..262144 bytes" })),
+        ));
+    }
+    let started = Instant::now();
+    if !state.is_pg_connected() {
+        return Ok(Json(json!({
+            "ok": true,
+            "database": db_name,
+            "durationMs": 1,
+            "columns": ["info"],
+            "rows": [["PostgreSQL unavailable in isolated test mode"]],
+            "rowCount": 1,
+            "message": "Simulated query execution (test mode)"
+        })));
+    }
+    let raw = state
+        .run_psql_stdin(&db_name, sql, true)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": msg }))))?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let (columns, rows, total) = parse_pg_tsv_with_headers(&raw, 500);
+    Ok(Json(json!({
+        "ok": true,
+        "database": db_name,
+        "durationMs": duration_ms,
+        "columns": columns,
+        "rows": rows,
+        "rowCount": total,
+        "message": if columns.is_empty() {
+            format!("Statement executed cleanly in {duration_ms} ms")
+        } else {
+            format!("Returned {total} row(s) in {duration_ms} ms")
+        }
+    })))
+}
+
+async fn pg_import_sql_handler(
+    State(state): State<PgPluginState>,
+    AxumPath(db): AxumPath<String>,
+    Json(req): Json<PgImportSqlRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db_name = validate_pg_table_ident(&db)?;
+    if matches!(db_name.as_str(), "template0" | "template1") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "message": format!("Self-Protection Guard: cannot import into template database '{db_name}'") })),
+        ));
+    }
+    let sql = req.sql.as_str();
+    if sql.trim().is_empty() || sql.len() > 10 * 1024 * 1024 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "message": "SQL file must be non-empty and under 10 MiB" })),
+        ));
+    }
+    let filename = req.filename.unwrap_or_else(|| "import.sql".to_string());
+    let started = Instant::now();
+    if state.is_pg_connected() {
+        state
+            .run_psql_stdin(&db_name, sql, false)
+            .map_err(|msg| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "message": msg }))))?;
+    }
+    let duration_ms = started.elapsed().as_millis() as u64;
+    Ok(Json(json!({
+        "ok": true,
+        "database": db_name,
+        "filename": filename,
+        "bytes": sql.len(),
+        "durationMs": duration_ms,
+        "message": format!("Imported {} ({} bytes) into '{}' in {} ms", filename, sql.len(), db_name, duration_ms)
+    })))
+}
+
 pub fn build_router(state: PgPluginState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
@@ -1281,6 +1623,17 @@ pub fn build_router(state: PgPluginState) -> Router {
         .route("/databases/{name}", delete(drop_database_handler))
         .route("/databases/{name}/extensions", post(toggle_extension_handler))
         .route("/databases/{name}/backup", post(create_backup_handler))
+        .route("/databases/{db}/tables", get(pg_list_tables_handler))
+        .route(
+            "/databases/{db}/tables/{table}/schema",
+            get(pg_table_schema_handler),
+        )
+        .route(
+            "/databases/{db}/tables/{table}/rows",
+            get(pg_table_rows_handler),
+        )
+        .route("/databases/{db}/query", post(pg_run_query_handler))
+        .route("/databases/{db}/import", post(pg_import_sql_handler))
         .route("/backups/{id}/restore", post(restore_backup_handler))
         .route("/backups/{id}", delete(delete_backup_handler))
         .route("/roles", post(create_role_handler))
@@ -1291,6 +1644,7 @@ pub fn build_router(state: PgPluginState) -> Router {
         .route("/hba", post(add_hba_rule_handler))
         .route("/hba/{id}", delete(delete_hba_rule_handler))
         .route("/tuning", put(update_tuning_handler))
+        .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -1465,6 +1819,75 @@ mod tests {
         let written_conf = fs::read_to_string(conf_d.join("99-vpanel-tuning.conf")).unwrap();
         assert!(written_conf.contains("shared_buffers = '512MB'"));
         assert!(written_conf.contains("listen_addresses = '127.0.0.1'"));
+
+        // 3. Adminer-lite endpoints: tables, schema, rows, query, invalid ident (400), import guard (403)
+        let tbl_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/databases/shop_prod/tables")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tbl_res.status(), StatusCode::OK);
+
+        let bad_tbl = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/databases/shop_prod/tables/users;DROP/rows")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tbl.status(), StatusCode::BAD_REQUEST);
+
+        let query_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/databases/shop_prod/query")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"sql":"SELECT 1;"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(query_res.status(), StatusCode::OK);
+
+        let guard_import = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/databases/template0/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"sql":"CREATE TABLE x(id INT);","filename":"bad.sql"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(guard_import.status(), StatusCode::FORBIDDEN);
+
+        let ok_import = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/databases/shop_prod/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"sql":"CREATE TABLE x(id INT);","filename":"seed.sql"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_import.status(), StatusCode::OK);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -223,7 +223,8 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         )
         .route(
             "/api/v1/plugins/{id}/proxy/{*rest}",
-            any(plugins_sidecar_proxy_handler),
+            any(plugins_sidecar_proxy_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .with_state(state)
 }

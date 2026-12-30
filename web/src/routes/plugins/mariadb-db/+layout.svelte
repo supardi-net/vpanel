@@ -1,7 +1,7 @@
 <script lang="ts">
 	import PluginShell, { type PluginNavItem } from '#lib/components/plugins/PluginShell.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Database, SlidersHorizontal, Users } from '@lucide/svelte';
+	import { Database, SlidersHorizontal, Table2, Users } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
 
 	let { children }: { children: Snippet } = $props();
@@ -13,6 +13,12 @@
 			icon: Database,
 			badge: panelStore.mariadb.databases.length,
 			isMatch: (p) => p === '/plugins/mariadb-db'
+		},
+		{
+			href: '/plugins/mariadb-db/browser',
+			label: 'Table Browser & SQL',
+			icon: Table2,
+			isMatch: (p) => p.startsWith('/plugins/mariadb-db/browser')
 		},
 		{
 			href: '/plugins/mariadb-db/users',

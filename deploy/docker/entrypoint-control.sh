@@ -125,6 +125,8 @@ fi
 
 # Start local PostgreSQL cluster inside the sandbox container (if installed)
 if command -v pg_ctlcluster >/dev/null 2>&1; then
+  mkdir -p /var/lib/postgresql /var/log/postgresql /var/run/postgresql
+  chown -R postgres:postgres /var/lib/postgresql /var/log/postgresql /var/run/postgresql 2>/dev/null || true
   PG_VER=$(pg_lsclusters -h 2>/dev/null | awk 'NR==1{print $1}')
   PG_NAME=$(pg_lsclusters -h 2>/dev/null | awk 'NR==1{print $2}')
   if [[ -n "${PG_VER:-}" && -n "${PG_NAME:-}" ]]; then

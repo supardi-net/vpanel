@@ -1,7 +1,7 @@
 <script lang="ts">
 	import PluginShell, { type PluginNavItem } from '#lib/components/plugins/PluginShell.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Database, Shield, SlidersHorizontal, Users } from '@lucide/svelte';
+	import { Database, Shield, SlidersHorizontal, Table2, Users } from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
@@ -18,6 +18,12 @@
 			badge: panelStore.postgres.databases.length,
 			isMatch: (p) =>
 				p === '/plugins/postgres-db' || p.startsWith('/plugins/postgres-db/databases')
+		},
+		{
+			href: '/plugins/postgres-db/browser',
+			label: 'Table Browser & SQL',
+			icon: Table2,
+			isMatch: (p) => p.startsWith('/plugins/postgres-db/browser')
 		},
 		{
 			href: '/plugins/postgres-db/roles',

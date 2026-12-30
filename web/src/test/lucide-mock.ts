@@ -107,3 +107,7 @@ export const Rocket = MockIcon;
 export const Send = MockIcon;
 export const Settings2 = MockIcon;
 export const Webhook = MockIcon;
+export const Table2 = MockIcon;
+export const ChevronLeft = MockIcon;
+export const FileUp = MockIcon;
+export const Columns3 = MockIcon;

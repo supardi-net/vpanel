@@ -618,6 +618,16 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.getByRole('button', { name: /Web DB Explorer/i }).first().click();
 		await expect(page.locator('dialog[open]')).toContainText('Zero-Exposure Ephemeral DB Explorer');
 		await page.locator('dialog[open]').getByRole('button', { name: /Launch Adminer SSO/i }).click();
+		await expect(page.getByText('MariaDB / MySQL Table Browser & SQL Runner')).toBeVisible();
+		await page.getByRole('tab', { name: /SQL Runner/i }).click();
+		await page.getByRole('button', { name: /Run Query/i }).click();
+		await expect(page.getByText(/Returned \d+ row\(s\)/i)).toBeVisible();
+
+		// 1b. PostgreSQL Table Browser & SQL Runner
+		await page.goto('/plugins/postgres-db/browser');
+		await expect(page.getByText('PostgreSQL Table Browser & SQL Runner')).toBeVisible();
+		await page.getByRole('tab', { name: /Schema & Indexes/i }).click();
+		await expect(page.getByText(/Columns —/i)).toBeVisible();
 
 		// 2. PHP & WordPress Toolkit: 1-Click Install + Staging + PHP-FPM Runtimes
 		await page.goto('/plugins/php-wordpress');
