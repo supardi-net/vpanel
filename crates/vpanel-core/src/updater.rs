@@ -31,6 +31,12 @@ const SIDECAR_BINARIES: &[&str] = &[
     "vpanel-plugin-backup",
     "vpanel-plugin-mail",
     "vpanel-plugin-dns",
+    "vpanel-plugin-redis",
+    "vpanel-plugin-fail2ban",
+    "vpanel-plugin-mariadb",
+    "vpanel-plugin-php",
+    "vpanel-plugin-uptime",
+    "vpanel-plugin-git-apps",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

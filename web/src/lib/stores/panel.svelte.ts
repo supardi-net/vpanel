@@ -1067,7 +1067,7 @@ class PanelStore {
 
 		const base = this.liveApiBase;
 		const nodeId = this.liveNodeId(serverId);
-		const version = this.liveBackendVersion ?? '0.4.0';
+		const version = this.liveBackendVersion ?? '0.5.0';
 		const epoch = this.hydrationEpoch;
 		const isFirstLoad = !this.sectionFetchedAt.has(cacheKey);
 

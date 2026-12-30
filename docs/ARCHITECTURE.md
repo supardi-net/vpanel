@@ -56,11 +56,22 @@ crates/
 ├── vpanel-core/              # Shared engine: config, sysinfo MetricsCollector, Argon2id/TOTP auth,
 │                             # PTY terminal, systemd, SafeFs, firewall, cron, Linux security audit,
 │                             # signed .vpkg plugin engine + Unix socket sidecar supervisor
-├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite state (fleet, audit,
-│                             # alerts, mailer, deploy webhooks), Fleet Proxy, rust-embed UI
-├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer token auth
-├── vpanel-plugin-nginx/      # Official Sidecar #1: Nginx vhosts, TLS 1.3/HSTS, WAF, nginx -t/reload
-└── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock + CIS Image Audit
+├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite (fleet, audit, time-series,
+│                             # alerts, mailer, deploy webhooks, hosting), Internal Fleet mTLS CA,
+│                             # Verified SHA-256 Self-Update Engine, Fleet Proxy, rust-embed UI
+├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer + native rustls mTLS
+├── vpanel-plugin-nginx/      # Official Sidecar #1: Nginx vhosts, TLS 1.3/HSTS, ACME v2 Auto-SSL, WAF
+├── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock, Compose YAML & CIS Audit
+├── vpanel-plugin-postgres/   # Official Sidecar #3: PostgreSQL Studio + Adminer-lite SQL & Table Browser
+├── vpanel-plugin-backup/     # Official Sidecar #4: Restic AES-256 encrypted backups (S3/R2/SFTP/Local)
+├── vpanel-plugin-mail/       # Official Sidecar #5: Postfix + Dovecot mail_crypt + OpenDKIM + Rspamd + Webmail
+├── vpanel-plugin-dns/        # Official Sidecar #6: Authoritative BIND9 zones, DNSSEC & live dig
+├── vpanel-plugin-fail2ban/   # Official Sidecar #7: Fail2Ban jails, allowlist & loopback guard
+├── vpanel-plugin-redis/      # Official Sidecar #8: Native RESP2 client, Redis 7 ACLs & slowlog
+├── vpanel-plugin-mariadb/    # Official Sidecar #9: MariaDB/MySQL Studio + Adminer-lite SQL & Table Browser
+├── vpanel-plugin-php/        # Official Sidecar #10: Multi-version PHP-FPM, WP/Laravel & staging
+├── vpanel-plugin-uptime/     # Official Sidecar #11: Standalone HTTP/HTTPS & TCP Uptime Monitor + Alerts
+└── vpanel-plugin-git-apps/   # Official Sidecar #12: Zero-Dockerfile Git Deploy & App Manager + HMAC Webhook
 ```
 
 ---
@@ -124,7 +135,10 @@ web/src/
 | `/api/v1/plugins`, `/{id}/install\|update\|rollback\|toggle\|restart` | `CRUD`/`POST` | Signed `.vpkg` lifecycle, Permission Diff Guard (`409`), atomic symlink switch |
 | `/api/v1/plugins/{id}/assets/{ver}/{*path}` | `GET` | Immutable versioned plugin UI ES module assets |
 | `/api/v1/plugins/{id}/proxy/{*rest}` | `ANY` | HTTP/1.1 reverse proxy over Unix Domain Socket to isolated plugin sidecar |
-| `/api/v1/fleet/nodes`, `/fleet/nodes/{id}/proxy/*` | `CRUD`/`ANY` | SQLite-persisted Multi-Node Fleet registry & authenticated proxy to `vpanel-agent` |
+| `/api/v1/fleet/nodes`, `/fleet/ca`, `/fleet/join-tokens`, `/fleet/enroll` | `CRUD`/`POST` | SQLite Multi-Node Fleet registry, Internal ECDSA P-256 mTLS CA, 15m single-use join tokens & auto-enrollment |
+| `/api/v1/panel-updates/{status,check,apply,rollback,config}` | `GET`/`POST`/`PUT` | Verified SHA-256 (`SHA256SUMS.txt`) Control Plane self-update, dry-run, POSIX atomic swap & 15s auto-rollback |
+| `/api/v1/metrics/history`, `/metrics/tenants` | `GET` | 24h / 7d / 30d SQLite time-series resource, bandwidth & per-tenant quota history |
+| `/api/portal/v1/{databases,files,domains/ssl,apps,mailboxes,backups}` | `CRUD`/`POST` | Strictly tenant-isolated Customer Portal (`:2083`) APIs with SQL Isolation Guard & anti-zip-slip file ops |
 | `/api/v1/audit` | `GET`/`POST` | SQLite-persisted immutable audit logs |
 | `/api/v1/alerts/channels`, `/{id}/test` | `CRUD`/`POST` | SQLite-persisted alert channels (Telegram/WhatsApp/Discord/Slack/Email/SIEM) + live HTTP/SMTP test dispatch |
 | `/api/v1/mailer`, `/mailer/test` | `GET`/`PUT`/`POST` | SQLite-persisted System Outbound SMTP Mailer + real TCP/SMTP `EHLO` handshake probe |

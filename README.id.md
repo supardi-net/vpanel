@@ -15,9 +15,9 @@
 
 **vPanel** adalah panel manajemen VPS modern dan ultra-ringan berbasis **Rust** + **SvelteKit SPA** dengan filosofi arsitektur **Micro-Core + Downloadable Signed Plugins**.
 
-- **Micro-Core Ringan (`vpaneld` & `vpanel-agent`)**: Binary utama hanya memuat fondasi OS esensial (Monitoring Real-Time, Plugin Engine, Terminal PTY Linux, Systemd Services, Safe File Manager, Firewall + Anti-Lockout Guard, Cron, Users/SSH, Live Linux Security Center, SQLite Audit Logs, Alerts/SMTP Mailer, dan HMAC-SHA256 CI/CD Deploy Webhooks).
-- **Plugin Terisolasi yang Dapat Diunduh (`.vpkg`)**: Stack layanan berat — Web Server (Nginx + Auto-SSL/TLS 1.3), Docker & Compose (+ CIS Image Audit), Mail Server (Postfix/Dovecot/Rspamd), Database (PostgreSQL/MariaDB/Redis), PowerDNS, S3/R2 Backup, PHP/WordPress Toolkit, Multi-Tenant WHM Hosting, dan Fail2Ban — **tidak pernah membebani core**. Setiap plugin ditandatangani kriptografis (**Ed25519 + SHA-256**), dipasang on-demand, diperbarui secara atomic dengan **Permission Diff Guard** & **rollback 1-klik**, serta berjalan sebagai **sidecar Unix Domain Socket** terisolasi.
-- **Isolasi Dual-Port & Headless Agent 0 KB**: Admin Control Plane (`:8443`) terpisah tegas dari Customer Hosting Portal (`:2083`), sedangkan VPS target menjalankan `vpanel-agent` (`:9443`) dengan **0 KB WebUI** untuk konsumsi RAM dan disk seminimal mungkin.
+- **Micro-Core Ringan (`vpaneld` & `vpanel-agent`)**: Binary utama hanya memuat fondasi OS esensial (Monitoring Real-Time + Time-Series SQLite 30 hari, Plugin Engine, Terminal PTY Linux, Systemd Services, File Manager biner/arsip lengkap, Live Log Viewer & Top Processes, Firewall + Anti-Lockout Guard, Cron, Users/SSH, Live Linux Security Center, SQLite Audit Logs, Alert Watchdog Real-Time + SMTP Mailer, HMAC-SHA256 CI/CD Deploy Webhooks, Internal Fleet mTLS CA Auto-Join, dan Verified SHA-256 Self-Update Engine).
+- **Plugin Terisolasi yang Dapat Diunduh (`.vpkg`)**: Stack layanan berat — Web Server (Nginx + ACME v2 Auto-SSL/TLS 1.3), Docker & Compose (+ CIS Image Audit), Mail Server (Postfix/Dovecot `mail_crypt`/Rspamd/Webmail Zero-Trust), Database (PostgreSQL/MariaDB lengkap dengan Adminer-lite Table Browser & SQL Runner, Redis), PowerDNS, S3/R2 Backup, PHP/WordPress Toolkit, Uptime & Endpoint Monitor, Git Deploy & App Manager (Node.js/Next.js/SvelteKit/Python/Go/Static), Multi-Tenant WHM Hosting (`:2083` Full Parity), dan Fail2Ban — **tidak pernah membebani core**. Setiap plugin ditandatangani kriptografis (**Ed25519 + SHA-256**), dipasang on-demand, diperbarui secara atomic dengan **Permission Diff Guard** & **rollback 1-klik**, serta berjalan sebagai **sidecar Unix Domain Socket** terisolasi.
+- **Isolasi Dual-Port & Headless Agent 0 KB**: Admin Control Plane (`:8443`) terpisah tegas dari Customer Hosting Portal (`:2083`), sedangkan VPS target menjalankan `vpanel-agent` (`:9443`) dengan **0 KB WebUI** dan **1-Click ECDSA P-256 mTLS Auto-Enroll** untuk konsumsi RAM dan disk seminimal mungkin.
 
 ---
 
@@ -29,7 +29,8 @@
 | **Core Daemon & Agent** | Rust Workspace (`vpanel-core`, `vpaneld` + SQLite + `rust-embed` opsional, headless `vpanel-agent` 0 KB UI) | Selesai (`v0.2.0`) |
 | **Real Linux & Ops APIs** | Auth Argon2id + 2FA TOTP + cookie `HttpOnly` bertanda tangan, `portable-pty` WS terminal, `systemctl`/`journalctl`, `SafeFs`, `ufw`/`nftables`, `crontab`, Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC-SHA256 Deploy Webhooks | Aktif |
 | **Signed `.vpkg` Plugin Engine** | Verifikasi Ed25519 + SHA-256, Permission Diff Guard (`HTTP 409`), Atomic Symlink Releases, Rollback 1-Klik, Immutable UI Asset Server, Unix Domain Socket Sidecar Supervisor | Selesai (`v0.3.0`) |
-| **Plugin Sidecar Resmi** | 10 sidecar Rust UDS nyata (`nginx`, `docker`, `postgres`, `backup`, `mail` + Zero-Access `mail_crypt`/Rspamd/Webmail, `dns`, `fail2ban`, `redis`, `mariadb`, `php`) + Multi-Tenant WHM SQLite bawaan (`:2083`) | Lengkap (`v0.4.0` — 10/10 Sidecar + 11/11 Marketplace Aktif) |
+| **Plugin Sidecar Resmi** | 12 sidecar Rust UDS nyata (`nginx` + ACME v2, `docker`, `postgres` + Adminer-lite, `backup`, `mail` + Zero-Access `mail_crypt`/Webmail, `dns`, `fail2ban`, `redis`, `mariadb` + Adminer-lite, `php`, `uptime`, `git-apps`) + Multi-Tenant WHM SQLite bawaan (`:2083` Full Parity) | Lengkap (`v0.5.0` — 12/12 Sidecar + 13/13 Marketplace Aktif) |
+| **Phase 5 Production Ops** | Internal Fleet ECDSA P-256 mTLS CA + 1-Click `--join` Auto-Enroll, Verified SHA-256 Self-Update + Watchdog Auto-Rollback 15d, Metrik Time-Series SQLite 30 hari, Alert Watchdog Real-Time | Selesai (`v0.5.0`) |
 
 ---
 
@@ -54,15 +55,17 @@ Setiap plugin sidecar hanyalah binary Rust kecil (**~1,4–2,0 MB**) dengan kons
 | --- | ---: | ---: | ---: | :---: | --- |
 | **Nginx & Auto-SSL** (`nginx-proxy`) | **1,6 MB** | **~4,1 MB** | ~15–40 MB | 1 / 1 vCPU | `nginx`, TLS 1.3/HSTS, X.509 Inspector, WAF, ACME DNS-01 |
 | **Docker & Compose** (`docker-engine`) | **1,5 MB** | **~7,3 MB** | ~80 MB + container | 1 / 2+ vCPU | `/var/run/docker.sock`, Compose YAML stacks, CIS Audit |
-| **PostgreSQL Studio** (`postgres-db`) | **1,5 MB** | **~4,0 MB** | ~128–512 MB | 1 / 2 vCPU | `postgresql`, SCRAM-SHA-256 roles, `pg_dump`/`pg_restore` |
+| **PostgreSQL Studio** (`postgres-db`) | **1,5 MB** | **~4,0 MB** | ~128–512 MB | 1 / 2 vCPU | `postgresql`, SCRAM-SHA-256 roles, `pg_dump`/`pg_restore`, Adminer-lite SQL & Table Browser |
 | **S3 / R2 Encrypted Backup** (`s3-backup`) | **1,5 MB** | **~4,0 MB** | ~30–120 MB (saat jalan) | 1 / 1 vCPU | `restic` snapshot terenkripsi AES-256 (S3/R2/SFTP/Local) |
 | **Mail Server & Webmail** (`mail-suite`) | **2,0 MB** | **~4,7 MB** | ~200–450 MB | 1 / 2 vCPU | Postfix + Dovecot `mail_crypt` + OpenDKIM + Rspamd + `/webmail` |
 | **Authoritative DNS** (`powerdns`) | **1,5 MB** | **~3,9 MB** | ~30–60 MB | 1 / 1 vCPU | BIND9 (`named`), DNSSEC ECDSA P-256, `named-checkzone`, `dig` |
 | **Fail2Ban Shield** (`fail2ban-shield`) | **1,4 MB** | **~3,9 MB** | ~20–35 MB | 1 / 1 vCPU | `fail2ban-client`, jails, allowlist & loopback guard |
 | **Redis Cache & Queue** (`redis-cache`) | **1,4 MB** | **~4,0 MB** | Sesuai `maxmemory` | 1 / 1 vCPU | Klien RESP2 murni ke `redis-server`, Redis 7 ACL, `BGSAVE` |
-| **MariaDB / MySQL Studio** (`mariadb-db`) | **1,5 MB** | **~4,0 MB** | ~160–1024 MB | 1 / 2 vCPU | `mariadb`, `mariadb-dump`, least-privilege grants, tuning InnoDB |
+| **MariaDB / MySQL Studio** (`mariadb-db`) | **1,5 MB** | **~4,0 MB** | ~160–1024 MB | 1 / 2 vCPU | `mariadb`, `mariadb-dump`, least-privilege grants, tuning InnoDB, Adminer-lite SQL & Table Browser |
 | **PHP & WordPress Toolkit** (`php-wordpress`) | **1,4 MB** | **~4,0 MB** | ~35–256 MB | 1 / 2 vCPU | Multi-versi `php-fpm`, Nginx FastCGI, WP hardening & staging |
-| **Hosting Accounts (WHM)** (`hosting-tenants`) | **0 MB** *(di `vpaneld`)* | **0 MB** *(di `vpaneld`)* | — | 1 / 1 vCPU | Paket/akun multi-tenant SQLite bawaan & Customer Portal `:2083` |
+| **Uptime & Endpoint Monitor** (`uptime-monitor`) | **1,5 MB** | **~4,2 MB** | — | 1 / 1 vCPU | Monitor HTTP/HTTPS & TCP mandiri, statistik uptime 24h/7d/30d, grafik latency & alert |
+| **Git Deploy & App Manager** (`git-apps`) | **1,6 MB** | **~4,4 MB** | Runtime aplikasi | 1 / 2 vCPU | Deploy Node.js/Next.js/SvelteKit/Python/Go/Static tanpa Dockerfile, SSH key Ed25519, `.env` `0600` & HMAC webhook |
+| **Hosting Accounts (WHM)** (`hosting-tenants`) | **0 MB** *(di `vpaneld`)* | **0 MB** *(di `vpaneld`)* | — | 1 / 1 vCPU | Paket/akun multi-tenant SQLite bawaan & Customer Portal `:2083` full parity (Files, DB SQL Browser & Auto-SSL) |
 
 > **Panduan Cepat Pilih Spesifikasi VPS**:
 > - **Node Agent / Edge Ringan** (`vpanel-agent` + Nginx): **1 vCPU · 512 MB RAM · 10 GB SSD**
@@ -104,8 +107,10 @@ vpanel/
     ├── vpanel-plugin-dns/        # Sidecar Resmi #6: Authoritative BIND9 zones, DNSSEC & live dig tester
     ├── vpanel-plugin-fail2ban/   # Sidecar Resmi #7: Fail2Ban jails, ban/unban, allowlist & loopback guard
     ├── vpanel-plugin-redis/      # Sidecar Resmi #8: Klien RESP2 murni, Redis 7 ACL, CONFIG SET & BGSAVE
-    ├── vpanel-plugin-mariadb/    # Sidecar Resmi #9: MariaDB/MySQL Studio nyata, mariadb-dump & tuning InnoDB
-    └── vpanel-plugin-php/        # Sidecar Resmi #10: Multi-versi PHP-FPM, Nginx FastCGI, WP hardening & staging
+    ├── vpanel-plugin-mariadb/    # Sidecar Resmi #9: MariaDB/MySQL Studio, Adminer-lite SQL Browser & tuning InnoDB
+    ├── vpanel-plugin-php/        # Sidecar Resmi #10: Multi-versi PHP-FPM, Nginx FastCGI, WP hardening & staging
+    ├── vpanel-plugin-uptime/     # Sidecar Resmi #11: Monitor Uptime HTTP/HTTPS & TCP mandiri + Alert
+    └── vpanel-plugin-git-apps/   # Sidecar Resmi #12: Git Deploy & App Manager tanpa Dockerfile + HMAC Webhook
 ```
 
 ---
@@ -115,10 +120,13 @@ vpanel/
 Pasang binary rilis terverifikasi SHA-256 dari GitHub Releases di VPS Linux (Ubuntu/Debian/RHEL):
 
 ```bash
-# 1. Control Plane (vpaneld + embedded WebUI + sidecar Nginx & Docker)
+# 1. Control Plane (vpaneld + embedded WebUI + seluruh 12 sidecar resmi)
 curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh
 
-# 2. Headless Target VPS Agent (0 KB WebUI, Bearer Auth di :9443)
+# 2. Headless Target VPS Agent dengan 1-Click mTLS Auto-Join (buat token 15 menit di /servers)
+curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --join "https://panel.domainanda.com:8443" --join-token "vpj_..."
+
+# 3. Headless Target VPS Agent Mandiri (0 KB WebUI, Bearer Auth di :9443)
 curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent
 
 # Uninstall bersih (data /var/lib/vpanel dipertahankan kecuali ditambah --purge)

@@ -56,11 +56,22 @@ crates/
 ├── vpanel-core/              # Shared engine: config, sysinfo MetricsCollector, Argon2id/TOTP auth,
 │                             # PTY terminal, systemd, SafeFs, firewall, cron, audit keamanan Linux,
 │                             # signed .vpkg plugin engine + Unix socket sidecar supervisor
-├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite (fleet, audit,
-│                             # alerts, mailer, deploy webhooks), Fleet Proxy, rust-embed UI
-├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer token auth
-├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx, TLS 1.3/HSTS, WAF, nginx -t/reload
-└── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock langsung + CIS Image Audit
+├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite (fleet, audit, time-series,
+│                             # alerts, mailer, deploy webhooks, hosting), Internal Fleet mTLS CA,
+│                             # Verified SHA-256 Self-Update Engine, Fleet Proxy, rust-embed UI
+├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer + native rustls mTLS
+├── vpanel-plugin-nginx/      # Sidecar Resmi #1: Vhost Nginx, TLS 1.3/HSTS, ACME v2 Auto-SSL, WAF
+├── vpanel-plugin-docker/     # Sidecar Resmi #2: /var/run/docker.sock, Compose YAML & CIS Audit
+├── vpanel-plugin-postgres/   # Sidecar Resmi #3: PostgreSQL Studio + Adminer-lite SQL & Table Browser
+├── vpanel-plugin-backup/     # Sidecar Resmi #4: Backup terenkripsi Restic AES-256 (S3/R2/SFTP/Local)
+├── vpanel-plugin-mail/       # Sidecar Resmi #5: Postfix + Dovecot mail_crypt + OpenDKIM + Rspamd + Webmail
+├── vpanel-plugin-dns/        # Sidecar Resmi #6: Authoritative BIND9 zones, DNSSEC & live dig
+├── vpanel-plugin-fail2ban/   # Sidecar Resmi #7: Fail2Ban jails, allowlist & loopback guard
+├── vpanel-plugin-redis/      # Sidecar Resmi #8: Klien RESP2 murni, Redis 7 ACLs & slowlog
+├── vpanel-plugin-mariadb/    # Sidecar Resmi #9: MariaDB/MySQL Studio + Adminer-lite SQL & Table Browser
+├── vpanel-plugin-php/        # Sidecar Resmi #10: Multi-versi PHP-FPM, WP/Laravel & staging
+├── vpanel-plugin-uptime/     # Sidecar Resmi #11: Monitor Uptime HTTP/HTTPS & TCP mandiri + Alert
+└── vpanel-plugin-git-apps/   # Sidecar Resmi #12: Git Deploy & App Manager tanpa Dockerfile + HMAC Webhook
 ```
 
 ---
@@ -124,7 +135,10 @@ web/src/
 | `/api/v1/plugins`, `/{id}/install\|update\|rollback\|toggle\|restart` | `CRUD`/`POST` | Siklus hidup `.vpkg` bertanda tangan, Permission Diff Guard (`409`), swap symlink atomic |
 | `/api/v1/plugins/{id}/assets/{ver}/{*path}` | `GET` | Server aset UI ES module plugin berversi (`Cache-Control: immutable`) |
 | `/api/v1/plugins/{id}/proxy/{*rest}` | `ANY` | Reverse proxy HTTP/1.1 lewat Unix Domain Socket ke sidecar plugin terisolasi |
-| `/api/v1/fleet/nodes`, `/fleet/nodes/{id}/proxy/*` | `CRUD`/`ANY` | Registry Multi-Node Fleet di SQLite & proxy terautentikasi ke `vpanel-agent` |
+| `/api/v1/fleet/nodes`, `/fleet/ca`, `/fleet/join-tokens`, `/fleet/enroll` | `CRUD`/`POST` | Registry Multi-Node Fleet di SQLite, Internal ECDSA P-256 mTLS CA, token join 15m & auto-enroll |
+| `/api/v1/panel-updates/{status,check,apply,rollback,config}` | `GET`/`POST`/`PUT` | Self-Update Control Plane terverifikasi SHA-256 (`SHA256SUMS.txt`), dry-run, atomic swap & auto-rollback 15d |
+| `/api/v1/metrics/history`, `/metrics/tenants` | `GET` | Riwayat time-series SQLite 24h / 7d / 30d (CPU/RAM/Disk/Bandwidth & kuota per-tenant) |
+| `/api/portal/v1/{databases,files,domains/ssl,apps,mailboxes,backups}` | `CRUD`/`POST` | API Customer Portal (`:2083`) terisolasi tenant dengan SQL Isolation Guard & operasi file anti-zip-slip |
 | `/api/v1/audit` | `GET`/`POST` | Immutable audit logs tersimpan di SQLite |
 | `/api/v1/alerts/channels`, `/{id}/test` | `CRUD`/`POST` | Kanal notifikasi tersimpan di SQLite (Telegram/WhatsApp/Discord/Slack/Email/SIEM) + uji kirim HTTP/SMTP nyata |
 | `/api/v1/mailer`, `/mailer/test` | `GET`/`PUT`/`POST` | System Outbound SMTP Mailer di SQLite + probe handshake TCP/SMTP `EHLO` nyata |

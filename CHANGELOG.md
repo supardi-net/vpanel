@@ -6,6 +6,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Changed
 - **Route-Aware Lazy On-Demand Fetching & Progressive Per-Fetch Skeleton Loaders (`web/`)**:
   - Mengganti global blocking `<PageSkeleton>` di `+layout.svelte` dan eager boot hydration (~25–35 request sekaligus) menjadi **Route-Aware Lazy On-Demand Fetching** (`ensureRouteData`, `ensureSection`, `ensurePluginData`, `resolveRouteRequirements` di `panel.svelte.ts`) lengkap dengan **TTL cache 30 detik**, **in-flight deduplication**, serta **stale-while-revalidate** (skeleton hanya tampil pada load pertama tiap domain/plugin).

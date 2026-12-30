@@ -14,8 +14,8 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI SvelteKit mandiri
 | **Phase 2A** | Cargo Workspace (`vpanel-core`, Dual-Port `vpaneld` + `rust-embed`, Headless 0 KB UI `vpanel-agent`) + Live `sysinfo` Metrics REST/WS | `v0.2.0-alpha.1` | Selesai |
 | **Phase 2B** | Real Linux Core APIs (Argon2id/TOTP + Cookie `HttpOnly`, PTY Terminal, Systemd, SafeFs, Firewall, Cron, Multi-Node Fleet Proxy, SQLite Persistence) | `v0.2.0` | Selesai |
 | **Phase 3** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & Rollback 1-Klik, Immutable UI Asset Server | `v0.3.0` | Selesai |
-| **Phase 4** | Plugin Sidecar Resmi Nyata (`vpanel-plugin-nginx`, `vpanel-plugin-docker`, `vpanel-plugin-postgres`) + Enterprise Ops (Live Linux Security Audit, SQLite Alerts/SMTP Mailer, Signed HMAC Deploy Webhooks) | `v0.4.0` | Berjalan (3/6 Sidecar Resmi Aktif) |
-| **Phase 5** | Sisa Sidecar Resmi, Hardening Keamanan, mTLS Auto-Enroll, Auto-Update & Production Release | `v1.0.0` | Direncanakan |
+| **Phase 4** | 12 Plugin Sidecar Resmi Nyata (`nginx`, `docker`, `postgres`, `backup`, `mail`, `dns`, `fail2ban`, `redis`, `mariadb`, `php`, `uptime`, `git-apps`) + Enterprise Ops (Live Linux Security Audit, Alert Watchdog, Time-Series 30d, ACME v2, Adminer-lite SQL Browser) | `v0.4.0`–`v0.5.0` | Selesai (12/12 Sidecar Resmi Aktif) |
+| **Phase 5** | Hardening Keamanan 5-Lapis, Customer Portal `:2083` Full Parity, Multi-Node 1-Click mTLS Auto-Enroll CA, Verified SHA-256 Self-Update + Atomic Rollback | `v0.5.0` | Selesai |
 
 ---
 
@@ -61,17 +61,33 @@ Tujuan: Membangun 2 binary Rust ultra-ringan:
 
 ---
 
-## Phase 4: Plugin Sidecar Resmi & Enterprise Ops Nyata (`v0.4.0` — Aktif)
+## Phase 4: 12 Plugin Sidecar Resmi & Enterprise Ops Nyata (`v0.4.0`–`v0.5.0` — Selesai)
 
 ### Enterprise Ops (Selesai)
 - [x] **Real Linux Security Center Audit (`/api/v1/security/*`)**: Inspeksi `/etc/ssh/sshd_config`, `/proc/sys/net/ipv4/*`, `unattended-upgrades`, dan status TOTP di Control Plane & headless agents, lengkap dengan persistensi policy + 1-klik CIS baseline.
-- [x] **SQLite Alert Channels & System Outbound SMTP Mailer (`/api/v1/alerts/*`, `/api/v1/mailer*`)**: Kanal notifikasi persisten (Telegram, WhatsApp WAHA/Meta/Fonnte, Discord, Slack, Email, SIEM) dengan uji kirim HTTP nyata + probe TCP/SMTP `EHLO` handshake nyata.
-- [x] **Signed Inbound CI/CD Deploy Webhooks (`/api/v1/webhooks/deploy/*`)**: Verifikasi **HMAC-SHA256 `X-Hub-Signature-256`** constant-time, delivery logs di SQLite, rotasi secret kriptografis, dan eksekusi sidecar nyata (reload Nginx / restart Docker).
+- [x] **SQLite Alert Channels, Real-Time Watchdog & System Outbound SMTP Mailer (`/api/v1/alerts/*`, `/api/v1/mailer*`)**: Kanal notifikasi persisten (Telegram, WhatsApp WAHA/Meta/Fonnte, Discord, Slack, Email, SIEM), evaluasi threshold CPU/RAM/Disk/SSL otomatis + cooldown, dan uji kirim HTTP/SMTP nyata.
+- [x] **Signed Inbound CI/CD Deploy Webhooks (`/api/v1/webhooks/deploy/*`)**: Verifikasi **HMAC-SHA256 `X-Hub-Signature-256`** constant-time, delivery logs di SQLite, rotasi secret kriptografis, dan eksekusi sidecar nyata.
 
-### Plugin Sidecar Resmi (3/6 Aktif)
-1. [x] **`vpanel-plugin-nginx`** (`crates/vpanel-plugin-nginx`) — Vhost Nginx nyata (`static`, `reverse-proxy`, `load-balancer`), TLS 1.3 + HTTP/2 + HSTS + 301 Force HTTPS, blokir bad-bot WAF, `nginx -t` + auto-revert, dan zero-downtime `nginx -s reload`.
-2. [x] **`vpanel-plugin-docker`** (`crates/vpanel-plugin-docker`) — Klien HTTP/1.1 langsung ke `/var/run/docker.sock` (container, stacks, images, volumes, deploy hardened, Self-Protection Guard `403`, decoder multiplexed logs, prune, dan CIS Image Security Audit).
-3. [x] **`vpanel-plugin-postgres`** (`crates/vpanel-plugin-postgres`) — Manajemen PostgreSQL nyata via Unix Domain Socket (database, ekstensi `uuid-ossp`/`pg_trgm`, role SCRAM-SHA-256, Self-Protection Guard `403`, backup `pg_dump` nyata, `pg_hba.conf`, & `99-vpanel-tuning.conf` + `pg_reload_conf()`).
-4. [ ] **`vpanel-plugin-mail`** — Full Mail Stack (Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC, Webmail SSO).
-5. [ ] **`vpanel-plugin-backup`** — Incremental Backup terenkripsi client-side (Restic) ke S3 / Cloudflare R2 / Backblaze B2 / SFTP.
-6. [ ] **`vpanel-plugin-dns`** — Authoritative DNS (PowerDNS / Bind9), CRUD Zone, dan DNSSEC ECDSA P-256.
+### Plugin Sidecar Resmi (12/12 Aktif — Phase 4 Selesai!)
+1. [x] **`vpanel-plugin-nginx`** (`crates/vpanel-plugin-nginx`) — Vhost Nginx nyata, TLS 1.3/HSTS, WAF, Basic Auth, Redirects, **ACME v2 Auto-SSL** (HTTP-01 webroot, Cloudflare DNS-01 wildcard, auto-renew 12 jam), `nginx -t` + auto-revert, dan reload zero-downtime.
+2. [x] **`vpanel-plugin-docker`** (`crates/vpanel-plugin-docker`) — Klien `/var/run/docker.sock` langsung (container, Compose YAML stacks, images, volumes, Self-Protection Guard `403`, logs, prune, CIS Image Security Audit).
+3. [x] **`vpanel-plugin-postgres`** (`crates/vpanel-plugin-postgres`) — Manajemen PostgreSQL nyata (database, ekstensi, role SCRAM-SHA-256, `pg_dump`/`pg_restore`, `pg_hba.conf`, tuning, dan **Adminer-lite Table Browser, Schema Inspector, SQL Runner & Import `.sql`**).
+4. [x] **`vpanel-plugin-backup`** (`crates/vpanel-plugin-backup`) — Backup inkremental terenkripsi client-side via `restic` (Local Vault, Cloudflare R2, S3, B2, SFTP) dengan sandbox restore & prune.
+5. [x] **`vpanel-plugin-mail`** (`crates/vpanel-plugin-mail`) — Postfix + Dovecot **Zero-Access `mail_crypt` EC P-256** + OpenDKIM `:8891` + Rspamd + Sieve/OOO + Mail-Tester 10/10 Audit + Webmail Zero-Trust `/webmail`.
+6. [x] **`vpanel-plugin-dns`** (`crates/vpanel-plugin-dns`) — Authoritative BIND9 (`named`/`rndc`), `named-checkzone`, DNSSEC ECDSA P-256 KSK `0600` + DS records, dan tester `dig` live.
+7. [x] **`vpanel-plugin-fail2ban`** (`crates/vpanel-plugin-fail2ban`) — Jails `fail2ban-client`, ban/unban IP, allowlist & loopback guard.
+8. [x] **`vpanel-plugin-redis`** (`crates/vpanel-plugin-redis`) — Klien RESP2 murni ke `redis-server`, `INFO`/`SLOWLOG`, `CONFIG SET`, dan Redis 7 ACLs.
+9. [x] **`vpanel-plugin-mariadb`** (`crates/vpanel-plugin-mariadb`) — MariaDB/MySQL Studio (`mariadb`/`mariadb-dump`, least-privilege grants, InnoDB tuning, dan **Adminer-lite Table Browser, Schema Inspector, SQL Runner & Import `.sql`**).
+10. [x] **`vpanel-plugin-php`** (`crates/vpanel-plugin-php`) — Multi-versi PHP-FPM, Nginx FastCGI, installer WordPress/Laravel 1-klik, staging clone/push & flush OPcache.
+11. [x] **`vpanel-plugin-uptime`** (`crates/vpanel-plugin-uptime`) — Monitor Uptime HTTP/HTTPS & TCP mandiri (Uptime Kuma-lite) untuk endpoint eksternal/internal, statistik 24h/7d/30d, grafik latency & alert.
+12. [x] **`vpanel-plugin-git-apps`** (`crates/vpanel-plugin-git-apps`) — Git Deploy & App Manager tanpa Dockerfile (Node.js/Next.js/SvelteKit/Python/Go/Static), SSH deploy key Ed25519 `0600`, editor `.env` `0600`, systemd + Nginx TLS 1.3, & HMAC webhook auto-redeploy.
+
+---
+
+## Phase 5: Hardening Produksi, Portal Full Parity, Fleet mTLS & Self-Update (`v0.5.0` — Selesai)
+
+- [x] **Hardening Keamanan 5-Lapis**: Per-IP rate limiter (`HTTP 429`), Same-Origin CORS + Anti-CSRF/CSWSH Origin Guard, header keamanan defensif, native `rustls` TLS/mTLS, dan sandboxing ketat PHP-FPM/systemd per-tenant.
+- [x] **Operasional Harian**: Alert Watchdog real-time, grafik metrik historis SQLite 24h/7d/30d & kuota per-tenant, File Manager biner/arsip/rename/move/copy/bulk, serta Live Log Viewer & Top Processes Manager.
+- [x] **Customer Portal (`:2083`) Full Parity**: Table Browser & SQL Runner khusus DB tenant (dengan SQL Isolation Guard `403`), File Manager ter-sandbox lengkap (`mkdir`, `rename`, binary `upload`, `download`, anti-zip-slip `extract`), serta status SSL X.509 live & tombol Issue Auto-SSL per domain.
+- [x] **Multi-Node Fleet 1-Click Join & Internal mTLS CA**: CA internal ECDSA P-256 di Control Plane, token join 15 menit sekali pakai, `POST /api/v1/fleet/enroll` ter-rate-limit, serta flag `--join` / `--join-token` di `scripts/install.sh`.
+- [x] **Panel Self-Update Engine**: Cek rilis GitHub terbaru, verifikasi checksum SHA-256 (`SHA256SUMS.txt`), dry-run, swap binary atomic POSIX, watchdog auto-rollback 15 detik, dan halaman `/settings/updates`.
