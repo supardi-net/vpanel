@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env sh
+set -eu
 
 # ==============================================================================
 # vPanel One-Line Production Linux Installer (Control Plane & Headless Agent)
@@ -41,7 +41,7 @@ HEADLESS="false"
 UNINSTALL="false"
 PURGE="false"
 
-while [[ $# -gt 0 ]]; do
+while [ $# -gt 0 ]; do
   case "$1" in
     --agent)      MODE="agent"; shift ;;
     --join)       JOIN_URL="${2:?Missing value for --join}"; shift 2 ;;
@@ -69,11 +69,11 @@ ok()   { printf '\033[1;32m[  ok  ]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ warn ]\033[0m %s\n' "$*"; }
 err()  { printf '\033[1;31m[error ]\033[0m %s\n' "$*" >&2; exit 1; }
 
-if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+if [ "$(id -u)" -ne 0 ]; then
   err "Please run as root (e.g., via sudo)."
 fi
 
-if [[ "$(uname -s)" != "Linux" ]]; then
+if [ "$(uname -s)" != "Linux" ]; then
   err "vPanel daemon supports Linux servers only (detected: $(uname -s))."
 fi
 
@@ -112,7 +112,7 @@ do_uninstall() {
         /usr/local/bin/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-fail2ban \
         /usr/local/bin/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-php \
         /usr/local/bin/vpanel-plugin-uptime /usr/local/bin/vpanel-plugin-git-apps
-  if [[ "$PURGE" == "true" ]]; then
+  if [ "$PURGE" = "true" ]; then
     warn "Purging /etc/vpanel and /var/lib/vpanel..."
     rm -rf /etc/vpanel /var/lib/vpanel
   else
@@ -122,7 +122,7 @@ do_uninstall() {
   exit 0
 }
 
-if [[ "$UNINSTALL" == "true" ]]; then
+if [ "$UNINSTALL" = "true" ]; then
   do_uninstall
 fi
 
@@ -131,7 +131,7 @@ for bin in curl tar sha256sum; do
 done
 
 ARCH="$(detect_arch)"
-if [[ "$MODE" == "agent" ]]; then
+if [ "$MODE" = "agent" ]; then
   TARBALL="vpanel-agent-linux-${ARCH}.tar.gz"
   SERVICE_NAME="vpanel-agent"
 else
@@ -139,7 +139,7 @@ else
   SERVICE_NAME="vpaneld"
 fi
 
-if [[ "$VERSION" == "latest" ]]; then
+if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
   BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
@@ -168,9 +168,9 @@ chmod 750 /etc/vpanel /var/lib/vpanel
 
 NODE_REGION="${REGION:-$(hostname -s 2>/dev/null || echo 'vPanel Node')}"
 
-if [[ "$MODE" == "agent" ]]; then
+if [ "$MODE" = "agent" ]; then
   install -m 0755 "${TMP_DIR}/vpanel-agent" /usr/local/bin/vpanel-agent
-  if [[ -f "${TMP_DIR}/vpanel-agent.service" ]]; then
+  if [ -f "${TMP_DIR}/vpanel-agent.service" ]; then
     install -m 0644 "${TMP_DIR}/vpanel-agent.service" /etc/systemd/system/vpanel-agent.service
   fi
 
@@ -180,8 +180,8 @@ if [[ "$MODE" == "agent" ]]; then
   AGENT_BIND="${BIND_ADDR:-0.0.0.0:9443}"
   AGENT_PORT="${AGENT_BIND##*:}"
 
-  if [[ -n "$JOIN_URL" || -n "$JOIN_TOKEN" ]]; then
-    if [[ -z "$JOIN_URL" || -z "$JOIN_TOKEN" ]]; then
+  if [ -n "$JOIN_URL" ] || [ -n "$JOIN_TOKEN" ]; then
+    if [ -z "$JOIN_URL" ] || [ -z "$JOIN_TOKEN" ]; then
       err "Both --join <CONTROL_URL> and --join-token <TOKEN> are required for mTLS auto-enrollment."
     fi
     command -v python3 >/dev/null 2>&1 || err "python3 is required to parse the mTLS enrollment response."
@@ -234,8 +234,8 @@ EOF
     chmod 600 "$ENV_FILE"
     MTLS_ENROLLED="true"
     ok "Provisioned signed mTLS certificates in /etc/vpanel/certs/ and wrote ${ENV_FILE} (mode 0600)."
-  elif [[ ! -f "$ENV_FILE" ]]; then
-    if [[ -z "$AGENT_TOKEN" ]]; then
+  elif [ ! -f "$ENV_FILE" ]; then
+    if [ -z "$AGENT_TOKEN" ]; then
       AGENT_TOKEN="$(gen_secret 32)"
       GENERATED_TOKEN="$AGENT_TOKEN"
     fi
@@ -256,17 +256,17 @@ EOF
 else
   install -m 0755 "${TMP_DIR}/vpaneld" /usr/local/bin/vpaneld
   for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban vpanel-plugin-mariadb vpanel-plugin-php vpanel-plugin-uptime vpanel-plugin-git-apps; do
-    if [[ -f "${TMP_DIR}/${sidecar}" ]]; then
+    if [ -f "${TMP_DIR}/${sidecar}" ]; then
       install -m 0755 "${TMP_DIR}/${sidecar}" "/usr/local/bin/${sidecar}"
     fi
   done
-  if [[ -f "${TMP_DIR}/vpaneld.service" ]]; then
+  if [ -f "${TMP_DIR}/vpaneld.service" ]; then
     install -m 0644 "${TMP_DIR}/vpaneld.service" /etc/systemd/system/vpaneld.service
   fi
 
   ENV_FILE="/etc/vpanel/vpaneld.env"
   GENERATED_PASS=""
-  if [[ ! -f "$ENV_FILE" ]]; then
+  if [ ! -f "$ENV_FILE" ]; then
     CONTROL_BIND="${BIND_ADDR:-0.0.0.0:8443}"
     GENERATED_PASS="$(gen_secret 12)"
     cat >"$ENV_FILE" <<EOF
@@ -289,7 +289,7 @@ EOF
   fi
 fi
 
-if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
   systemctl enable --now "${SERVICE_NAME}.service"
   sleep 1
@@ -305,15 +305,15 @@ fi
 HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
 echo ""
 echo "=============================================================================="
-if [[ "$MODE" == "agent" ]]; then
+if [ "$MODE" = "agent" ]; then
   ok "vPanel Headless Target Agent installed (0 KB WebUI)!"
-  if [[ "${MTLS_ENROLLED:-false}" == "true" ]]; then
+  if [ "${MTLS_ENROLLED:-false}" = "true" ]; then
     echo "  Endpoint : https://${HOST_IP}:${AGENT_PORT:-9443} (Native rustls mTLS)"
     echo "  Certs    : /etc/vpanel/certs/{ca.crt,agent.crt,agent.key}"
     echo "  Status   : Auto-registered with Control Plane (${JOIN_URL})"
   else
     echo "  Endpoint : http://${HOST_IP}:${AGENT_PORT:-9443}"
-    if [[ -n "$GENERATED_TOKEN" ]]; then
+    if [ -n "$GENERATED_TOKEN" ]; then
       echo "  Token    : ${GENERATED_TOKEN}"
     else
       echo "  Config   : /etc/vpanel/vpanel-agent.env"
@@ -325,7 +325,7 @@ else
   ok "vPanel Control Plane installed!"
   echo "  Admin UI        : http://${HOST_IP}:8443"
   echo "  Customer Portal : http://${HOST_IP}:2083"
-  if [[ -n "$GENERATED_PASS" ]]; then
+  if [ -n "$GENERATED_PASS" ]; then
     echo "  Username        : admin"
     echo "  Password        : ${GENERATED_PASS}"
     echo "  (Saved in /etc/vpanel/vpaneld.env — rotate & enable TLS reverse proxy!)"
