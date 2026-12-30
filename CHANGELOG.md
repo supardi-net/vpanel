@@ -15,6 +15,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
   - Memperbarui `demo-docker.sh` dari `--keep-storage 4GB` (deprecated) ke `--reserved-space 4GB` dan mendokumentasikan aturan fast-build & disk hygiene di `AGENTS.md`.
 
 ### Fixed
+- **Stale `localStorage` Plugin Catalog Backfill (`web/src/lib/stores/panel.svelte.ts`)**: Memperbaiki `sanitizeTransientPlugins` & `mergeLivePlugins` agar plugin resmi/baru yang dikembalikan `vpaneld` (seperti `uptime-monitor` dan `git-apps`) otomatis muncul di Sidebar & Plugin Store meskipun browser menyimpan cache `localStorage` dari versi sebelumnya.
 - **Plugin Marketplace Card Overflow (`web/src/routes/plugins/+page.svelte`)**: Menambahkan `min-w-0 flex-1` pada container judul plugin & `shrink-0` pada badge status (`Available` / `Active`) agar badge tidak lagi keluar dari batas kanan kartu pada judul panjang seperti *Hosting Accounts & Packages (WHM)*.
 - **File Manager Folder Reset Bug & Active Plugins Skeleton Loaders (`web/`)**:
   - Memperbaiki bug di File Manager (`/files`) yang otomatis kembali ke direktori root setiap ~2 detik di mode live — disebabkan oleh `$effect` yang memanggil `panelStore.liveNodeId()` secara sinkron dan terpicu ulang setiap WebSocket live metrics meng-clone `panelStore.servers`. Kini metrics di-update secara in-place (`patchServerMetrics`) dan `$effect` dibungkus `untrack` + pelacak request sequence, serta breadcrumb & tombol Up kini menghormati sandbox `liveRoot` dan menampilkan skeleton baris tabel saat memuat.

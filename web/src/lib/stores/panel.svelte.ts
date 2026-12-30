@@ -160,7 +160,11 @@ import {
 	verifyLiveNginxTls,
 	type LivePluginStatus
 } from '#lib/api/client';
-import { createBlankServerNode, createInitialPersistedState } from '#lib/api/mock-data';
+import {
+	createBlankServerNode,
+	createInitialPersistedState,
+	INITIAL_PLUGINS
+} from '#lib/api/mock-data';
 import type {
 	ActivityEvent,
 	AlertChannel,
@@ -248,15 +252,29 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function sanitizeTransientPlugins(plugins: PluginManifest[]): PluginManifest[] {
-	return plugins.map((p) => {
+	const cleaned = plugins.map((p) => {
 		if (p.status === 'downloading' || p.status === 'installing') {
-			return { ...p, status: 'available', progress: 0, statusText: undefined };
+			return { ...p, status: 'available' as const, progress: 0, statusText: undefined };
 		}
 		if (p.status === 'updating' || p.status === 'uninstalling') {
-			return { ...p, status: 'installed', progress: 100, statusText: undefined };
+			return { ...p, status: 'installed' as const, progress: 100, statusText: undefined };
 		}
 		return p;
 	});
+	// Automatically backfill newly added official catalog plugins into older persisted localStorage states
+	const existingIds = new Set(cleaned.map((p) => p.id));
+	for (const catalogPlugin of INITIAL_PLUGINS) {
+		if (!existingIds.has(catalogPlugin.id)) {
+			cleaned.push({
+				...structuredClone(catalogPlugin),
+				status: 'available',
+				enabled: false,
+				progress: 0,
+				installedAt: undefined
+			});
+		}
+	}
+	return cleaned;
 }
 
 function loadState(): PersistedPanelState {
@@ -946,9 +964,12 @@ class PanelStore {
 		basePlugins: PluginManifest[],
 		livePlugins: LivePluginStatus[] | null
 	): PluginManifest[] {
-		if (!livePlugins || livePlugins.length === 0) return basePlugins;
+		const withCatalog = sanitizeTransientPlugins(basePlugins);
+		if (!livePlugins || livePlugins.length === 0) return withCatalog;
 		const map = new Map(livePlugins.map((p) => [p.id, p]));
-		return basePlugins.map((p) => {
+		const seen = new Set<string>();
+		const merged = withCatalog.map((p) => {
+			seen.add(p.id);
 			const lp = map.get(p.id);
 			if (!lp) return p;
 			return {
@@ -963,6 +984,57 @@ class PanelStore {
 				verified: lp.verified
 			};
 		});
+		// Also surface any live plugin returned by the daemon that isn't in static mock-data yet
+		for (const lp of livePlugins) {
+			if (seen.has(lp.id)) continue;
+			merged.push({
+				id: lp.id,
+				name: lp.name,
+				shortName: lp.name.split(' ')[0] || lp.id,
+				tagline: lp.description,
+				description: lp.description,
+				version: lp.version,
+				latestVersion: lp.latestVersion,
+				previousVersion: lp.previousVersion,
+				author: lp.author,
+				verified: lp.verified,
+				category: (lp.category as PluginManifest['category']) || 'network',
+				icon: 'activity',
+				downloadSizeMb: lp.downloadSizeMb,
+				installedSizeMb: lp.installedSizeMb,
+				memoryFootprintMb: 18,
+				status: lp.status,
+				enabled: lp.enabled,
+				progress: lp.status === 'installed' ? 100 : 0,
+				installedAt: lp.installedAt,
+				permissions: {
+					filesystem: [],
+					systemdUnits: [],
+					networkPorts: [],
+					osPackages: [],
+					requireRootHelper: false
+				},
+				widget: {
+					title: lp.name,
+					primaryValue: lp.enabled ? 'Active' : 'Stopped',
+					primaryLabel: 'Plugin sidecar',
+					secondaryValue: `v${lp.version}`,
+					secondaryLabel: lp.author,
+					status: lp.enabled ? 'healthy' : 'idle'
+				},
+				workspace: {
+					summaryStats: [],
+					resourceTitle: lp.name,
+					addLabel: 'Add',
+					addPlaceholder: '',
+					addFieldKey: 'name',
+					columns: [],
+					rows: [],
+					quickConfig: []
+				}
+			});
+		}
+		return merged;
 	}
 
 	private isLiveReady(): boolean {
