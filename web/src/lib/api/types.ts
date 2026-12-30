@@ -356,6 +356,7 @@ export interface PanelSettings {
 	autoVerifySignatures: boolean;
 	autoCleanPluginCache: boolean;
 	firewallEnabled: boolean;
+	firewallBackend?: 'ufw' | 'nftables' | 'none' | string;
 	defaultInboundPolicy: 'deny' | 'allow';
 }
 

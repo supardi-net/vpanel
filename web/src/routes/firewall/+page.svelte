@@ -16,6 +16,15 @@
 	let source = $state('Anywhere');
 	let comment = $state('');
 
+	const firewallBackend = $derived(panelStore.settings.firewallBackend ?? 'ufw');
+	const backendBadge = $derived.by(() => {
+		const b = firewallBackend.toLowerCase();
+		if (b === 'ufw') return { label: 'Engine: UFW', tone: 'accent' as const };
+		if (b === 'nftables') return { label: 'Engine: nftables (Fallback)', tone: 'warn' as const };
+		if (b === 'none') return { label: 'No Firewall Engine', tone: 'danger' as const };
+		return { label: `Engine: ${firewallBackend.toUpperCase()}`, tone: 'neutral' as const };
+	});
+
 	const quickPresets = [
 		{
 			label: 'Mail (25,465,587,993)',
@@ -72,10 +81,13 @@
 					{/if}
 				</div>
 				<div>
-					<div class="flex items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2">
 						<h2 class="text-base font-semibold tracking-tight">{t('firewall.title')}</h2>
 						<Badge tone={panelStore.settings.firewallEnabled ? 'ok' : 'danger'} dot>
 							{panelStore.settings.firewallEnabled ? t('common.active') : t('common.disabled')}
+						</Badge>
+						<Badge tone={backendBadge.tone}>
+							{backendBadge.label}
 						</Badge>
 					</div>
 					<p class="mt-1 text-xs" style="color: var(--text-secondary);">

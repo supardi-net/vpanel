@@ -1146,7 +1146,13 @@ class PanelStore {
 							this.updateServer(serverId, (srv) => ({
 								...srv,
 								firewallRules: liveFirewall.rules,
-								settings: { ...srv.settings, firewallEnabled: liveFirewall.active }
+								settings: {
+									...srv.settings,
+									firewallEnabled: liveFirewall.active,
+									firewallBackend: liveFirewall.backend,
+									defaultInboundPolicy:
+										liveFirewall.defaultInbound === 'allow' ? 'allow' : 'deny'
+								}
 							}));
 						}
 						break;
@@ -4977,7 +4983,12 @@ class PanelStore {
 					this.updateServer(serverId, (srv) => ({
 						...srv,
 						firewallRules: fresh.rules,
-						settings: { ...srv.settings, firewallEnabled: fresh.active }
+						settings: {
+							...srv.settings,
+							firewallEnabled: fresh.active,
+							firewallBackend: fresh.backend,
+							defaultInboundPolicy: fresh.defaultInbound === 'allow' ? 'allow' : 'deny'
+						}
 					}));
 				}
 				toastStore.push(res.ok ? res.message : 'Firewall toggle failed', {
