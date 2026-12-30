@@ -601,7 +601,7 @@ async fn create_zone_handler(
         Err((code, msg)) => return (code, Json(json!({ "ok": false, "message": msg }))),
     };
 
-    let (alg, default_ttl) = {
+    let (alg, default_ttl, primary_ns, secondary_ns) = {
         let Ok(guard) = state.inner.read() else {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -614,7 +614,12 @@ async fn create_zone_handler(
                 Json(json!({ "ok": false, "message": format!("DNS zone '{domain}' already exists") })),
             );
         }
-        (guard.config.dnssec_algorithm.clone(), guard.config.default_ttl)
+        (
+            guard.config.dnssec_algorithm.clone(),
+            guard.config.default_ttl,
+            guard.config.primary_ns.clone(),
+            guard.config.secondary_ns.clone(),
+        )
     };
 
     let ds_record = match generate_real_dnssec_ds(&state.data_dir, &domain, &alg) {
@@ -679,6 +684,29 @@ async fn create_zone_handler(
             ttl: default_ttl,
             priority: None,
         });
+    }
+
+    // Auto-seed in-bailiwick glue A records (e.g. ns1.vpanel.dev / ns2.vpanel.dev inside vpanel.dev)
+    // so BIND9 `named-checkzone` accepts self-hosted custom nameserver zones on first creation.
+    let suffix = format!(".{domain}");
+    for (idx, ns_raw) in [primary_ns, secondary_ns].iter().enumerate() {
+        let ns_clean = ns_raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if let Some(label) = ns_clean.strip_suffix(&suffix) {
+            if !label.is_empty()
+                && !records
+                    .iter()
+                    .any(|r| r.record_type == "A" && r.name.eq_ignore_ascii_case(label))
+            {
+                records.push(DnsRecord {
+                    id: format!("rec-{ts}-ns{}", idx + 1),
+                    record_type: "A".to_string(),
+                    name: label.to_string(),
+                    content: ip.clone(),
+                    ttl: default_ttl,
+                    priority: None,
+                });
+            }
+        }
     }
 
     let zone = DnsZone {
