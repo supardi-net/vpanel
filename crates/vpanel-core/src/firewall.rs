@@ -260,18 +260,31 @@ pub fn parse_ufw_status(stdout: &str) -> FirewallStatusResponse {
             Some((p, pr)) => (p.to_string(), pr.to_ascii_lowercase()),
             None => (port_proto.to_string(), "any".to_string()),
         };
-        let action = if tokens[1].eq_ignore_ascii_case("ALLOW") {
+        // UFW IPv6 lines include "(v6)" right after the port/proto token:
+        // e.g. "[ 6] 22/tcp (v6)                ALLOW IN    Anywhere (v6)             # SSH"
+        let action_idx = if tokens.get(1).is_some_and(|t| *t == "(v6)") {
+            2
+        } else {
+            1
+        };
+        let Some(action_tok) = tokens.get(action_idx) else {
+            continue;
+        };
+        let action = if action_tok.eq_ignore_ascii_case("ALLOW") {
             "allow"
         } else {
             "deny"
         };
-        let direction = if tokens.get(2).is_some_and(|t| t.eq_ignore_ascii_case("OUT")) {
-            "out"
-        } else {
-            "in"
+        let dir_idx = action_idx + 1;
+        let (direction, source_idx) = match tokens.get(dir_idx) {
+            Some(t) if t.eq_ignore_ascii_case("OUT") => ("out", dir_idx + 1),
+            Some(t) if t.eq_ignore_ascii_case("IN") || t.eq_ignore_ascii_case("FWD") => {
+                ("in", dir_idx + 1)
+            }
+            _ => ("in", dir_idx),
         };
         let source = tokens
-            .get(3..)
+            .get(source_idx..)
             .map(|s| s.join(" "))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Anywhere".to_string());
@@ -331,12 +344,19 @@ Status: active
      --                         ------      ----
 [ 1] 22/tcp                     ALLOW IN    Anywhere                   # SSH
 [ 2] 443/tcp                    ALLOW IN    Anywhere                   # HTTPS
+[ 3] 22/tcp (v6)                ALLOW IN    Anywhere (v6)              # SSH
 ";
         let parsed = parse_ufw_status(sample);
         assert!(parsed.active);
-        assert_eq!(parsed.rules.len(), 2);
+        assert_eq!(parsed.rules.len(), 3);
         assert_eq!(parsed.rules[0].port, "22");
+        assert_eq!(parsed.rules[0].action, "allow");
         assert_eq!(parsed.rules[0].comment, "SSH");
         assert_eq!(parsed.rules[1].port, "443");
+        assert_eq!(parsed.rules[2].port, "22");
+        assert_eq!(parsed.rules[2].action, "allow");
+        assert_eq!(parsed.rules[2].direction, "in");
+        assert_eq!(parsed.rules[2].source, "Anywhere (v6)");
+        assert_eq!(parsed.rules[2].comment, "SSH");
     }
 }

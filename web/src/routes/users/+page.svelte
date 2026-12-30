@@ -7,22 +7,97 @@
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		CheckCircle2,
 		Copy,
 		Fingerprint,
 		KeyRound,
 		Lock,
 		LogOut,
 		Plus,
+		QrCode,
 		ShieldCheck,
 		Trash2,
 		Unlock,
 		UserPlus
 	} from '@lucide/svelte';
+	import QRCode from 'qrcode';
 
 	let activeTab = $state<'users' | 'ssh' | 'sessions'>('users');
 	let addUserOpen = $state(false);
 	let addKeyOpen = $state(false);
 	let addTokenOpen = $state(false);
+
+	let totpModalOpen = $state(false);
+	let totpUser = $state<PanelUser | null>(null);
+	let totpSecret = $state('');
+	let totpQrSvg = $state('');
+	let totpCode = $state('');
+	let totpVerifying = $state(false);
+	let totpVerified = $state(false);
+	let totpVerifyMessage = $state('');
+	let totpVerifyOk = $state(false);
+	let totpBusyUserId = $state<string | null>(null);
+
+	async function handleToggle2FA(user: PanelUser) {
+		if (totpBusyUserId) return;
+		if (user.twoFactorEnabled) {
+			const ok = await confirmStore.ask({
+				title: 'Disable 2FA TOTP?',
+				description:
+					'Removes the TOTP secret from this account. Password-only login will be permitted unless global 2FA enforcement is active.',
+				target: `${user.username} (${user.email})`,
+				confirmLabel: 'Disable 2FA'
+			});
+			if (!ok) return;
+			totpBusyUserId = user.id;
+			try {
+				await panelStore.toggleUser2FA(user.id);
+			} finally {
+				totpBusyUserId = null;
+			}
+			return;
+		}
+
+		totpBusyUserId = user.id;
+		try {
+			const res = await panelStore.toggleUser2FA(user.id);
+			if (res.ok && res.enabled && res.otpauthUri) {
+				totpUser = user;
+				totpSecret = res.totpSecret ?? '';
+				totpCode = '';
+				totpVerified = false;
+				totpVerifyMessage = '';
+				totpVerifyOk = false;
+				totpQrSvg = await QRCode.toString(res.otpauthUri, {
+					type: 'svg',
+					margin: 2,
+					width: 220,
+					color: { dark: '#0f172a', light: '#ffffff' }
+				});
+				totpModalOpen = true;
+			}
+		} finally {
+			totpBusyUserId = null;
+		}
+	}
+
+	async function handleVerifyTotp(e: SubmitEvent) {
+		e.preventDefault();
+		if (!totpUser || !totpCode.trim()) return;
+		totpVerifying = true;
+		totpVerifyMessage = '';
+		try {
+			const res = await panelStore.verifyUser2FA(totpUser.id, totpCode.trim());
+			totpVerifyOk = res.ok;
+			totpVerifyMessage = res.message;
+			if (res.ok) {
+				totpVerified = true;
+				toastStore.push('2FA Authenticator verified & synced', { tone: 'ok' });
+			}
+		} finally {
+			totpVerifying = false;
+		}
+	}
 
 	let tokenName = $state('');
 	let tokenExpiresDays = $state(90);
@@ -199,10 +274,16 @@
 										style={user.twoFactorEnabled
 											? 'background: var(--ok-soft); border-color: transparent; color: var(--ok);'
 											: 'background: var(--warn-soft); border-color: transparent; color: var(--warn);'}
-										onclick={() => panelStore.toggleUser2FA(user.id)}
+										disabled={totpBusyUserId === user.id}
+										onclick={() => void handleToggle2FA(user)}
 									>
-										<ShieldCheck size={11} />
-										{user.twoFactorEnabled ? '2FA Active' : 'Enable 2FA'}
+										{#if user.twoFactorEnabled}
+											<ShieldCheck size={11} />
+											2FA Active
+										{:else}
+											<QrCode size={11} />
+											{totpBusyUserId === user.id ? 'Generating...' : 'Setup 2FA QR'}
+										{/if}
 									</button>
 									{#if (user.passkeyCount ?? 0) > 0}
 										<span class="inline-flex items-center gap-1 font-mono text-[10px]" style="color: var(--text-muted);">
@@ -691,6 +772,103 @@
 		</button>
 		<button type="submit" form="add-ssh-form" class="vp-btn vp-btn-primary">
 			{t('users.addKeyBtn')}
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal
+	open={totpModalOpen}
+	title="Pair 2FA Authenticator App"
+	subtitle={totpUser ? `Scan this QR code for ${totpUser.username} with Google Authenticator, Authy, 1Password, or Bitwarden.` : ''}
+	onclose={() => {
+		totpModalOpen = false;
+	}}
+>
+	<div class="space-y-4">
+		<div class="flex flex-col items-center gap-3 rounded-xl border p-4" style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);">
+			{#if totpQrSvg}
+				<div
+					class="rounded-xl border bg-white p-3 shadow-xs [&>svg]:block [&>svg]:h-[210px] [&>svg]:w-[210px]"
+					style="border-color: var(--border-subtle);"
+					aria-label="2FA TOTP QR Code"
+				>
+					<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+					{@html totpQrSvg}
+				</div>
+			{/if}
+			<p class="text-center text-[11px]" style="color: var(--text-secondary);">
+				Generated 100% locally in your browser — your TOTP secret is never sent to any external QR service.
+			</p>
+		</div>
+
+		{#if totpSecret}
+			<div class="space-y-1.5">
+				<span class="block text-xs font-medium">Manual Setup Key (Base32)</span>
+				<div class="flex items-center gap-2">
+					<input
+						type="text"
+						readonly
+						class="vp-input flex-1 font-mono text-xs"
+						value={totpSecret}
+					/>
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary shrink-0"
+						onclick={() => void copyKey(totpSecret)}
+					>
+						<Copy size={13} />
+						Copy
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		<form id="verify-totp-form" class="space-y-2.5" onsubmit={handleVerifyTotp}>
+			<label class="block space-y-1 text-xs font-medium">
+				<span>Verify 6-Digit Code from Authenticator</span>
+				<div class="flex items-center gap-2">
+					<input
+						type="text"
+						inputmode="numeric"
+						autocomplete="one-time-code"
+						maxlength="6"
+						placeholder="123456"
+						class="vp-input flex-1 font-mono text-sm tracking-[0.25em]"
+						bind:value={totpCode}
+					/>
+					<button
+						type="submit"
+						class="vp-btn vp-btn-primary shrink-0"
+						disabled={totpVerifying || totpCode.trim().length < 6}
+					>
+						<CheckCircle2 size={14} />
+						{totpVerifying ? 'Checking...' : 'Verify Code'}
+					</button>
+				</div>
+			</label>
+
+			{#if totpVerifyMessage}
+				<div
+					class="rounded-lg border px-3 py-2 text-xs font-medium"
+					style={totpVerifyOk
+						? 'background: var(--ok-soft); border-color: transparent; color: var(--ok);'
+						: 'background: var(--danger-soft); border-color: transparent; color: var(--danger);'}
+				>
+					{totpVerifyMessage}
+				</div>
+			{/if}
+		</form>
+	</div>
+
+	{#snippet footer()}
+		<button
+			type="button"
+			class="vp-btn {totpVerified ? 'vp-btn-primary' : 'vp-btn-secondary'}"
+			onclick={() => {
+				totpModalOpen = false;
+			}}
+		>
+			{totpVerified ? 'Done (2FA Verified)' : 'Close'}
 		</button>
 	{/snippet}
 </Modal>

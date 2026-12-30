@@ -8618,3 +8618,76 @@ export async function updateLiveSystemUpdateConfig(
 		return null;
 	}
 }
+
+// ---------- Live 2FA TOTP Verification & Safe Anti-Lockout SSH Port Hardening ----------
+
+export async function verifyLiveUserTotp(
+	base: string,
+	userId: string,
+	code: string,
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/users/${encodeURIComponent(userId)}/totp/verify`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ code })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message:
+				data.message ?? (res.ok ? '2FA TOTP code verified!' : `Invalid 6-digit code (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld 2FA verification endpoint' };
+	}
+}
+
+export async function changeLiveSshPort(
+	base: string,
+	port: number,
+	nodeId?: string
+): Promise<
+	LiveApiMessage & {
+		previousPort?: number;
+		newPort?: number;
+		firewallOpened?: boolean;
+		sshdReloaded?: boolean;
+		config?: HostSecurityConfig;
+	}
+> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/security/ssh-port`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ port })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & {
+				previousPort?: number;
+				newPort?: number;
+				firewallOpened?: boolean;
+				sshdReloaded?: boolean;
+				config?: HostSecurityConfig;
+			}
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message:
+				data.message ?? (res.ok ? `SSH port changed to ${port}` : `SSH port update failed (HTTP ${res.status})`),
+			previousPort: data.previousPort,
+			newPort: data.newPort,
+			firewallOpened: data.firewallOpened,
+			sshdReloaded: data.sshdReloaded,
+			config: data.config
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld SSH hardening endpoint' };
+	}
+}

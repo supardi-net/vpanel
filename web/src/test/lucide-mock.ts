@@ -67,6 +67,7 @@ export const Play = MockIcon;
 export const Plus = MockIcon;
 export const Power = MockIcon;
 export const Puzzle = MockIcon;
+export const QrCode = MockIcon;
 export const RefreshCw = MockIcon;
 export const RotateCcw = MockIcon;
 export const RotateCw = MockIcon;

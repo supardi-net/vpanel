@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,34 @@ pub struct SecurityBaselineResult {
     pub config: HostSecurityConfig,
     pub applied_controls: Vec<String>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshPortChangeResult {
+    pub ok: bool,
+    pub previous_port: u16,
+    pub new_port: u16,
+    pub firewall_opened: bool,
+    pub sshd_reloaded: bool,
+    pub config: HostSecurityConfig,
+    pub message: String,
+}
+
+const RESERVED_SSH_CONFLICT_PORTS: &[u16] = &[
+    25, 53, 80, 110, 143, 443, 465, 587, 993, 995, 2083, 3306, 5432, 6379, 8443, 9443,
+];
+
+pub fn validate_new_ssh_port(port: u16) -> Result<(), String> {
+    if port != 22 && port < 1024 {
+        return Err("Custom SSH port must be 22 or an unprivileged port between 1024 and 65535".to_string());
+    }
+    if RESERVED_SSH_CONFLICT_PORTS.contains(&port) {
+        return Err(format!(
+            "Port {port} conflicts with an essential web, mail, DNS, database, or vPanel service port"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +188,108 @@ impl SecurityAuditor {
             config: cfg,
             applied_controls: applied,
             message: msg,
+        })
+    }
+
+    /// Safely changes the OpenSSH daemon listening port with Anti-Lockout guarantees:
+    /// 1. Validates port range & avoids conflicts with web/mail/DB/panel ports.
+    /// 2. Opens the new TCP port in `ufw` FIRST (never closes the old port automatically).
+    /// 3. Writes `/etc/ssh/sshd_config.d/99-vpanel-port.conf` and validates with `sshd -t`
+    ///    (auto-reverts immediately on syntax error).
+    /// 4. Handles systemd socket activation (`ssh.socket`) AND traditional `ssh`/`sshd` reload.
+    pub fn change_ssh_port(&self, new_port: u16) -> Result<SshPortChangeResult, String> {
+        validate_new_ssh_port(new_port)?;
+        let mut cfg = self.audit_host();
+        let previous_port = cfg.ssh_port;
+        let mut firewall_opened = false;
+        let mut sshd_reloaded = false;
+
+        if !cfg!(test) {
+            // Step 1: Open new port in UFW before changing sshd so admin is never locked out
+            if let Ok(out) = StdCommand::new("ufw")
+                .args(["allow", &format!("{new_port}/tcp"), "comment", "vPanel SSH"])
+                .output()
+            {
+                firewall_opened = out.status.success();
+            }
+
+            // Step 2: Write drop-in config & validate with `sshd -t`
+            let dropin_dir = Path::new("/etc/ssh/sshd_config.d");
+            if dropin_dir.is_dir() {
+                let dropin_file = dropin_dir.join("99-vpanel-port.conf");
+                let prev_contents = fs::read_to_string(&dropin_file).ok();
+                let rendered = format!(
+                    "# Managed by vPanel Security Center (Anti-Lockout SSH Port Hardening)\nPort {new_port}\n"
+                );
+                fs::write(&dropin_file, rendered)
+                    .map_err(|e| format!("Failed writing {}: {e}", dropin_file.display()))?;
+
+                if let Ok(test_out) = StdCommand::new("sshd").arg("-t").output() {
+                    if !test_out.status.success() {
+                        match prev_contents {
+                            Some(old) => {
+                                let _ = fs::write(&dropin_file, old);
+                            }
+                            None => {
+                                let _ = fs::remove_file(&dropin_file);
+                            }
+                        }
+                        let stderr = String::from_utf8_lossy(&test_out.stderr).trim().to_string();
+                        return Err(format!("sshd -t rejected new port config (reverted): {stderr}"));
+                    }
+                }
+
+                // Step 3: Handle Debian/Ubuntu systemd `ssh.socket` override if active
+                let socket_active = StdCommand::new("systemctl")
+                    .args(["is-active", "--quiet", "ssh.socket"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if socket_active {
+                    let sock_dir = Path::new("/etc/systemd/system/ssh.socket.d");
+                    let _ = fs::create_dir_all(sock_dir);
+                    let _ = fs::write(
+                        sock_dir.join("99-vpanel-port.conf"),
+                        format!("[Socket]\nListenStream=\nListenStream={new_port}\n"),
+                    );
+                    let _ = StdCommand::new("systemctl").arg("daemon-reload").output();
+                    if let Ok(r) = StdCommand::new("systemctl")
+                        .args(["restart", "ssh.socket"])
+                        .output()
+                    {
+                        sshd_reloaded = r.status.success();
+                    }
+                }
+                if !sshd_reloaded {
+                    for unit in ["ssh", "sshd"] {
+                        if let Ok(r) = StdCommand::new("systemctl")
+                            .args(["reload-or-restart", unit])
+                            .output()
+                        {
+                            if r.status.success() {
+                                sshd_reloaded = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        cfg.ssh_port = new_port;
+        cfg.last_audit_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        self.persist(&cfg)?;
+
+        Ok(SshPortChangeResult {
+            ok: true,
+            previous_port,
+            new_port,
+            firewall_opened,
+            sshd_reloaded,
+            config: cfg,
+            message: format!(
+                "SSH port updated from {previous_port} to {new_port}. Test `ssh -p {new_port} root@<server>` in a new terminal before closing port {previous_port} in /firewall."
+            ),
         })
     }
 
@@ -322,6 +453,16 @@ PermitRootLogin prohibit-password
         let reloaded = auditor.audit_host();
         assert!(reloaded.ssh_password_auth_disabled);
         assert!(reloaded.kernel_sysctl_hardened);
+
+        // Safe SSH Port validation & change
+        assert!(validate_new_ssh_port(80).is_err());
+        assert!(validate_new_ssh_port(443).is_err());
+        assert!(validate_new_ssh_port(8443).is_err());
+        assert!(validate_new_ssh_port(2222).is_ok());
+        let port_res = auditor.change_ssh_port(2222).unwrap();
+        assert!(port_res.ok);
+        assert_eq!(port_res.new_port, 2222);
+        assert_eq!(auditor.audit_host().ssh_port, 2222);
 
         let _ = fs::remove_dir_all(&dir);
     }

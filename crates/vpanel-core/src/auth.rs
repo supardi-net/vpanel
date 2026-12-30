@@ -681,6 +681,33 @@ impl AuthManager {
         })
     }
 
+    /// Verifies a 6-digit RFC 6238 TOTP code against a user's active secret so the
+    /// admin can confirm their authenticator app scan works BEFORE closing the QR modal.
+    pub fn verify_user_totp(&self, id: &str, code: &str) -> Result<bool, &'static str> {
+        let guard = self
+            .inner
+            .users
+            .read()
+            .map_err(|_| "Users lock poisoned")?;
+        let user = guard
+            .iter()
+            .find(|u| u.view.id == id)
+            .ok_or("User not found")?;
+        let secret_bytes = user
+            .totp_secret_base32
+            .as_deref()
+            .and_then(decode_base32)
+            .or_else(|| {
+                if user.view.role == "owner" {
+                    self.inner.totp_secret_bytes.clone()
+                } else {
+                    None
+                }
+            })
+            .ok_or("2FA TOTP is not enabled for this user")?;
+        Ok(verify_totp_now(&secret_bytes, code.trim()))
+    }
+
     pub fn list_api_tokens(&self) -> Vec<ApiTokenView> {
         let now = unix_now_secs();
         self.inner

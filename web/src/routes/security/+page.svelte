@@ -4,8 +4,10 @@
 	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		CheckCircle2,
+		Copy,
 		ExternalLink,
 		KeyRound,
 		Lock,
@@ -13,6 +15,7 @@
 		RefreshCw,
 		ShieldAlert,
 		ShieldCheck,
+		Terminal,
 		Trash2,
 		Zap
 	} from '@lucide/svelte';
@@ -23,6 +26,60 @@
 	let categoryFilter = $state<'all' | SecurityAuditCheck['category']>('all');
 	let onlyIssues = $state(false);
 	let newPanelCidr = $state('');
+	let targetSshPort = $state(2222);
+	let sshPortBusy = $state(false);
+	let sshPortReminder = $state<{ previousPort: number; newPort: number; message: string } | null>(
+		null
+	);
+
+	async function handleChangeSshPort(e: SubmitEvent) {
+		e.preventDefault();
+		const port = Number(targetSshPort);
+		if (!Number.isInteger(port) || (port !== 22 && (port < 1024 || port > 65535))) {
+			toastStore.push('Invalid SSH port', {
+				description: 'Choose port 22 or an unprivileged port between 1024 and 65535.',
+				tone: 'danger'
+			});
+			return;
+		}
+		if (port === sec.sshPort) {
+			toastStore.push(`SSH is already on port ${port}`, { tone: 'info' });
+			return;
+		}
+		const ok = await confirmStore.ask({
+			title: `Change SSH Port to ${port}? (Anti-Lockout)`,
+			description:
+				'vPanel will (1) open the new TCP port in UFW FIRST, (2) write /etc/ssh/sshd_config.d/99-vpanel-port.conf and validate with sshd -t (auto-reverting on error), and (3) reload ssh.socket / sshd. Your existing SSH session will NOT be disconnected, and port 22 will NOT be auto-closed until you verify login on the new port.',
+			target: `SSH Port ${sec.sshPort} -> ${port}`,
+			confirmLabel: `Apply Port ${port}`
+		});
+		if (!ok) return;
+
+		sshPortBusy = true;
+		try {
+			const res = await panelStore.changeSshPort(port);
+			if (res.ok) {
+				sshPortReminder = {
+					previousPort: res.previousPort ?? sec.sshPort,
+					newPort: res.newPort ?? port,
+					message: res.message
+				};
+			}
+		} finally {
+			sshPortBusy = false;
+		}
+	}
+
+	async function copySshTestCmd(port: number) {
+		const host = panelStore.system.ipv4 || panelStore.system.hostname || 'YOUR_SERVER_IP';
+		const cmd = `ssh -p ${port} root@${host}`;
+		try {
+			await navigator.clipboard.writeText(cmd);
+			toastStore.push('SSH test command copied', { description: cmd, tone: 'ok' });
+		} catch {
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
+		}
+	}
 
 	const categoryTabs: Array<{ id: 'all' | SecurityAuditCheck['category']; label: string }> = [
 		{ id: 'all', label: 'All Checks' },
@@ -293,6 +350,77 @@
 			</div>
 
 			<div class="space-y-3">
+				<!-- Anti-Lockout SSH Port Hardening -->
+				<div
+					id="ssh-port-hardening"
+					class="rounded-xl border p-3.5 space-y-3"
+					style="border-color: {sec.sshPort === 22
+						? 'color-mix(in srgb, var(--warn) 45%, var(--border-subtle))'
+						: 'var(--border-subtle)'}; background: var(--bg-surface-subtle);"
+				>
+					<div class="flex flex-wrap items-start justify-between gap-2">
+						<div>
+							<div class="flex flex-wrap items-center gap-2">
+								<p class="text-xs font-semibold">SSH Listening Port (Anti-Lockout)</p>
+								{#if sec.sshPort === 22}
+									<Badge tone="warn">Port 22 · High Bot Noise</Badge>
+								{:else}
+									<Badge tone="ok">Custom Port {sec.sshPort}</Badge>
+								{/if}
+							</div>
+							<p class="mt-0.5 text-[11px]" style="color: var(--text-secondary);">
+								Opens UFW first, validates <code class="font-mono">sshd -t</code> with auto-revert, and reloads <code class="font-mono">ssh.socket</code> / <code class="font-mono">sshd</code>.
+							</p>
+						</div>
+					</div>
+
+					<form class="flex flex-wrap items-center gap-2" onsubmit={handleChangeSshPort}>
+						<input
+							type="number"
+							min="22"
+							max="65535"
+							aria-label="New SSH Port"
+							class="vp-input w-28 font-mono text-xs"
+							bind:value={targetSshPort}
+						/>
+						<button
+							type="submit"
+							class="vp-btn vp-btn-primary text-xs"
+							disabled={sshPortBusy}
+						>
+							<Terminal size={13} />
+							{sshPortBusy ? 'Applying...' : 'Change SSH Port'}
+						</button>
+					</form>
+
+					{#if sshPortReminder}
+						<div
+							class="rounded-lg border p-2.5 space-y-1.5 text-[11px]"
+							style="background: var(--ok-soft); border-color: transparent; color: var(--ok);"
+						>
+							<p class="font-semibold">
+								SSH port updated ({sshPortReminder.previousPort} -&gt; {sshPortReminder.newPort}). Test in a NEW terminal before closing port {sshPortReminder.previousPort}:
+							</p>
+							<div class="flex items-center gap-2">
+								<code
+									class="flex-1 truncate rounded px-2 py-1 font-mono text-[11px]"
+									style="background: var(--bg-surface); color: var(--text-primary);"
+								>
+									ssh -p {sshPortReminder.newPort} root@{panelStore.system.ipv4 || panelStore.system.hostname}
+								</code>
+								<button
+									type="button"
+									class="vp-btn vp-btn-secondary shrink-0 px-2 py-1 text-[11px]"
+									onclick={() => void copySshTestCmd(sshPortReminder!.newPort)}
+								>
+									<Copy size={12} />
+									Copy
+								</button>
+							</div>
+						</div>
+					{/if}
+				</div>
+
 				<div
 					class="flex items-center justify-between gap-4 rounded-xl border p-3.5"
 					style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"

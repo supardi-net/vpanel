@@ -6,6 +6,24 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-30
+
+### Added
+- **Local Pure-SVG 2FA TOTP QR Code Pairing & Live Verification (`crates/vpanel-core/src/auth.rs`, `router.rs`, `/users`)**:
+  - Menambahkan endpoint `POST /api/v1/users/{id}/totp/verify` untuk memverifikasi kode 6-digit TOTP secara langsung saat pairing.
+  - Menambahkan modal **Pair 2FA Authenticator App** di `/users` yang me-render QR code **100% lokal di browser** via pure-SVG (`qrcode`) tanpa mengirim secret ke API pihak ketiga, lengkap dengan tombol Copy manual Base32 secret dan form verifikasi 6-digit langsung.
+- **Safe Anti-Lockout SSH Port Hardening (`crates/vpanel-core/src/security.rs`, `router.rs`, `/security`)**:
+  - Menambahkan audit check `ssh-port` di Security Center yang memperingatkan jika SSH masih berjalan di port default `22`.
+  - Menambahkan endpoint `POST /api/v1/security/ssh-port` dan kontrol **SSH Listening Port (Anti-Lockout)** di `/security` yang otomatis membuka port baru di UFW lebih dulu, menulis `/etc/ssh/sshd_config.d/99-vpanel-port.conf`, memvalidasi dengan `sshd -t` (auto-revert jika gagal), me-reload `ssh.socket` & `sshd`, serta tidak menutup port lama secara otomatis sebelum admin menguji `ssh -p <NEW_PORT>`.
+- **1-Line Stack Provisioner (`scripts/setup-stack.sh`)**:
+  - Skrip POSIX `sh` untuk memasang & mengonfigurasi Authoritative BIND9 (termasuk AppArmor & path `installed/powerdns/data/`), Nginx + Let's Encrypt HTTPS untuk `panel.*` / `portal.*`, penguncian `:8443` & `:2083` ke `127.0.0.1`, serta paket stack web (`--mariadb`, `--postgres`, `--redis`, `--php`, `--fail2ban`, `--backup`, `--all-web`).
+
+### Fixed
+- **UFW IPv6 `(v6)` Rule Parser (`crates/vpanel-core/src/firewall.rs`)**: Memperbaiki parsing `ufw status numbered` untuk baris IPv6 (`22/tcp (v6) ALLOW IN Anywhere (v6)`) agar tidak lagi terbaca keliru sebagai `DENY` / `IN Anywhere (v6)` di halaman `/firewall`.
+- **Release Binary Broad Linux Compatibility (`.github/workflows/release.yml`)**: Mengubah runner build `amd64` dari `ubuntu-latest` (GLIBC 2.39) ke `ubuntu-22.04` (GLIBC 2.35) agar binary rilis langsung berjalan di Debian 12, Debian 13, Ubuntu 22.04, dan Ubuntu 24.04.
+- **POSIX `sh` Installer (`scripts/install.sh`)**: Memperbaiki kompatibilitas `dash` (`/bin/sh`) pada Debian/Ubuntu saat dijalankan lewat `curl ... | sudo sh`.
+- **Custom Authoritative NS Zone Creation (`crates/vpanel-plugin-dns`)**: Auto-seed in-bailiwick glue `A` record (`ns1`/`ns2`) saat membuat zone baru agar `named-checkzone` langsung valid untuk custom nameserver sendiri.
+
 ## [0.5.0] - 2026-12-30
 
 ### Changed

@@ -9,6 +9,7 @@ import {
 	applyLiveOsUpdates,
 	applyLiveSecurityBaseline,
 	banLiveFail2BanIp,
+	changeLiveSshPort,
 	checkLiveBackupVault,
 	connectLiveMetricsWs,
 	controlLiveDockerContainer,
@@ -138,6 +139,7 @@ import {
 	toggleLiveUserTotp,
 	triggerLiveRedisBgSave,
 	unbanLiveFail2BanIp,
+	verifyLiveUserTotp,
 	uninstallLivePlugin,
 	updateLiveDnsConfig,
 	updateLiveDockerSecurity,
@@ -545,6 +547,21 @@ class PanelStore {
 				passed: sec.sshRootLoginDisabled,
 				fixLabel: 'Disable Root SSH',
 				autoFixable: true
+			},
+			{
+				id: 'ssh-port',
+				category: 'os-ssh',
+				standard: 'CIS 5.2 / Hardening',
+				title: 'Change Default SSH Port (Avoid Port 22 Bot Scans)',
+				description:
+					sec.sshPort === 22
+						? 'SSH is currently listening on default port 22. Moving to a high port (e.g. 2222) cuts automated bot brute-force noise by over 95%.'
+						: `SSH is configured on non-default port ${sec.sshPort}, reducing automated port-22 scanner noise.`,
+				severity: 'medium',
+				passed: sec.sshPort !== 22,
+				fixLabel: 'Change SSH Port',
+				fixHref: '#ssh-port-hardening',
+				autoFixable: false
 			},
 			{
 				id: 'unattended-upgrades',
@@ -1067,7 +1084,7 @@ class PanelStore {
 
 		const base = this.liveApiBase;
 		const nodeId = this.liveNodeId(serverId);
-		const version = this.liveBackendVersion ?? '0.5.0';
+		const version = this.liveBackendVersion ?? '0.5.1';
 		const epoch = this.hydrationEpoch;
 		const isFirstLoad = !this.sectionFetchedAt.has(cacheKey);
 
@@ -6488,38 +6505,126 @@ class PanelStore {
 		this.persist();
 	}
 
-	toggleUser2FA(userId: string) {
+	async toggleUser2FA(userId: string): Promise<{
+		ok: boolean;
+		enabled: boolean;
+		totpSecret?: string;
+		otpauthUri?: string;
+		message?: string;
+	}> {
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
 			const base = this.liveApiBase;
 			const serverId = this.activeServerId;
-			void toggleLiveUserTotp(base, userId).then(async (res) => {
-				const fresh = await fetchLiveUsers(base);
-				if (fresh) {
-					this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
-				}
-				if (res.ok) {
-					toastStore.push(
-						res.totpSecret ? '2FA TOTP enabled (Base32 secret generated)' : '2FA TOTP disabled',
-						{
-							description: res.totpSecret ? `Secret: ${res.totpSecret}` : undefined,
-							tone: res.totpSecret ? 'ok' : 'warn'
-						}
-					);
-				} else {
-					toastStore.push('2FA update failed', { description: res.message, tone: 'danger' });
-				}
-			});
-			return;
+			const res = await toggleLiveUserTotp(base, userId);
+			const fresh = await fetchLiveUsers(base);
+			if (fresh) {
+				this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
+			}
+			if (res.ok) {
+				const enabled = Boolean(res.user.twoFactorEnabled);
+				toastStore.push(
+					enabled ? '2FA TOTP enabled — scan the QR code to pair' : '2FA TOTP disabled',
+					{
+						tone: enabled ? 'ok' : 'warn'
+					}
+				);
+				return {
+					ok: true,
+					enabled,
+					totpSecret: res.totpSecret,
+					otpauthUri: res.otpauthUri
+				};
+			}
+			toastStore.push('2FA update failed', { description: res.message, tone: 'danger' });
+			return { ok: false, enabled: false, message: res.message };
 		}
+
+		const target = this.users.find((u) => u.id === userId);
+		const nextEnabled = target ? !target.twoFactorEnabled : true;
 		this.updateActive((srv) => ({
 			...srv,
 			users: srv.users.map((u) =>
-				u.id === userId ? { ...u, twoFactorEnabled: !u.twoFactorEnabled } : u
+				u.id === userId ? { ...u, twoFactorEnabled: nextEnabled } : u
 			)
 		}));
 		this.logActivity(this.activeServerId, 'security', 'Updated user 2FA enforcement status', 'ok');
 		this.persist();
-		toastStore.push('User 2FA status updated', { tone: 'ok' });
+		toastStore.push(nextEnabled ? '2FA TOTP enabled' : '2FA TOTP disabled', {
+			tone: nextEnabled ? 'ok' : 'warn'
+		});
+		if (nextEnabled) {
+			const mockSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+			const uname = encodeURIComponent(target?.username ?? 'admin');
+			return {
+				ok: true,
+				enabled: true,
+				totpSecret: mockSecret,
+				otpauthUri: `otpauth://totp/vPanel:${uname}?secret=${mockSecret}&issuer=vPanel&algorithm=SHA1&digits=6&period=30`
+			};
+		}
+		return { ok: true, enabled: false };
+	}
+
+	async verifyUser2FA(userId: string, code: string): Promise<{ ok: boolean; message: string }> {
+		const clean = code.replace(/\s+/g, '');
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const res = await verifyLiveUserTotp(this.liveApiBase, userId, clean, this.liveNodeId());
+			return { ok: res.ok, message: res.message };
+		}
+		if (/^\d{6}$/.test(clean)) {
+			return { ok: true, message: '2FA TOTP code verified! Authenticator app is synced.' };
+		}
+		return { ok: false, message: 'Please enter a valid 6-digit numeric code.' };
+	}
+
+	async changeSshPort(port: number): Promise<{
+		ok: boolean;
+		message: string;
+		previousPort?: number;
+		newPort?: number;
+		firewallOpened?: boolean;
+		sshdReloaded?: boolean;
+	}> {
+		const prev = this.security.sshPort;
+		if (this.backendMode === 'live' && this.liveApiBase !== null) {
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			const nodeId = this.liveNodeId();
+			const res = await changeLiveSshPort(base, port, nodeId);
+			if (res.ok && res.config) {
+				this.updateServer(serverId, (srv) => ({ ...srv, security: res.config! }));
+				this.logActivity(
+					serverId,
+					'security',
+					`Changed SSH port ${res.previousPort ?? prev} -> ${res.newPort ?? port} (Anti-Lockout)`,
+					'ok'
+				);
+				toastStore.push(`SSH port updated to ${res.newPort ?? port}`, {
+					description: res.message,
+					tone: 'ok'
+				});
+			} else {
+				toastStore.push('SSH port change failed', {
+					description: res.message,
+					tone: 'danger'
+				});
+			}
+			return res;
+		}
+		if (!Number.isInteger(port) || (port !== 22 && (port < 1024 || port > 65535))) {
+			const msg = 'SSH port must be 22 or an unprivileged port between 1024 and 65535.';
+			toastStore.push('Invalid SSH port', { description: msg, tone: 'danger' });
+			return { ok: false, message: msg };
+		}
+		this.updateHostSecurity({ sshPort: port });
+		return {
+			ok: true,
+			message: `SSH port changed from ${prev} to ${port}. Test 'ssh -p ${port}' in a new terminal before closing port ${prev}.`,
+			previousPort: prev,
+			newPort: port,
+			firewallOpened: true,
+			sshdReloaded: true
+		};
 	}
 
 	revokeSession(sessionId: string) {

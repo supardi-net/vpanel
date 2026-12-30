@@ -144,6 +144,7 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         )
         .route("/api/v1/users/{id}/toggle-status", post(users_toggle_status_handler))
         .route("/api/v1/users/{id}/toggle-totp", post(users_toggle_totp_handler))
+        .route("/api/v1/users/{id}/totp/verify", post(users_verify_totp_handler))
         .route(
             "/api/v1/ssh-keys",
             get(ssh_keys_list_handler).post(ssh_keys_add_handler),
@@ -206,6 +207,7 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/security/audit", get(security_audit_handler))
         .route("/api/v1/security/policy", put(security_policy_handler))
         .route("/api/v1/security/baseline", post(security_baseline_handler))
+        .route("/api/v1/security/ssh-port", post(security_ssh_port_handler))
         // Phase 3: Signed .vpkg Plugin Engine & Versioned UI Asset Server
         .route("/api/v1/plugins", get(plugins_list_handler))
         .route("/api/v1/plugins/{id}", delete(plugins_uninstall_handler))
@@ -1237,6 +1239,77 @@ async fn security_baseline_handler(
         Ok(res) => Ok(Json(res).into_response()),
         Err(message) => Ok((
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage { ok: false, message }),
+        )
+            .into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyTotpCodeRequest {
+    code: String,
+}
+
+async fn users_verify_totp_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<VerifyTotpCodeRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let Some(auth_mgr) = &state.auth else {
+        return Ok((
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiMessage {
+                ok: false,
+                message: "Auth manager disabled".to_string(),
+            }),
+        )
+            .into_response());
+    };
+    match auth_mgr.verify_user_totp(&id, &req.code) {
+        Ok(true) => Ok(Json(ApiMessage {
+            ok: true,
+            message: "2FA TOTP code verified! Your authenticator app is synced.".to_string(),
+        })
+        .into_response()),
+        Ok(false) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "Invalid 6-digit code. Check your phone clock and try the latest code."
+                    .to_string(),
+            }),
+        )
+            .into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg.to_string(),
+            }),
+        )
+            .into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeSshPortRequest {
+    port: u16,
+}
+
+async fn security_ssh_port_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(req): Json<ChangeSshPortRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.security.change_ssh_port(req.port) {
+        Ok(res) => Ok(Json(res).into_response()),
+        Err(message) => Ok((
+            StatusCode::BAD_REQUEST,
             Json(ApiMessage { ok: false, message }),
         )
             .into_response()),

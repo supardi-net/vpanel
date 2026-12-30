@@ -673,9 +673,7 @@
 						type="button"
 						role="tab"
 						aria-selected={activeTab === 'rows'}
-						class="vp-btn px-3 py-1.5 text-xs"
-						class:vp-btn-primary={activeTab === 'rows'}
-						class:vp-btn-ghost={activeTab !== 'rows'}
+						class="vp-btn px-3 py-1.5 text-xs {activeTab === 'rows' ? 'vp-btn-primary' : 'vp-btn-ghost'}"
 						onclick={() => (activeTab = 'rows')}
 					>
 						<Table2 size={13} />
@@ -685,9 +683,7 @@
 						type="button"
 						role="tab"
 						aria-selected={activeTab === 'schema'}
-						class="vp-btn px-3 py-1.5 text-xs"
-						class:vp-btn-primary={activeTab === 'schema'}
-						class:vp-btn-ghost={activeTab !== 'schema'}
+						class="vp-btn px-3 py-1.5 text-xs {activeTab === 'schema' ? 'vp-btn-primary' : 'vp-btn-ghost'}"
 						onclick={() => (activeTab = 'schema')}
 					>
 						<Columns3 size={13} />
@@ -697,9 +693,7 @@
 						type="button"
 						role="tab"
 						aria-selected={activeTab === 'sql'}
-						class="vp-btn px-3 py-1.5 text-xs"
-						class:vp-btn-primary={activeTab === 'sql'}
-						class:vp-btn-ghost={activeTab !== 'sql'}
+						class="vp-btn px-3 py-1.5 text-xs {activeTab === 'sql' ? 'vp-btn-primary' : 'vp-btn-ghost'}"
 						onclick={() => (activeTab = 'sql')}
 					>
 						<Terminal size={13} />
@@ -709,9 +703,7 @@
 						type="button"
 						role="tab"
 						aria-selected={activeTab === 'import'}
-						class="vp-btn px-3 py-1.5 text-xs"
-						class:vp-btn-primary={activeTab === 'import'}
-						class:vp-btn-ghost={activeTab !== 'import'}
+						class="vp-btn px-3 py-1.5 text-xs {activeTab === 'import' ? 'vp-btn-primary' : 'vp-btn-ghost'}"
 						onclick={() => (activeTab = 'import')}
 					>
 						<FileUp size={13} />
