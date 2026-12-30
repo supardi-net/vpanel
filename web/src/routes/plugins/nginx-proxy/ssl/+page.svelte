@@ -359,7 +359,12 @@
 				{#each panelStore.nginx.sites as site (site.id)}
 					<tr>
 						<th scope="row" class="font-mono text-xs">
-							<div>{site.domain}</div>
+							<div class="flex flex-wrap items-center gap-1.5">
+								<span>{site.domain}</span>
+								{#if site.managedBy === 'vpanel-core'}
+									<Badge tone="ok">System</Badge>
+								{/if}
+							</div>
 							{#if site.ssl.tlsError && site.ssl.tlsStatus !== 'valid'}
 								<p class="mt-0.5 font-sans text-[11px] font-normal" style="color: var(--danger);">
 									{site.ssl.tlsError}
@@ -396,15 +401,25 @@
 						</td>
 						<td>
 							<div class="flex justify-end">
-								<button
-									type="button"
-									class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-									disabled={!site.ssl.enabled}
-									onclick={() => void panelStore.renewNginxSsl(site.id, true)}
-								>
-									<Lock size={12} />
-									Renew
-								</button>
+								{#if site.managedBy === 'vpanel-core'}
+									<span
+										class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium"
+										style="border-color: var(--border-subtle); background: var(--bg-surface-subtle); color: var(--text-muted);"
+									>
+										<Lock size={11} />
+										Auto (Certbot)
+									</span>
+								{:else}
+									<button
+										type="button"
+										class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+										disabled={!site.ssl.enabled}
+										onclick={() => void panelStore.renewNginxSsl(site.id, true)}
+									>
+										<Lock size={12} />
+										Renew
+									</button>
+								{/if}
 							</div>
 						</td>
 					</tr>

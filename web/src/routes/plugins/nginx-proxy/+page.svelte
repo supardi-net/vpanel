@@ -103,7 +103,7 @@
 					<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 						<div class="min-w-0 space-y-2">
 							<div class="flex flex-wrap items-center gap-2">
-								{#if site.managedBy === 'php-wordpress' || site.managedBy === 'hosting-tenants'}
+								{#if site.managedBy === 'php-wordpress' || site.managedBy === 'hosting-tenants' || site.managedBy === 'vpanel-core' || site.managedBy === 'git-apps'}
 									<a
 										href={`https://${site.domain}`}
 										target="_blank"
@@ -126,6 +126,10 @@
 									<Badge tone="accent">Managed by PHP/WP</Badge>
 								{:else if site.managedBy === 'hosting-tenants'}
 									<Badge tone="accent">Managed by Hosting</Badge>
+								{:else if site.managedBy === 'git-apps'}
+									<Badge tone="accent">Managed by Git Apps</Badge>
+								{:else if site.managedBy === 'vpanel-core'}
+									<Badge tone="ok">System Protected</Badge>
 								{/if}
 							</div>
 
@@ -211,6 +215,19 @@
 									<span>Manage Tenant</span>
 									<ChevronRight size={14} />
 								</a>
+							{:else if site.managedBy === 'git-apps'}
+								<a href="/plugins/git-apps" class="vp-btn vp-btn-secondary">
+									<span>Manage App</span>
+									<ChevronRight size={14} />
+								</a>
+							{:else if site.managedBy === 'vpanel-core'}
+								<span
+									class="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+									style="border-color: var(--border-subtle); background: var(--bg-surface-subtle); color: var(--text-muted);"
+								>
+									<Lock size={12} />
+									Protected
+								</span>
 							{:else}
 								<button
 									type="button"

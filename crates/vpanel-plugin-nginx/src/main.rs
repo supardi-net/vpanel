@@ -469,6 +469,29 @@ pub fn resolve_ssl_cert_pair(certs_dir: &Path, domain: &str) -> Option<(PathBuf,
     if wildcard_crt.is_file() && wildcard_key.is_file() {
         return Some((wildcard_crt, wildcard_key));
     }
+    // Also inspect system Let's Encrypt live certificates (e.g. Certbot for panel/portal/sites)
+    let le_crt = PathBuf::from("/etc/letsencrypt/live")
+        .join(domain)
+        .join("fullchain.pem");
+    let le_key = PathBuf::from("/etc/letsencrypt/live")
+        .join(domain)
+        .join("privkey.pem");
+    if le_crt.is_file() && le_key.is_file() {
+        return Some((le_crt, le_key));
+    }
+    if let Some((_, parent)) = domain.split_once('.') {
+        if parent.contains('.') {
+            let parent_le_crt = PathBuf::from("/etc/letsencrypt/live")
+                .join(parent)
+                .join("fullchain.pem");
+            let parent_le_key = PathBuf::from("/etc/letsencrypt/live")
+                .join(parent)
+                .join("privkey.pem");
+            if parent_le_crt.is_file() && parent_le_key.is_file() {
+                return Some((parent_le_crt, parent_le_key));
+            }
+        }
+    }
     None
 }
 
@@ -538,7 +561,16 @@ pub fn inspect_site_tls(certs_dir: &Path, site: &mut NginxSite) {
         return;
     }
 
-    let Some((crt_path, _key_path)) = resolve_ssl_cert_pair(certs_dir, &site.domain) else {
+    let resolved_pair = site
+        .ssl
+        .cert_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .map(|p| (p.clone(), p))
+        .or_else(|| resolve_ssl_cert_pair(certs_dir, &site.domain));
+
+    let Some((crt_path, _key_path)) = resolved_pair else {
         site.ssl.tls_status = Some("missing-cert".to_string());
         site.ssl.expires_days = 0;
         site.ssl.issuer = None;
@@ -1034,6 +1066,100 @@ fn discover_external_plugin_vhosts(
         inspect_site_tls(certs_dir, &mut site);
         found.push(site);
     }
+
+    // Also discover protected vPanel system reverse proxies (vpanel-admin.conf & vpanel-portal.conf)
+    // in conf_dir and /etc/nginx/sites-enabled so panel.* & portal.* appear read-only in Sites & SSL tabs.
+    let mut scan_dirs = vec![conf_dir.to_path_buf()];
+    let sites_enabled = PathBuf::from("/etc/nginx/sites-enabled");
+    if sites_enabled != conf_dir && sites_enabled.is_dir() {
+        scan_dirs.push(sites_enabled);
+    }
+    for dir in scan_dirs {
+        for (file_name, label, id_prefix) in [
+            ("vpanel-admin.conf", "vPanel Admin", "vpanel-sys-admin"),
+            ("vpanel-portal.conf", "Customer Portal", "vpanel-sys-portal"),
+        ] {
+            let path = dir.join(file_name);
+            let Ok(body) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(domain) = body.lines().find_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("server_name ")
+                    .map(|rest| {
+                        rest.trim_end_matches(';')
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    })
+                    .filter(|d| !d.is_empty() && d != "_")
+            }) else {
+                continue;
+            };
+            if existing.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
+                || found.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
+            {
+                continue;
+            }
+            let ssl_enabled = body.contains("listen 443") || body.contains("ssl_certificate ");
+            let hsts = body.contains("Strict-Transport-Security");
+            let upstream = body
+                .lines()
+                .find_map(|l| {
+                    let t = l.trim();
+                    t.strip_prefix("proxy_pass ")
+                        .map(|rest| rest.trim_end_matches(';').trim().to_string())
+                })
+                .unwrap_or_else(|| "http://127.0.0.1:8443".to_string());
+            let cert_path = body.lines().find_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("ssl_certificate ")
+                    .map(|rest| rest.trim_end_matches(';').trim().to_string())
+                    .filter(|p| !p.is_empty())
+            });
+            let mut site = NginxSite {
+                id: format!("{id_prefix}-{domain}"),
+                domain: domain.clone(),
+                site_type: "proxy".to_string(),
+                upstream,
+                ssl: NginxSslConfig {
+                    enabled: ssl_enabled,
+                    provider: if ssl_enabled {
+                        "letsencrypt".to_string()
+                    } else {
+                        "none".to_string()
+                    },
+                    expires_days: if ssl_enabled { 90 } else { 0 },
+                    force_https: ssl_enabled,
+                    hsts,
+                    http3: body.contains("http3"),
+                    issuer: None,
+                    tls_status: None,
+                    tls_error: None,
+                    matched_san: None,
+                    cert_path,
+                    checked_at: None,
+                },
+                security: NginxSiteSecurity {
+                    waf_enabled: false,
+                    rate_limit_rps: 0,
+                    security_headers: body.contains("X-Content-Type-Options") || hsts,
+                    block_bad_bots: false,
+                },
+                status: "active".to_string(),
+                traffic24h: label.to_string(),
+                custom_directives: String::new(),
+                basic_auth: Vec::new(),
+                redirects: Vec::new(),
+                managed_by: Some("vpanel-core".to_string()),
+            };
+            inspect_site_tls(certs_dir, &mut site);
+            found.push(site);
+        }
+    }
+
     found.sort_by(|a, b| a.domain.cmp(&b.domain));
     found
 }
