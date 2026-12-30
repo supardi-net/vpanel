@@ -291,7 +291,8 @@ fi
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload
-  systemctl enable --now "${SERVICE_NAME}.service"
+  systemctl enable "${SERVICE_NAME}.service"
+  systemctl restart "${SERVICE_NAME}.service"
   sleep 1
   if systemctl is-active --quiet "${SERVICE_NAME}.service"; then
     ok "${SERVICE_NAME}.service is active and enabled on boot."
