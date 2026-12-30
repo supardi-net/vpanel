@@ -170,7 +170,21 @@ pub fn build_admin_router(
         bearer_token: None,
     };
 
-    let fleet_router = build_fleet_router(FleetState::new(auth.clone(), db.clone()));
+    let fleet_data_dir = std::env::var("VPANEL_DATA_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| plugins_dir.join("control-data"));
+    let fleet_router = build_fleet_router(FleetState::new(
+        auth.clone(),
+        db.clone(),
+        fleet_data_dir.clone(),
+    ));
+    let updater_router = crate::updater::build_updater_router(crate::updater::UpdaterState::new(
+        fleet_data_dir,
+        auth.clone(),
+        db.clone(),
+    ));
     let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins.clone()));
     let alerting_engine = crate::alerting::AlertingEngine::new(db.clone(), collector.clone(), auth.clone());
     if !cfg!(test) {
@@ -204,6 +218,7 @@ pub fn build_admin_router(
 
     let mut router = build_core_api_router(state)
         .merge(fleet_router)
+        .merge(updater_router)
         .merge(ops_router)
         .merge(alerting_router)
         .merge(timeseries_router)

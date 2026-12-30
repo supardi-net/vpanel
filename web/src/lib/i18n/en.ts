@@ -293,6 +293,7 @@ export const en = {
 	'settings.tabPlugins': 'Plugin Registry',
 	'settings.tabNotifications': 'Alerts & Notifications',
 	'settings.tabWebhooks': 'Deploy Webhooks (CI/CD)',
+	'settings.tabUpdates': 'System Updates',
 	'settings.tabAdvanced': 'Advanced',
 	'settings.languageTitle': 'Language (i18n)',
 	'settings.languageDesc': 'English is the default primary language. Switch UI locale anytime.',

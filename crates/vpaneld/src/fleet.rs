@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -7,14 +8,19 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{any, delete, get},
+    routing::{any, delete, get, post},
     Json, Router,
 };
 use chrono::Utc;
+use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use vpanel_core::{ApiMessage, AuthManager, HealthResponse};
 
 use crate::db::{AuditLogEntry, ControlPlaneDb, PersistedFleetNode};
+use crate::fleet_ca::{
+    CreateJoinTokenRequest, EnrollAgentRequest, FleetCaInfo, FleetCaManager,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,31 +80,35 @@ pub struct FleetState {
     client: reqwest::Client,
     auth: AuthManager,
     db: ControlPlaneDb,
+    ca: FleetCaManager,
 }
 
 impl FleetState {
-    pub fn new(auth: AuthManager, db: ControlPlaneDb) -> Self {
+    pub fn new(auth: AuthManager, db: ControlPlaneDb, data_dir: PathBuf) -> Self {
+        let ca = FleetCaManager::init(&data_dir);
         let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(10));
-        // Optional custom CA certificate for verifying self-signed/internal mTLS vpanel-agent nodes
-        if let Ok(ca_path) = std::env::var("VPANEL_FLEET_CA_CERT") {
-            let trimmed = ca_path.trim();
-            if !trimmed.is_empty() {
-                if let Ok(pem) = std::fs::read(trimmed) {
-                    if let Ok(cert) = reqwest::Certificate::from_pem(&pem) {
-                        builder = builder.add_root_certificate(cert);
-                    }
-                }
+        // Load custom CA certificate or fall back automatically to Control Plane Internal Fleet CA
+        let ca_path = std::env::var("VPANEL_FLEET_CA_CERT")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ca.ca_cert_path());
+        if let Ok(pem) = std::fs::read(&ca_path) {
+            if let Ok(cert) = reqwest::Certificate::from_pem(&pem) {
+                builder = builder.add_root_certificate(cert);
             }
         }
-        // Optional client certificate + private key PEM bundle for mutual TLS (mTLS) to vpanel-agent
-        if let Ok(id_path) = std::env::var("VPANEL_FLEET_CLIENT_IDENTITY") {
-            let trimmed = id_path.trim();
-            if !trimmed.is_empty() {
-                if let Ok(pem) = std::fs::read(trimmed) {
-                    if let Ok(identity) = reqwest::Identity::from_pem(&pem) {
-                        builder = builder.identity(identity);
-                    }
-                }
+        // Load client certificate + private key PEM bundle or fall back to Internal CA client identity
+        let id_path = std::env::var("VPANEL_FLEET_CLIENT_IDENTITY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| ca.control_client_pem_path());
+        if let Ok(pem) = std::fs::read(&id_path) {
+            if let Ok(identity) = reqwest::Identity::from_pem(&pem) {
+                builder = builder.identity(identity);
             }
         }
         let client = builder.build().expect("failed to build reqwest client");
@@ -111,6 +121,7 @@ impl FleetState {
             client,
             auth,
             db,
+            ca,
         }
     }
 
@@ -131,6 +142,13 @@ pub fn build_fleet_router(state: FleetState) -> Router {
         .route("/api/v1/fleet/nodes", get(list_nodes).post(register_node))
         .route("/api/v1/fleet/nodes/{id}", delete(remove_node))
         .route("/api/v1/fleet/nodes/{id}/proxy/{*rest}", any(proxy_to_node))
+        .route("/api/v1/fleet/ca", get(fleet_ca_info_handler))
+        .route("/api/v1/fleet/join-tokens", post(create_join_token_handler))
+        .route(
+            "/api/v1/fleet/join-tokens/{id}",
+            delete(revoke_join_token_handler),
+        )
+        .route("/api/v1/fleet/enroll", post(enroll_agent_handler))
         .route("/api/v1/audit", get(list_audit).post(append_audit))
         .with_state(state)
 }
@@ -402,4 +420,259 @@ async fn append_audit(
         req.status.as_deref().unwrap_or("ok"),
     );
     Ok(Json(entry))
+}
+
+// ---------- Fleet Internal CA & 1-Click mTLS Auto-Enrollment ----------
+
+async fn fleet_ca_info_handler(
+    State(state): State<FleetState>,
+    headers: HeaderMap,
+) -> Result<Json<FleetCaInfo>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.ca.info()))
+}
+
+async fn create_join_token_handler(
+    State(state): State<FleetState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateJoinTokenRequest>,
+) -> Result<Response, StatusCode> {
+    let actor = state.authorize(&headers)?;
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Auto-Joined Node")
+        .to_string();
+    let region = req
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Remote Region")
+        .to_string();
+    let control_url = req
+        .control_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| {
+            let host = headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("127.0.0.1:8443");
+            let proto = headers
+                .get("x-forwarded-proto")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("https");
+            format!("{proto}://{host}")
+        });
+    let ttl_minutes = req.ttl_minutes.unwrap_or(15).clamp(5, 60);
+
+    let (stored, raw_token) = state
+        .ca
+        .create_join_token(label.clone(), region.clone(), control_url.clone(), ttl_minutes);
+
+    let repo = std::env::var("VPANEL_GITHUB_REPO")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "supardi-net/vpanel".to_string());
+    let install_command = format!(
+        "curl -fsSL https://raw.githubusercontent.com/{repo}/main/scripts/install.sh | sudo sh -s -- --agent --region \"{region}\" --join \"{control_url}\" --join-token \"{raw_token}\""
+    );
+
+    state.db.append_audit(
+        &actor,
+        "control-plane",
+        "security",
+        &format!("Issued {ttl_minutes}m single-use mTLS join token for '{label}'"),
+        &stored.id,
+        "ok",
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "tokenId": stored.id,
+            "token": raw_token,
+            "label": stored.label,
+            "region": stored.region,
+            "controlUrl": stored.control_url,
+            "ttlMinutes": ttl_minutes,
+            "expiresAt": stored.expires_at.to_rfc3339(),
+            "installCommand": install_command,
+        })),
+    )
+        .into_response())
+}
+
+async fn revoke_join_token_handler(
+    State(state): State<FleetState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ApiMessage>, StatusCode> {
+    let actor = state.authorize(&headers)?;
+    let removed = state.ca.revoke_join_token(&id);
+    if removed {
+        state.db.append_audit(
+            &actor,
+            "control-plane",
+            "security",
+            "Revoked unused fleet join token",
+            &id,
+            "warn",
+        );
+    }
+    Ok(Json(ApiMessage {
+        ok: removed,
+        message: if removed {
+            format!("Revoked join token {id}")
+        } else {
+            format!("Join token {id} not found")
+        },
+    }))
+}
+
+/// Public machine endpoint (`POST /api/v1/fleet/enroll`) authenticated solely by a short-lived
+/// single-use join token (`vpj_...`). Signs a dedicated ECDSA P-256 mTLS agent certificate with
+/// the Internal Fleet CA and auto-registers the joining node in SQLite `fleet_nodes`.
+async fn enroll_agent_handler(
+    State(state): State<FleetState>,
+    Json(req): Json<EnrollAgentRequest>,
+) -> Response {
+    let hostname = req.hostname.trim().to_string();
+    if hostname.is_empty() || hostname.len() > 128 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: "Valid agent hostname is required".to_string(),
+            }),
+        )
+            .into_response();
+    }
+
+    let consumed = match state.ca.consume_join_token(&req.join_token, &hostname) {
+        Ok(tok) => tok,
+        Err(message) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(ApiMessage { ok: false, message }),
+            )
+                .into_response();
+        }
+    };
+
+    let node_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            if consumed.label == "Auto-Joined Node" {
+                hostname.clone()
+            } else {
+                consumed.label.clone()
+            }
+        });
+    let region = req
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| consumed.region.clone());
+
+    let slug: String = hostname
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let node_id = format!("node-{}", slug.trim_matches('-'));
+
+    let port = req.port.unwrap_or(9443);
+    let host_or_ip = req
+        .ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&hostname);
+    let endpoint = req
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| format!("https://{host_or_ip}:{port}"));
+
+    let cert_bundle = match state
+        .ca
+        .issue_agent_certificate(&node_id, &hostname, req.ip.as_deref())
+    {
+        Ok(b) => b,
+        Err(message) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiMessage {
+                    ok: false,
+                    message: format!("Failed signing mTLS agent certificate: {message}"),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let mut tok_bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut tok_bytes);
+    let agent_bearer_token = hex::encode(tok_bytes);
+
+    let node = PersistedFleetNode {
+        id: node_id.clone(),
+        name: node_name.clone(),
+        endpoint: endpoint.clone(),
+        bearer_token: Some(agent_bearer_token.clone()),
+        region: region.clone(),
+        connection_mode: "mtls-agent".to_string(),
+        status: "online".to_string(),
+        hostname: Some(hostname.clone()),
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        last_checked: Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    };
+
+    let _ = state.db.upsert_fleet_node(&node);
+    if let Ok(mut guard) = state.nodes.write() {
+        guard.insert(node_id.clone(), node);
+    }
+
+    state.db.append_audit(
+        "fleet-enroll",
+        &hostname,
+        "security",
+        &format!("Auto-enrolled mTLS agent '{node_name}' ({endpoint})"),
+        &node_id,
+        "ok",
+    );
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "nodeId": node_id,
+            "nodeName": node_name,
+            "region": region,
+            "endpoint": endpoint,
+            "bearerToken": agent_bearer_token,
+            "caCertPem": cert_bundle.ca_cert_pem,
+            "agentCertPem": cert_bundle.agent_cert_pem,
+            "agentKeyPem": cert_bundle.agent_key_pem,
+            "certFingerprint": cert_bundle.fingerprint_sha256,
+            "expiresAt": cert_bundle.expires_at,
+            "message": format!("Enrolled node '{node_name}' with signed mTLS certificate")
+        })),
+    )
+        .into_response()
 }

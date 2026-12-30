@@ -3,6 +3,7 @@ mod billing;
 mod db;
 mod embed;
 mod fleet;
+mod fleet_ca;
 mod ops;
 mod portal;
 mod portal_apps;
@@ -10,6 +11,7 @@ mod portal_backups;
 mod portal_parity;
 mod routes;
 mod timeseries;
+mod updater;
 
 use tokio::net::TcpListener;
 use tracing::info;

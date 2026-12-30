@@ -9,25 +9,32 @@ set -euo pipefail
 #   # Install Control Plane (vpaneld + embedded WebUI + official sidecars):
 #   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh
 #
-#   # Install Headless Target VPS Agent (0 KB WebUI, :9443):
+#   # Install Headless Target VPS Agent with 1-Click mTLS Auto-Join (Recommended):
+#   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --join "https://panel.example.com:8443" --join-token "vpj_..."
+#
+#   # Install Standalone Headless Target VPS Agent (0 KB WebUI, :9443):
 #   curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --token "<64-char-token>"
 #
 # Options:
-#   --agent              Install headless vpanel-agent (0 KB WebUI) instead of vpaneld
-#   --version <vX.Y.Z>   Install a specific GitHub Release tag (default: latest)
-#   --token <TOKEN>      Bearer token for --agent mode (auto-generated if omitted)
-#   --bind <ADDR>        Bind address (default: 0.0.0.0:8443 for control, 0.0.0.0:9443 for agent)
-#   --region <LABEL>     Human-readable node region label (default: hostname)
-#   --headless           Run vpaneld Control Plane without serving embedded WebUI
-#   --uninstall          Stop & remove vPanel binaries and systemd service (keeps /var/lib/vpanel)
-#   --purge              Used with --uninstall to also delete /etc/vpanel and /var/lib/vpanel
-#   -h, --help           Show this help message
+#   --agent                 Install headless vpanel-agent (0 KB WebUI) instead of vpaneld
+#   --join <CONTROL_URL>    Auto-enroll this agent with a Control Plane and provision mTLS certs
+#   --join-token <TOKEN>    Single-use 15m join token generated in Control Plane (/servers)
+#   --version <vX.Y.Z>      Install a specific GitHub Release tag (default: latest)
+#   --token <TOKEN>         Bearer token for standalone --agent mode (auto-generated if omitted)
+#   --bind <ADDR>           Bind address (default: 0.0.0.0:8443 for control, 0.0.0.0:9443 for agent)
+#   --region <LABEL>        Human-readable node region label (default: hostname)
+#   --headless              Run vpaneld Control Plane without serving embedded WebUI
+#   --uninstall             Stop & remove vPanel binaries and systemd service (keeps /var/lib/vpanel)
+#   --purge                 Used with --uninstall to also delete /etc/vpanel and /var/lib/vpanel
+#   -h, --help              Show this help message
 # ==============================================================================
 
 REPO="${VPANEL_GITHUB_REPO:-supardi-net/vpanel}"
 MODE="control"
 VERSION="latest"
 AGENT_TOKEN=""
+JOIN_URL=""
+JOIN_TOKEN=""
 BIND_ADDR=""
 REGION=""
 HEADLESS="false"
@@ -37,6 +44,8 @@ PURGE="false"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --agent)      MODE="agent"; shift ;;
+    --join)       JOIN_URL="${2:?Missing value for --join}"; shift 2 ;;
+    --join-token) JOIN_TOKEN="${2:?Missing value for --join-token}"; shift 2 ;;
     --version)    VERSION="${2:?Missing value for --version}"; shift 2 ;;
     --token)      AGENT_TOKEN="${2:?Missing value for --token}"; shift 2 ;;
     --bind)       BIND_ADDR="${2:?Missing value for --bind}"; shift 2 ;;
@@ -101,7 +110,8 @@ do_uninstall() {
         /usr/local/bin/vpanel-plugin-postgres /usr/local/bin/vpanel-plugin-backup \
         /usr/local/bin/vpanel-plugin-mail /usr/local/bin/vpanel-plugin-dns \
         /usr/local/bin/vpanel-plugin-redis /usr/local/bin/vpanel-plugin-fail2ban \
-        /usr/local/bin/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-php
+        /usr/local/bin/vpanel-plugin-mariadb /usr/local/bin/vpanel-plugin-php \
+        /usr/local/bin/vpanel-plugin-uptime /usr/local/bin/vpanel-plugin-git-apps
   if [[ "$PURGE" == "true" ]]; then
     warn "Purging /etc/vpanel and /var/lib/vpanel..."
     rm -rf /etc/vpanel /var/lib/vpanel
@@ -166,8 +176,65 @@ if [[ "$MODE" == "agent" ]]; then
 
   ENV_FILE="/etc/vpanel/vpanel-agent.env"
   GENERATED_TOKEN=""
-  if [[ ! -f "$ENV_FILE" ]]; then
-    AGENT_BIND="${BIND_ADDR:-0.0.0.0:9443}"
+  MTLS_ENROLLED="false"
+  AGENT_BIND="${BIND_ADDR:-0.0.0.0:9443}"
+  AGENT_PORT="${AGENT_BIND##*:}"
+
+  if [[ -n "$JOIN_URL" || -n "$JOIN_TOKEN" ]]; then
+    if [[ -z "$JOIN_URL" || -z "$JOIN_TOKEN" ]]; then
+      err "Both --join <CONTROL_URL> and --join-token <TOKEN> are required for mTLS auto-enrollment."
+    fi
+    command -v python3 >/dev/null 2>&1 || err "python3 is required to parse the mTLS enrollment response."
+    CLEAN_JOIN_URL="${JOIN_URL%/}"
+    AGENT_HOST="$(hostname -f 2>/dev/null || hostname)"
+    AGENT_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
+    log "Auto-enrolling agent '${AGENT_HOST}' (${AGENT_IP}:${AGENT_PORT}) with ${CLEAN_JOIN_URL}..."
+
+    ENROLL_PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"joinToken":sys.argv[1],"hostname":sys.argv[2],"ip":sys.argv[3],"port":int(sys.argv[4]),"region":sys.argv[5]}))' "$JOIN_TOKEN" "$AGENT_HOST" "$AGENT_IP" "$AGENT_PORT" "$NODE_REGION")"
+    ENROLL_JSON="${TMP_DIR}/enroll.json"
+    if ! curl -fsSk -X POST "${CLEAN_JOIN_URL}/api/v1/fleet/enroll" \
+      -H "Content-Type: application/json" \
+      -d "$ENROLL_PAYLOAD" \
+      -o "$ENROLL_JSON"; then
+      err "mTLS auto-enrollment failed against ${CLEAN_JOIN_URL}/api/v1/fleet/enroll (token may be expired or already used)."
+    fi
+
+    mkdir -p /etc/vpanel/certs
+    chmod 700 /etc/vpanel/certs
+    AGENT_TOKEN="$(python3 - "$ENROLL_JSON" <<'PY'
+import json, os, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    d = json.load(f)
+if not d.get("ok"):
+    raise SystemExit(d.get("message", "enrollment rejected"))
+with open("/etc/vpanel/certs/ca.crt", "w", encoding="utf-8") as f:
+    f.write(d["caCertPem"])
+with open("/etc/vpanel/certs/agent.crt", "w", encoding="utf-8") as f:
+    f.write(d["agentCertPem"])
+with open("/etc/vpanel/certs/agent.key", "w", encoding="utf-8") as f:
+    f.write(d["agentKeyPem"])
+os.chmod("/etc/vpanel/certs/ca.crt", 0o644)
+os.chmod("/etc/vpanel/certs/agent.crt", 0o644)
+os.chmod("/etc/vpanel/certs/agent.key", 0o600)
+print(d["bearerToken"])
+PY
+)"
+    cat >"$ENV_FILE" <<EOF
+RUST_LOG=info
+VPANEL_AGENT_ADDR=${AGENT_BIND}
+VPANEL_AGENT_TOKEN=${AGENT_TOKEN}
+VPANEL_REGION=${NODE_REGION}
+VPANEL_FILES_ROOT=/
+VPANEL_DATA_DIR=/var/lib/vpanel/data
+VPANEL_PLUGINS_DIR=/var/lib/vpanel/plugins
+VPANEL_TLS_CERT=/etc/vpanel/certs/agent.crt
+VPANEL_TLS_KEY=/etc/vpanel/certs/agent.key
+VPANEL_TLS_CLIENT_CA=/etc/vpanel/certs/ca.crt
+EOF
+    chmod 600 "$ENV_FILE"
+    MTLS_ENROLLED="true"
+    ok "Provisioned signed mTLS certificates in /etc/vpanel/certs/ and wrote ${ENV_FILE} (mode 0600)."
+  elif [[ ! -f "$ENV_FILE" ]]; then
     if [[ -z "$AGENT_TOKEN" ]]; then
       AGENT_TOKEN="$(gen_secret 32)"
       GENERATED_TOKEN="$AGENT_TOKEN"
@@ -188,7 +255,7 @@ EOF
   fi
 else
   install -m 0755 "${TMP_DIR}/vpaneld" /usr/local/bin/vpaneld
-  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban vpanel-plugin-mariadb vpanel-plugin-php; do
+  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban vpanel-plugin-mariadb vpanel-plugin-php vpanel-plugin-uptime vpanel-plugin-git-apps; do
     if [[ -f "${TMP_DIR}/${sidecar}" ]]; then
       install -m 0755 "${TMP_DIR}/${sidecar}" "/usr/local/bin/${sidecar}"
     fi
@@ -240,14 +307,20 @@ echo ""
 echo "=============================================================================="
 if [[ "$MODE" == "agent" ]]; then
   ok "vPanel Headless Target Agent installed (0 KB WebUI)!"
-  echo "  Endpoint : http://${HOST_IP}:9443"
-  if [[ -n "$GENERATED_TOKEN" ]]; then
-    echo "  Token    : ${GENERATED_TOKEN}"
+  if [[ "${MTLS_ENROLLED:-false}" == "true" ]]; then
+    echo "  Endpoint : https://${HOST_IP}:${AGENT_PORT:-9443} (Native rustls mTLS)"
+    echo "  Certs    : /etc/vpanel/certs/{ca.crt,agent.crt,agent.key}"
+    echo "  Status   : Auto-registered with Control Plane (${JOIN_URL})"
   else
-    echo "  Config   : /etc/vpanel/vpanel-agent.env"
+    echo "  Endpoint : http://${HOST_IP}:${AGENT_PORT:-9443}"
+    if [[ -n "$GENERATED_TOKEN" ]]; then
+      echo "  Token    : ${GENERATED_TOKEN}"
+    else
+      echo "  Config   : /etc/vpanel/vpanel-agent.env"
+    fi
+    echo "  Next     : Register this node in your Control Plane under /servers"
   fi
-  echo "  Next     : Register this node in your Control Plane under /servers"
-  echo "  Security : Restrict port 9443 to your WireGuard/Tailscale/Control Plane IP!"
+  echo "  Security : Restrict port ${AGENT_PORT:-9443} to your WireGuard/Tailscale/Control Plane IP!"
 else
   ok "vPanel Control Plane installed!"
   echo "  Admin UI        : http://${HOST_IP}:8443"

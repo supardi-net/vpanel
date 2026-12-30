@@ -1,5 +1,12 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import {
+		createLiveFleetJoinToken,
+		fetchLiveFleetCa,
+		revokeLiveFleetJoinToken,
+		type FleetCaInfo,
+		type IssuedJoinTokenResponse
+	} from '#lib/api/client';
 	import type { ServerConnectionMode } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -9,9 +16,21 @@
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Check, Copy, Globe, Plus, Server, Trash2 } from '@lucide/svelte';
+	import {
+		Check,
+		Clock,
+		Copy,
+		Globe,
+		KeyRound,
+		Plus,
+		RefreshCw,
+		Server,
+		ShieldCheck,
+		Trash2
+	} from '@lucide/svelte';
 
 	let addOpen = $state(false);
+	let joinOpen = $state(false);
 	let name = $state('');
 	let hostname = $state('');
 	let ipv4 = $state('');
@@ -20,6 +39,95 @@
 	let region = $state('Singapore (sg-sin-1)');
 	let os = $state('Ubuntu 24.04.2 LTS');
 	let connectionMode = $state<ServerConnectionMode>('mtls-agent');
+
+	// Phase 5: Internal Fleet mTLS CA & 1-Click Join Command
+	let caInfo = $state<FleetCaInfo | null>(null);
+	let loadingCa = $state(false);
+	let joinLabel = $state('Edge VPS Node');
+	let joinRegion = $state('Singapore (sg-sin-1)');
+	let joinControlUrl = $state(typeof window !== 'undefined' ? window.location.origin : 'https://panel.example.com:8443');
+	let joinTtlMinutes = $state(15);
+	let issuingJoin = $state(false);
+	let issuedJoin = $state<IssuedJoinTokenResponse | null>(null);
+	let caLoaded = false;
+
+	const isLive = $derived(panelStore.backendMode === 'live' && panelStore.liveApiBase !== null);
+
+	async function loadFleetCa() {
+		if (!isLive || panelStore.liveApiBase === null) return;
+		loadingCa = true;
+		const res = await fetchLiveFleetCa(panelStore.liveApiBase);
+		loadingCa = false;
+		if (res) caInfo = res;
+	}
+
+	async function handleGenerateJoinToken(e: SubmitEvent) {
+		e.preventDefault();
+		issuingJoin = true;
+		try {
+			if (isLive && panelStore.liveApiBase !== null) {
+				const res = await createLiveFleetJoinToken(panelStore.liveApiBase, {
+					label: joinLabel.trim() || 'Edge VPS Node',
+					region: joinRegion.trim() || 'Remote Region',
+					controlUrl: joinControlUrl.trim(),
+					ttlMinutes: Number(joinTtlMinutes) || 15
+				});
+				if (!res.ok) {
+					toastStore.push('Failed generating join token', {
+						description: res.message,
+						tone: 'danger'
+					});
+					return;
+				}
+				issuedJoin = res;
+				await loadFleetCa();
+				toastStore.push('Generated 15m single-use mTLS join command', { tone: 'ok' });
+				return;
+			}
+			const mockTok = `vpj_${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`;
+			const cleanUrl = (joinControlUrl.trim() || 'https://panel.example.com:8443').replace(/\/$/, '');
+			issuedJoin = {
+				ok: true,
+				tokenId: `jt-mock-${Date.now()}`,
+				token: mockTok,
+				label: joinLabel.trim() || 'Edge VPS Node',
+				region: joinRegion.trim() || 'Singapore',
+				controlUrl: cleanUrl,
+				ttlMinutes: Number(joinTtlMinutes) || 15,
+				expiresAt: new Date(Date.now() + (Number(joinTtlMinutes) || 15) * 60_000).toISOString(),
+				installCommand: `curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --region "${joinRegion.trim() || 'Singapore'}" --join "${cleanUrl}" --join-token "${mockTok}"`
+			};
+			toastStore.push('Generated 1-click mTLS join command (offline preview)', { tone: 'ok' });
+		} finally {
+			issuingJoin = false;
+		}
+	}
+
+	async function handleRevokeJoinToken(id: string) {
+		if (!isLive || panelStore.liveApiBase === null) return;
+		const res = await revokeLiveFleetJoinToken(panelStore.liveApiBase, id);
+		toastStore.push(res.ok ? 'Join token revoked' : 'Revoke failed', {
+			description: res.message,
+			tone: res.ok ? 'warn' : 'danger'
+		});
+		await loadFleetCa();
+	}
+
+	async function copyText(val: string, label: string) {
+		try {
+			await navigator.clipboard.writeText(val);
+			toastStore.push(`${label} copied`, { tone: 'ok' });
+		} catch {
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
+		}
+	}
+
+	$effect(() => {
+		if (!caLoaded && isLive) {
+			caLoaded = true;
+			void loadFleetCa();
+		}
+	});
 
 	const agentInstallCmd = $derived(
 		`curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/install.sh | sudo sh -s -- --agent --token "${agentToken.trim() || 'replace-with-64-char-token'}"`
@@ -89,15 +197,67 @@
 			</p>
 		</div>
 
-		<button
-			type="button"
-			class="vp-btn vp-btn-primary shrink-0 self-start sm:self-auto"
-			onclick={() => (addOpen = true)}
-		>
-			<Plus size={15} />
-			{t('servers.addServer')}
-		</button>
+		<div class="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary"
+				onclick={() => {
+					joinOpen = true;
+					if (isLive) void loadFleetCa();
+				}}
+			>
+				<KeyRound size={15} />
+				1-Click Join (mTLS)
+			</button>
+			<button
+				type="button"
+				class="vp-btn vp-btn-primary"
+				onclick={() => (addOpen = true)}
+			>
+				<Plus size={15} />
+				{t('servers.addServer')}
+			</button>
+		</div>
 	</div>
+
+	<!-- Internal Fleet mTLS CA Banner -->
+	<section class="vp-card p-4 flex flex-col justify-between gap-3 md:flex-row md:items-center">
+		<div class="space-y-1 min-w-0">
+			<div class="flex flex-wrap items-center gap-2">
+				<ShieldCheck size={16} style="color: var(--ok);" />
+				<h3 class="text-xs font-semibold">Internal Fleet mTLS Certificate Authority</h3>
+				<Badge tone={caInfo?.ready !== false ? 'ok' : 'warn'} dot>
+					{caInfo?.ready ? 'ECDSA P-256 CA Active' : isLive ? 'Initializing CA' : 'Ready (Preview)'}
+				</Badge>
+				{#if caInfo?.mtlsClientReady}
+					<Badge tone="neutral">Client Identity Armed</Badge>
+				{/if}
+			</div>
+			<p class="truncate font-mono text-[11px]" style="color: var(--text-muted);">
+				{#if caInfo?.fingerprintSha256}
+					SHA-256: {caInfo.fingerprintSha256}
+				{:else}
+					Signs dedicated per-node ECDSA P-256 certificates automatically via POST /api/v1/fleet/enroll.
+				{/if}
+			</p>
+		</div>
+		<div class="flex items-center gap-2 shrink-0">
+			{#if caInfo && caInfo.activeJoinTokens.length > 0}
+				<Badge tone="accent">{caInfo.activeJoinTokens.length} active token(s)</Badge>
+			{/if}
+			<button
+				type="button"
+				class="vp-btn vp-btn-secondary text-xs"
+				onclick={() => {
+					joinOpen = true;
+					if (isLive) void loadFleetCa();
+				}}
+			>
+				<KeyRound size={13} />
+				Generate 15m Join Command
+			</button>
+		</div>
+	</section>
 
 	<!-- Fleet Summary Stats -->
 	<section class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -444,6 +604,153 @@
 		<button type="submit" form="add-server-form" class="vp-btn vp-btn-primary">
 			<Plus size={14} />
 			{t('servers.connectBtn')}
+		</button>
+	{/snippet}
+</Modal>
+
+<!-- 1-Click Fleet Join & mTLS Auto-Provisioning Modal -->
+<Modal
+	open={joinOpen}
+	title="1-Click Fleet Join (mTLS Auto-Enroll)"
+	subtitle="Generate a single-use short-lived token (TTL 15m) that automatically installs vpanel-agent, signs an ECDSA P-256 mTLS certificate with this Control Plane's Internal CA, and registers the node."
+	size="lg"
+	onclose={() => (joinOpen = false)}
+>
+	<div class="space-y-4">
+		<form id="fleet-join-form" class="space-y-3" onsubmit={handleGenerateJoinToken}>
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Node Label</span>
+					<input
+						type="text"
+						required
+						placeholder="SG Production Node 02"
+						class="vp-input w-full"
+						bind:value={joinLabel}
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Region</span>
+					<input
+						type="text"
+						required
+						placeholder="Singapore (sg-sin-1)"
+						class="vp-input w-full"
+						bind:value={joinRegion}
+					/>
+				</label>
+			</div>
+
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				<label class="block space-y-1 text-xs font-medium sm:col-span-2">
+					<span>Reachable Control Plane URL</span>
+					<input
+						type="url"
+						required
+						placeholder="https://panel.yourdomain.com:8443"
+						class="vp-input w-full font-mono text-xs"
+						bind:value={joinControlUrl}
+					/>
+				</label>
+				<label class="block space-y-1 text-xs font-medium">
+					<span>Token TTL</span>
+					<select class="vp-input w-full text-xs" bind:value={joinTtlMinutes}>
+						<option value={10}>10 minutes</option>
+						<option value={15}>15 minutes (Recommended)</option>
+						<option value={30}>30 minutes</option>
+						<option value={60}>60 minutes</option>
+					</select>
+				</label>
+			</div>
+
+			<div class="flex justify-end">
+				<button type="submit" class="vp-btn vp-btn-primary text-xs" disabled={issuingJoin}>
+					<KeyRound size={13} />
+					{issuingJoin ? 'Signing Token…' : 'Generate 1-Line Join Command'}
+				</button>
+			</div>
+		</form>
+
+		{#if issuedJoin?.installCommand}
+			<div
+				class="rounded-xl border p-3.5 space-y-2.5"
+				style="border-color: color-mix(in oklab, var(--ok) 45%, var(--border-subtle)); background: var(--ok-soft);"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+					<span class="inline-flex items-center gap-1.5 font-semibold">
+						<ShieldCheck size={14} style="color: var(--ok);" />
+						Single-Use mTLS Join Command Ready
+					</span>
+					<span class="inline-flex items-center gap-1 font-mono text-[11px]" style="color: var(--text-secondary);">
+						<Clock size={12} />
+						TTL {issuedJoin.ttlMinutes ?? 15}m
+					</span>
+				</div>
+				<div
+					class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 font-mono text-[11px]"
+					style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+				>
+					<code class="overflow-x-auto whitespace-nowrap">{issuedJoin.installCommand}</code>
+					<button
+						type="button"
+						class="shrink-0 rounded p-1 text-zinc-400 hover:text-zinc-100"
+						aria-label="Copy 1-click join command"
+						onclick={() => void copyText(issuedJoin?.installCommand ?? '', '1-Click Join command')}
+					>
+						<Copy size={14} />
+					</button>
+				</div>
+				<p class="text-[11px]" style="color: var(--text-secondary);">
+					Run this command on any Ubuntu 22.04/24.04 or Debian 12 VPS. Token is invalidated immediately upon enrollment.
+				</p>
+			</div>
+		{/if}
+
+		{#if caInfo && caInfo.activeJoinTokens.length > 0}
+			<div class="space-y-2 pt-1">
+				<div class="flex items-center justify-between">
+					<span class="text-xs font-semibold">Unused Active Join Tokens ({caInfo.activeJoinTokens.length})</span>
+					<button
+						type="button"
+						class="vp-btn vp-btn-ghost px-2 py-1 text-[11px]"
+						disabled={loadingCa}
+						onclick={() => void loadFleetCa()}
+					>
+						<RefreshCw size={12} class={loadingCa ? 'animate-spin' : ''} />
+						Refresh
+					</button>
+				</div>
+				<div class="space-y-1.5">
+					{#each caInfo.activeJoinTokens as tok (tok.id)}
+						<div
+							class="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+							style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+						>
+							<div class="min-w-0">
+								<p class="font-semibold truncate">{tok.label} <span class="font-normal" style="color: var(--text-muted);">· {tok.region}</span></p>
+								<p class="font-mono text-[10px]" style="color: var(--text-muted);">
+									{tok.id} · expires {tok.expiresAt}
+								</p>
+							</div>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5 shrink-0"
+								style="color: var(--danger);"
+								aria-label={`Revoke ${tok.id}`}
+								onclick={() => void handleRevokeJoinToken(tok.id)}
+							>
+								<Trash2 size={13} />
+							</button>
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+	</div>
+
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (joinOpen = false)}>
+			Close
 		</button>
 	{/snippet}
 </Modal>

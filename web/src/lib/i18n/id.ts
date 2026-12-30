@@ -296,6 +296,7 @@ export const id: Record<TranslationKey, string> = {
 	'settings.tabPlugins': 'Registry Plugin',
 	'settings.tabNotifications': 'Notifikasi & Alert',
 	'settings.tabWebhooks': 'Deploy Webhooks (CI/CD)',
+	'settings.tabUpdates': 'Pembaruan Sistem',
 	'settings.tabAdvanced': 'Lanjutan',
 	'settings.languageTitle': 'Bahasa (i18n)',
 	'settings.languageDesc': 'Bahasa Inggris adalah bahasa default utama. Ubah bahasa kapan saja.',

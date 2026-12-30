@@ -98,6 +98,7 @@ fn is_rate_limited_auth_path(method: &Method, path: &str) -> bool {
             | "/api/portal/v1/auth/forgot"
             | "/api/webmail/auth/login"
             | "/api/webmail/auth/recover"
+            | "/api/v1/fleet/enroll"
     ) || path.starts_with("/api/v1/billing/")
 }
 
@@ -268,7 +269,9 @@ pub async fn origin_guard_and_cors_middleware(req: Request, next: Next) -> Respo
         *req.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    let is_machine_webhook = path.starts_with("/api/v1/webhooks/inbound/");
+    let is_machine_webhook = path.starts_with("/api/v1/webhooks/inbound/")
+        || path.starts_with("/api/v1/webhooks/git-apps/")
+        || path == "/api/v1/fleet/enroll";
     let has_machine_auth = req.headers().contains_key(header::AUTHORIZATION)
         || req.headers().contains_key("x-vpanel-billing-key");
     let has_session_cookie = req

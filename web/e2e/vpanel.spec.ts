@@ -706,6 +706,17 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.locator('dialog[open]').getByRole('button', { name: /^Done$/i }).click();
 
 		// Return to Admin dashboard before step 5 Admin Sign Out test
+		await page.goto('/servers');
+		await expect(page.getByText('Internal Fleet mTLS Certificate Authority')).toBeVisible();
+		await page.getByRole('button', { name: /1-Click Join \(mTLS\)/i }).click();
+		await page.locator('dialog[open]').getByRole('button', { name: /Generate 1-Line Join Command/i }).click();
+		await expect(page.locator('dialog[open]')).toContainText('--join-token');
+		await page.locator('dialog[open]').getByRole('button', { name: /^Close$/i }).click();
+
+		await page.goto('/settings/updates');
+		await expect(page.getByText('Panel Self-Update Engine')).toBeVisible();
+		await page.getByRole('button', { name: /Check for Updates/i }).click();
+
 		await page.goto('/');
 
 		// 5. Admin Username Menu -> Sign Out Confirmation Modal -> /login -> Customer Hosting Login -> Isolated Portal -> Customer Menu Sign Out Confirmation

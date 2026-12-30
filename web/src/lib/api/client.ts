@@ -8363,3 +8363,258 @@ export async function issueLivePortalDomainSsl(
 		return { ok: false, message: 'Could not reach Customer Portal SSL API' };
 	}
 }
+
+// ---------- Phase 5: Multi-Node Fleet 1-Click Join & Internal mTLS CA ----------
+
+export interface FleetJoinTokenView {
+	id: string;
+	label: string;
+	region: string;
+	controlUrl: string;
+	createdAt: string;
+	expiresAt: string;
+	consumed: boolean;
+	consumedBy?: string | null;
+}
+
+export interface FleetCaInfo {
+	ready: boolean;
+	subject: string;
+	fingerprintSha256: string;
+	expiresAt: string;
+	mtlsClientReady: boolean;
+	caCertPem: string;
+	caCertPath: string;
+	activeJoinTokens: FleetJoinTokenView[];
+}
+
+export interface IssuedJoinTokenResponse {
+	ok: boolean;
+	tokenId?: string;
+	token?: string;
+	label?: string;
+	region?: string;
+	controlUrl?: string;
+	ttlMinutes?: number;
+	expiresAt?: string;
+	installCommand?: string;
+	message?: string;
+}
+
+export async function fetchLiveFleetCa(base: string): Promise<FleetCaInfo | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/ca`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as FleetCaInfo;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveFleetJoinToken(
+	base: string,
+	payload: { label?: string; region?: string; controlUrl?: string; ttlMinutes?: number }
+): Promise<IssuedJoinTokenResponse> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/join-tokens`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<IssuedJoinTokenResponse>;
+		if (!res.ok || data.ok === false) {
+			return {
+				ok: false,
+				message: data.message ?? `Failed generating join token (HTTP ${res.status})`
+			};
+		}
+		return { ok: true, ...data };
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld Fleet CA API' };
+	}
+}
+
+export async function revokeLiveFleetJoinToken(
+	base: string,
+	id: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/join-tokens/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Join token revoked' : `Revoke failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld Fleet CA API' };
+	}
+}
+
+// ---------- Phase 5: Panel Self-Update Engine (Verified SHA-256 + Atomic Rollback) ----------
+
+export interface SystemUpdateHistoryEntry {
+	id: string;
+	timestamp: string;
+	action: 'check' | 'dry-run' | 'apply' | 'rollback' | string;
+	fromVersion: string;
+	toVersion: string;
+	sha256Prefix: string;
+	status: 'ok' | 'failed' | 'rolled-back' | string;
+	message: string;
+}
+
+export interface SystemUpdateStatus {
+	ok: boolean;
+	currentVersion: string;
+	targetBinary: string;
+	arch: string;
+	binaryPath: string;
+	systemdAvailable: boolean;
+	repo: string;
+	channel: 'stable' | 'prerelease' | string;
+	autoCheckEnabled: boolean;
+	lastCheckedAt?: string | null;
+	latestVersion?: string | null;
+	updateAvailable: boolean;
+	releaseNotes?: string | null;
+	releaseUrl?: string | null;
+	publishedAt?: string | null;
+	downloadUrl?: string | null;
+	checksumUrl?: string | null;
+	backupAvailable: boolean;
+	backupVersion?: string | null;
+	history: SystemUpdateHistoryEntry[];
+}
+
+export async function fetchLiveSystemUpdateStatus(
+	base: string
+): Promise<SystemUpdateStatus | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/panel-updates/status`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SystemUpdateStatus;
+	} catch {
+		return null;
+	}
+}
+
+export async function checkLiveSystemUpdates(
+	base: string,
+	channel?: 'stable' | 'prerelease'
+): Promise<{ ok: boolean; message: string; status?: SystemUpdateStatus }> {
+	try {
+		const res = await fetch(`${base}/api/v1/panel-updates/check`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(channel ? { channel } : {})
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			message?: string;
+			status?: SystemUpdateStatus;
+		};
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Checked for updates' : `Update check failed (HTTP ${res.status})`),
+			status: data.status
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld updater API' };
+	}
+}
+
+export async function applyLiveSystemUpdate(
+	base: string,
+	payload: {
+		targetVersion?: string;
+		downloadUrl?: string;
+		checksumUrl?: string;
+		expectedSha256?: string;
+		dryRun?: boolean;
+	}
+): Promise<{
+	ok: boolean;
+	message: string;
+	dryRun?: boolean;
+	verifiedSha256?: string;
+	status?: SystemUpdateStatus;
+}> {
+	try {
+		const res = await fetch(`${base}/api/v1/panel-updates/apply`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			message?: string;
+			dryRun?: boolean;
+			verifiedSha256?: string;
+			status?: SystemUpdateStatus;
+		};
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Update applied' : `Update failed (HTTP ${res.status})`),
+			dryRun: data.dryRun,
+			verifiedSha256: data.verifiedSha256,
+			status: data.status
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld updater API' };
+	}
+}
+
+export async function rollbackLiveSystemUpdate(
+	base: string
+): Promise<{ ok: boolean; message: string; status?: SystemUpdateStatus }> {
+	try {
+		const res = await fetch(`${base}/api/v1/panel-updates/rollback`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			message?: string;
+			status?: SystemUpdateStatus;
+		};
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Rolled back binary' : `Rollback failed (HTTP ${res.status})`),
+			status: data.status
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld updater API' };
+	}
+}
+
+export async function updateLiveSystemUpdateConfig(
+	base: string,
+	patch: { channel?: 'stable' | 'prerelease'; autoCheckEnabled?: boolean; repo?: string }
+): Promise<SystemUpdateStatus | null> {
+	try {
+		const res = await fetch(`${base}/api/v1/panel-updates/config`, {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(patch)
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as SystemUpdateStatus;
+	} catch {
+		return null;
+	}
+}
