@@ -5,6 +5,7 @@
 		Archive,
 		Box,
 		Database,
+		GitBranch,
 		Globe,
 		Layers,
 		Mail,
@@ -43,6 +44,8 @@
 	<Users {size} class={className} />
 {:else if icon === 'activity'}
 	<Activity {size} class={className} />
+{:else if icon === 'git-branch'}
+	<GitBranch {size} class={className} />
 {:else}
 	<ShieldAlert {size} class={className} />
 {/if}

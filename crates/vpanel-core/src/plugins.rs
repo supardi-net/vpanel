@@ -1210,6 +1210,7 @@ fn locate_sidecar_binary(plugin_id: &str) -> Option<PathBuf> {
         "mariadb-db" => "vpanel-plugin-mariadb",
         "php-wordpress" => "vpanel-plugin-php",
         "uptime-monitor" => "vpanel-plugin-uptime",
+        "git-apps" => "vpanel-plugin-git-apps",
         _ => return None,
     };
 
@@ -1367,7 +1368,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
             arr.copy_from_slice(&key_bytes);
             let signing_key = SigningKey::from_bytes(&arr);
             if let Ok(index) = serde_json::from_str::<RegistryIndex>(&index_raw) {
-                if index.plugins.iter().any(|p| p.id == "uptime-monitor") {
+                if index.plugins.iter().any(|p| p.id == "git-apps") {
                     return (signing_key.verifying_key(), index);
                 }
             }
@@ -1527,6 +1528,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
         ("redis-cache", "Redis In-Memory Cache", "database", "zap", "Redis 7 ACL users, localhost binding & memory eviction policies.", "1.2.0", 6.8, 18.0, 28, vec![6379], vec!["redis-server"]),
         ("fail2ban-shield", "Fail2Ban Intrusion Shield", "security", "shield-alert", "Automated IP banning jails for SSH, Nginx & Mail with allowlist.", "1.1.0", 5.4, 14.0, 26, vec![], vec!["fail2ban"]),
         ("uptime-monitor", "Uptime & Endpoint Monitor", "network", "activity", "Uptime Kuma-lite HTTP/HTTPS & TCP monitor for any external or internal endpoint with alerts.", "1.0.0", 4.8, 12.0, 24, vec![], vec![]),
+        ("git-apps", "Git Deploy & App Manager", "web", "git-branch", "Zero-Dockerfile Git deploy for Node.js, Next.js, SvelteKit, Python & Go with .env, systemd, Nginx SSL & push webhooks.", "1.0.0", 5.6, 15.0, 32, vec![80, 443], vec!["git"]),
     ];
 
     for (id, name, cat, icon, desc, ver, dl, inst, ui_kb, ports, pkgs) in singles {
@@ -1647,9 +1649,9 @@ mod tests {
         let dir = temp_plugins_dir("lifecycle");
         let engine = PluginEngine::init(dir.clone());
 
-        // 1. Seeded catalog lists 12 official signed plugins
+        // 1. Seeded catalog lists 13 official signed plugins
         let list = engine.list_plugins();
-        assert_eq!(list.len(), 12);
+        assert_eq!(list.len(), 13);
 
         // 2. Install mail-suite (default v1.4.2) with Ed25519 + SHA-256 verification
         let installed = engine.install_plugin("mail-suite", None).unwrap();

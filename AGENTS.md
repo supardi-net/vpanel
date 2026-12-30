@@ -25,6 +25,7 @@ vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit S
   - `crates/vpanel-plugin-mariadb` — Plugin sidecar resmi #9 (`mariadb`/`mariadb-dump`, least-privilege grants, InnoDB tuning & system schema/root guard).
   - `crates/vpanel-plugin-php` — Plugin sidecar resmi #10 (Multi-version PHP-FPM, Nginx FastCGI vhost, WordPress hardening, staging clone/push & OPcache flush).
   - `crates/vpanel-plugin-uptime` — Plugin sidecar resmi #11 (Uptime Kuma-lite HTTP/HTTPS & TCP monitor untuk endpoint eksternal/internal apa pun, heartbeat timeline, 24h/7d/30d uptime %, latency chart & alert Telegram/Discord/Slack/Webhook).
+  - `crates/vpanel-plugin-git-apps` — Plugin sidecar resmi #12 (Git Deploy & App Manager tanpa Dockerfile untuk Node.js/Next.js/SvelteKit/Python/Go/Static via Ed25519 SSH deploy key, editor `.env` `0600`, systemd + Nginx TLS 1.3 reverse proxy, & auto-redeploy HMAC-SHA256 webhook).
 - `docs/` — Dokumentasi arsitektur (`ARCHITECTURE.md`), roadmap (`PLAN.md`), dan spesifikasi plugin (`PLUGIN_SPEC.md`).
 - `CHANGELOG.md` — Selalu perbarui bagian `[Unreleased]` atau versi rilis saat menambah/mengubah fitur signifikan.
 

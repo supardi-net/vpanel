@@ -170,6 +170,10 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/files/download", get(files_download_handler))
         .route("/api/v1/files/compress", post(files_compress_handler))
         .route("/api/v1/files/extract", post(files_extract_handler))
+        .route("/api/v1/files/rename", post(files_rename_handler))
+        .route("/api/v1/files/copy", post(files_copy_handler))
+        .route("/api/v1/files/bulk-delete", post(files_bulk_delete_handler))
+        .route("/api/v1/files/bulk-compress", post(files_bulk_compress_handler))
         .route("/api/v1/files/search", get(files_search_handler))
         .route("/api/v1/files/disk-usage", get(files_disk_usage_handler))
         // SFTP Chroot & FTPS Accounts
@@ -596,6 +600,26 @@ struct PathActionRequest {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FromToPathRequest {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkDeleteRequest {
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkCompressRequest {
+    paths: Vec<String>,
+    archive_name: String,
+}
+
+#[derive(Deserialize)]
 struct FileSearchQuery {
     path: Option<String>,
     q: Option<String>,
@@ -704,6 +728,89 @@ async fn files_extract_handler(
     state.authorize(&headers)?;
     match state.safe_fs.extract_archive(&body.path) {
         Ok(message) => Ok(Json(ApiMessage { ok: true, message }).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_rename_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<FromToPathRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.rename_or_move(&body.from, &body.to) {
+        Ok(entry) => Ok(Json::<FileEntry>(entry).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_copy_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<FromToPathRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.copy_entry(&body.from, &body.to) {
+        Ok(entry) => Ok((StatusCode::CREATED, Json::<FileEntry>(entry)).into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_bulk_delete_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<BulkDeleteRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state.safe_fs.bulk_delete(&body.paths) {
+        Ok(count) => Ok(Json(ApiMessage {
+            ok: true,
+            message: format!("Deleted {count} selected item(s)"),
+        })
+        .into_response()),
+        Err(msg) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: msg,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+async fn files_bulk_compress_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    Json(body): Json<BulkCompressRequest>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    match state
+        .safe_fs
+        .bulk_compress_tar_gz(&body.paths, &body.archive_name)
+    {
+        Ok(entry) => Ok((StatusCode::CREATED, Json::<FileEntry>(entry)).into_response()),
         Err(msg) => Ok((
             StatusCode::BAD_REQUEST,
             Json(ApiMessage {

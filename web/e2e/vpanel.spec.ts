@@ -60,7 +60,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		// Switch to All-In-One Showcase node and verify all 11 plugins appear in Sidebar
 		await page.getByLabel('Active server').selectOption('srv-full-04');
 		await expect(page.locator('header')).toContainText('allinone-jkt-04.vpanel.dev');
-		await expect(page.locator('aside')).toContainText('Active Plugins (12)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (13)');
 
 		// Switch via sidebar server switcher to Singapore node (has Mail Server & DNS active)
 		await page.getByLabel('Active server').selectOption('srv-sgp-02');
@@ -272,7 +272,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		// Switch to All-In-One Showcase node where Nginx, PostgreSQL, and Docker are active
 		await page.getByLabel('Active server').selectOption('srv-full-04');
-		await expect(page.locator('aside')).toContainText('Active Plugins (12)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (13)');
 
 		// 1. Nginx & Auto-SSL
 		await page.goto('/plugins/nginx-proxy');
@@ -331,7 +331,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 
 		// Switch to All-In-One Showcase node where all 11 plugins are active
 		await page.getByLabel('Active server').selectOption('srv-full-04');
-		await expect(page.locator('aside')).toContainText('Active Plugins (12)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (13)');
 
 		// 1. PowerDNS Authoritative: add zone -> auto drill-down -> add A record -> check DNSSEC
 		await page.goto('/plugins/powerdns');
@@ -606,7 +606,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await page.reload();
 
 		await page.getByLabel('Active server').selectOption('srv-full-04');
-		await expect(page.locator('aside')).toContainText('Active Plugins (12)');
+		await expect(page.locator('aside')).toContainText('Active Plugins (13)');
 
 		// 1. MariaDB / MySQL Studio + Adminer SSO
 		await page.goto('/plugins/mariadb-db');

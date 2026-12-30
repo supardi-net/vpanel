@@ -1118,6 +1118,60 @@ export const INITIAL_PLUGINS: PluginManifest[] = [
 		}
 	},
 	{
+		id: 'git-apps',
+		name: 'Git Deploy & App Manager',
+		shortName: 'Git Apps',
+		tagline: 'Zero-Dockerfile Git deploy for Node.js, Next.js, SvelteKit, Python & Go.',
+		description:
+			'Clone public or private GitHub/GitLab repositories via Ed25519 SSH deploy keys, manage chmod 0600 .env secrets, run builds with live deploy logs, auto-configure systemd + Nginx reverse proxy SSL, and auto-redeploy on every git push via HMAC-SHA256 webhooks.',
+		version: '1.0.0',
+		latestVersion: '1.0.0',
+		author: 'vPanel Official',
+		verified: true,
+		category: 'web',
+		icon: 'git-branch',
+		downloadSizeMb: 5.6,
+		installedSizeMb: 15.0,
+		memoryFootprintMb: 18,
+		status: 'available',
+		enabled: false,
+		progress: 0,
+		permissions: {
+			filesystem: ['/etc/nginx/conf.d', '/etc/systemd/system', '/srv/vpanel-sandbox/sites/git-apps'],
+			systemdUnits: ['git-apps.service'],
+			networkPorts: [80, 443],
+			osPackages: ['git'],
+			requireRootHelper: true
+		},
+		widget: {
+			title: 'Git Deploy & Apps',
+			primaryValue: '2 Apps',
+			primaryLabel: 'Running via systemd',
+			secondaryValue: 'Auto-Deploy',
+			secondaryLabel: 'HMAC-SHA256 push hook',
+			status: 'healthy'
+		},
+		workspace: {
+			summaryStats: [
+				{ label: 'Managed Apps', value: '2', hint: 'Node.js, Python, Go, Static' },
+				{ label: 'Auto-Deploy', value: 'HMAC-SHA256', hint: 'GitHub & GitLab push' },
+				{ label: 'SSH Deploy Key', value: 'Ed25519', hint: 'Private repo access' },
+				{ label: 'Reverse Proxy', value: 'Nginx TLS 1.3', hint: 'Auto vhost + ACME' }
+			],
+			resourceTitle: 'Deployed Git Applications',
+			addLabel: 'Deploy Git App',
+			addPlaceholder: 'https://github.com/org/repo.git',
+			addFieldKey: 'repoUrl',
+			columns: [
+				{ key: 'name', label: 'Application' },
+				{ key: 'runtime', label: 'Runtime' },
+				{ key: 'domain', label: 'Domain', mono: true }
+			],
+			rows: [],
+			quickConfig: []
+		}
+	},
+	{
 		id: 'mariadb-db',
 		name: 'MariaDB / MySQL Studio',
 		shortName: 'MariaDB',

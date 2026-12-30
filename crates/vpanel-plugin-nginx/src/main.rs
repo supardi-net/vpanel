@@ -945,6 +945,13 @@ fn discover_external_plugin_vhosts(
             .filter(|d| !d.is_empty())
         {
             (d, "hosting-tenants")
+        } else if let Some(d) = name
+            .strip_prefix("vpanel-app-")
+            .and_then(|s| s.strip_suffix(".conf"))
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
+            (d, "git-apps")
         } else {
             continue;
         };
@@ -974,6 +981,8 @@ fn discover_external_plugin_vhosts(
         };
         let id_prefix = if managed_by == "php-wordpress" {
             "php-vhost"
+        } else if managed_by == "git-apps" {
+            "git-app-vhost"
         } else {
             "tenant-vhost"
         };

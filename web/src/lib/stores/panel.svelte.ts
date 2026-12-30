@@ -332,7 +332,8 @@ const LIVE_SIDECAR_PLUGIN_IDS = new Set([
 	'fail2ban-shield',
 	'mariadb-db',
 	'php-wordpress',
-	'uptime-monitor'
+	'uptime-monitor',
+	'git-apps'
 ]);
 
 const SECTION_CACHE_TTL_MS = 30_000;

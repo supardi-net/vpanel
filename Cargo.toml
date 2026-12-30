@@ -15,6 +15,7 @@ members = [
     "crates/vpanel-plugin-mariadb",
     "crates/vpanel-plugin-php",
     "crates/vpanel-plugin-uptime",
+    "crates/vpanel-plugin-git-apps",
 ]
 
 [workspace.package]

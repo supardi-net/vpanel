@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import {
+		bulkCompressLiveFiles,
+		bulkDeleteLiveFiles,
 		chmodLive,
 		compressLiveFile,
+		copyLiveFile,
 		deleteLiveFile,
 		extractLiveArchive,
 		fetchLiveDiskUsage,
@@ -10,6 +13,7 @@
 		liveFileDownloadUrl,
 		mkdirLive,
 		readLiveFile,
+		renameLiveFile,
 		searchLiveFiles,
 		uploadLiveFileBase64,
 		writeLiveFile,
@@ -28,14 +32,17 @@
 		ArrowUp,
 		ChevronRight,
 		Copy,
+		CopyPlus,
 		Download,
 		FileCode2,
 		FilePlus2,
 		Folder,
+		FolderInput,
 		FolderOutput,
 		FolderPlus,
 		HardDrive,
 		Lock,
+		Pencil,
 		Plus,
 		RefreshCw,
 		Save,
@@ -62,6 +69,13 @@
 	let diskUsagePath = $state('');
 	let diskUsageLoading = $state(false);
 	let diskUsageData = $state<LiveDiskUsageResponse | null>(null);
+
+	// Multi-select & Rename / Move / Copy state
+	let selectedPaths = $state<string[]>([]);
+	let bulkBusy = $state(false);
+	let pathOpMode = $state<'rename' | 'move' | 'copy' | 'bulk-compress' | null>(null);
+	let pathOpEntry = $state<FileEntry | null>(null);
+	let pathOpTarget = $state('');
 	let editingFile = $state<FileEntry | null>(null);
 	let editorBuffer = $state('');
 	let chmodEntry = $state<FileEntry | null>(null);
@@ -97,6 +111,7 @@
 			liveRoot = res.root;
 			currentPath = res.path;
 			liveEntries = res.entries;
+			selectedPaths = [];
 		}
 	}
 
@@ -568,6 +583,158 @@
 		editingFile = null;
 	}
 
+	function isSelected(path: string): boolean {
+		return selectedPaths.includes(path);
+	}
+
+	function toggleSelect(path: string) {
+		if (selectedPaths.includes(path)) {
+			selectedPaths = selectedPaths.filter((p) => p !== path);
+		} else {
+			selectedPaths = [...selectedPaths, path];
+		}
+	}
+
+	function toggleSelectAll() {
+		if (entries.length > 0 && selectedPaths.length === entries.length) {
+			selectedPaths = [];
+		} else {
+			selectedPaths = entries.map((e) => e.path);
+		}
+	}
+
+	function openPathOp(mode: 'rename' | 'move' | 'copy', entry: FileEntry) {
+		pathOpMode = mode;
+		pathOpEntry = entry;
+		if (mode === 'rename') {
+			pathOpTarget = entry.name;
+		} else if (mode === 'copy') {
+			const extIdx = entry.name.lastIndexOf('.');
+			const copyName =
+				entry.type === 'file' && extIdx > 0
+					? `${entry.name.slice(0, extIdx)}-copy${entry.name.slice(extIdx)}`
+					: `${entry.name}-copy`;
+			pathOpTarget = `${currentPath.replace(/\/$/, '')}/${copyName}`;
+		} else {
+			pathOpTarget = entry.path;
+		}
+	}
+
+	function openBulkCompress() {
+		pathOpMode = 'bulk-compress';
+		pathOpEntry = null;
+		pathOpTarget = `archive-${new Date().toISOString().slice(0, 10)}`;
+	}
+
+	async function handlePathOpSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		if (!pathOpMode || !pathOpTarget.trim()) return;
+		const targetVal = pathOpTarget.trim();
+
+		if (pathOpMode === 'bulk-compress') {
+			if (selectedPaths.length === 0) return;
+			if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+				bulkBusy = true;
+				const res = await bulkCompressLiveFiles(
+					panelStore.liveApiBase,
+					selectedPaths,
+					targetVal,
+					panelStore.liveNodeId()
+				);
+				bulkBusy = false;
+				if (!res.ok) {
+					toastStore.push('Bulk compress failed', { description: res.message, tone: 'danger' });
+					return;
+				}
+				toastStore.push(`Created ${res.entry.name}`, {
+					description: `${selectedPaths.length} items compressed`,
+					tone: 'ok'
+				});
+				selectedPaths = [];
+				pathOpMode = null;
+				await loadLiveDir(currentPath);
+				return;
+			}
+			const cleanArc = targetVal.endsWith('.tar.gz') ? targetVal : `${targetVal}.tar.gz`;
+			panelStore.createFileOrDir(currentPath, cleanArc, 'file', '[bulk compressed archive]');
+			selectedPaths = [];
+			pathOpMode = null;
+			return;
+		}
+
+		if (!pathOpEntry) return;
+		const destPath =
+			pathOpMode === 'rename'
+				? `${pathOpEntry.parent.replace(/\/$/, '')}/${targetVal.replace(/^\/+/, '')}`
+				: targetVal;
+
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			busyPath = pathOpEntry.path;
+			const res =
+				pathOpMode === 'copy'
+					? await copyLiveFile(panelStore.liveApiBase, pathOpEntry.path, destPath, panelStore.liveNodeId())
+					: await renameLiveFile(panelStore.liveApiBase, pathOpEntry.path, destPath, panelStore.liveNodeId());
+			busyPath = null;
+			if (!res.ok) {
+				toastStore.push('Operation failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(
+				pathOpMode === 'copy' ? 'Copied entry' : pathOpMode === 'rename' ? 'Renamed entry' : 'Moved entry',
+				{ description: res.entry.path, tone: 'ok' }
+			);
+			pathOpMode = null;
+			pathOpEntry = null;
+			await loadLiveDir(currentPath);
+			return;
+		}
+
+		// Mock mode fallback
+		const baseName = destPath.split('/').filter(Boolean).pop() ?? targetVal;
+		const parentDir = destPath.slice(0, destPath.lastIndexOf('/')) || '/';
+		panelStore.createFileOrDir(parentDir, baseName, pathOpEntry.type, pathOpEntry.content ?? '');
+		if (pathOpMode !== 'copy') {
+			panelStore.deleteFile(pathOpEntry.path);
+		}
+		pathOpMode = null;
+		pathOpEntry = null;
+	}
+
+	async function handleBulkDelete() {
+		if (selectedPaths.length === 0) return;
+		const ok = await confirmStore.ask({
+			title: `Delete ${selectedPaths.length} Selected Item(s)?`,
+			description: 'Permanently removes all selected files and directories from disk.',
+			target: `${selectedPaths.length} item(s) in ${currentPath}`,
+			consequence: 'This bulk deletion cannot be undone.',
+			confirmLabel: 'Hold to Delete Selected',
+			mode: 'hold'
+		});
+		if (!ok) return;
+
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			bulkBusy = true;
+			const res = await bulkDeleteLiveFiles(
+				panelStore.liveApiBase,
+				selectedPaths,
+				panelStore.liveNodeId()
+			);
+			bulkBusy = false;
+			if (!res.ok) {
+				toastStore.push('Bulk delete failed', { description: res.message, tone: 'danger' });
+				return;
+			}
+			toastStore.push(res.message, { tone: 'info' });
+			selectedPaths = [];
+			await loadLiveDir(currentPath);
+			return;
+		}
+		for (const p of selectedPaths) {
+			panelStore.deleteFile(p);
+		}
+		selectedPaths = [];
+	}
+
 	async function handleDeleteEntry(entry: FileEntry) {
 		const isDir = entry.type === 'dir';
 		const ok = await confirmStore.ask({
@@ -790,12 +957,62 @@
 		</form>
 	</div>
 
+	<!-- Bulk Selection Action Bar -->
+	{#if selectedPaths.length > 0}
+		<div
+			class="vp-card flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
+			style="border-color: var(--accent); background: var(--accent-soft);"
+		>
+			<span class="font-medium">
+				<strong>{selectedPaths.length}</strong> item(s) selected
+			</span>
+			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+					disabled={bulkBusy}
+					onclick={openBulkCompress}
+				>
+					<Archive size={12} />
+					Compress (.tar.gz)
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+					style="color: var(--danger);"
+					disabled={bulkBusy}
+					onclick={() => void handleBulkDelete()}
+				>
+					<Trash2 size={12} />
+					Delete Selected
+				</button>
+				<button
+					type="button"
+					class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+					onclick={() => (selectedPaths = [])}
+				>
+					<X size={12} />
+					Clear
+				</button>
+			</div>
+		</div>
+	{/if}
+
 	<!-- Files Table -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 	<div tabindex="0" role="region" aria-label={t('files.title')} class="vp-table-wrapper">
 		<table class="vp-table">
 			<thead>
 				<tr>
+					<th class="w-9">
+						<input
+							type="checkbox"
+							aria-label="Select all entries"
+							class="size-3.5 accent-indigo-500"
+							checked={entries.length > 0 && selectedPaths.length === entries.length}
+							onchange={toggleSelectAll}
+						/>
+					</th>
 					<th>{t('files.colName')}</th>
 					<th>{t('files.colPermissions')}</th>
 					<th>{t('files.colOwner')}</th>
@@ -808,6 +1025,7 @@
 				{#if liveLoading && entries.length === 0}
 					{#each [1, 2, 3, 4, 5] as row (row)}
 						<tr aria-hidden="true">
+							<td><Skeleton class="size-4 rounded" /></td>
 							<th scope="row">
 								<div class="flex items-center gap-2.5">
 									<Skeleton class="size-4 rounded" />
@@ -828,13 +1046,22 @@
 					{/each}
 				{:else if entries.length === 0}
 					<tr>
-						<td colspan="6" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+						<td colspan="7" class="py-10 text-center text-xs" style="color: var(--text-muted);">
 							{t('files.emptyDir')}
 						</td>
 					</tr>
 				{:else}
 					{#each entries as entry (entry.path)}
 						<tr>
+							<td>
+								<input
+									type="checkbox"
+									aria-label="Select {entry.name}"
+									class="size-3.5 accent-indigo-500"
+									checked={isSelected(entry.path)}
+									onchange={() => toggleSelect(entry.path)}
+								/>
+							</td>
 							<th scope="row">
 								<button
 									type="button"
@@ -887,6 +1114,36 @@
 											<FolderOutput size={13} style="color: var(--ok);" />
 										</button>
 									{/if}
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Rename {entry.name}"
+										title="Rename"
+										disabled={busyPath === entry.path}
+										onclick={() => openPathOp('rename', entry)}
+									>
+										<Pencil size={13} />
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Move {entry.name}"
+										title="Move to folder"
+										disabled={busyPath === entry.path}
+										onclick={() => openPathOp('move', entry)}
+									>
+										<FolderInput size={13} />
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost p-1.5"
+										aria-label="Copy {entry.name}"
+										title="Copy"
+										disabled={busyPath === entry.path}
+										onclick={() => openPathOp('copy', entry)}
+									>
+										<CopyPlus size={13} />
+									</button>
 									<button
 										type="button"
 										class="vp-btn vp-btn-ghost p-1.5"
@@ -1402,6 +1659,64 @@
 		</button>
 		<button type="submit" form="create-fs-form" class="vp-btn vp-btn-primary">
 			{t('common.create')}
+		</button>
+	{/snippet}
+</Modal>
+
+<!-- Rename / Move / Copy / Bulk Compress Modal -->
+<Modal
+	open={pathOpMode !== null}
+	title={pathOpMode === 'rename'
+		? `Rename — ${pathOpEntry?.name ?? ''}`
+		: pathOpMode === 'move'
+			? `Move — ${pathOpEntry?.name ?? ''}`
+			: pathOpMode === 'copy'
+				? `Copy — ${pathOpEntry?.name ?? ''}`
+				: `Compress ${selectedPaths.length} Selected Item(s)`}
+	subtitle={pathOpEntry ? pathOpEntry.path : currentPath}
+	onclose={() => {
+		pathOpMode = null;
+		pathOpEntry = null;
+	}}
+>
+	<form id="path-op-form" onsubmit={handlePathOpSubmit} class="space-y-3">
+		<label class="block space-y-1.5 text-xs font-medium">
+			<span>
+				{pathOpMode === 'rename'
+					? 'New Name'
+					: pathOpMode === 'bulk-compress'
+						? 'Archive Name (.tar.gz appended automatically)'
+						: 'Destination Path'}
+			</span>
+			<!-- svelte-ignore a11y_autofocus -->
+			<input
+				type="text"
+				required
+				autofocus
+				bind:value={pathOpTarget}
+				class="vp-input w-full font-mono"
+			/>
+		</label>
+	</form>
+	{#snippet footer()}
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			onclick={() => {
+				pathOpMode = null;
+				pathOpEntry = null;
+			}}
+		>
+			{t('common.cancel')}
+		</button>
+		<button type="submit" form="path-op-form" class="vp-btn vp-btn-primary" disabled={bulkBusy}>
+			{pathOpMode === 'rename'
+				? 'Rename'
+				: pathOpMode === 'move'
+					? 'Move'
+					: pathOpMode === 'copy'
+						? 'Copy'
+						: 'Create .tar.gz'}
 		</button>
 	{/snippet}
 </Modal>

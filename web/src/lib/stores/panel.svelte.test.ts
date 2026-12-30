@@ -22,7 +22,7 @@ describe('panelStore — multi-server & plugin lifecycle', () => {
 		// Switch to All-In-One Showcase node (all 11 plugins installed & active)
 		panelStore.selectServer('srv-full-04');
 		expect(panelStore.system.hostname).toBe('allinone-jkt-04.vpanel.dev');
-		expect(panelStore.activePlugins.length).toBe(12);
+		expect(panelStore.activePlugins.length).toBe(13);
 
 		// Switch to Singapore Mail & DNS node
 		panelStore.selectServer('srv-sgp-02');

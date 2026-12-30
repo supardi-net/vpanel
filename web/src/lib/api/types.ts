@@ -26,7 +26,8 @@ export type PluginIconKey =
 	| 'layers'
 	| 'users'
 	| 'shield-alert'
-	| 'activity';
+	| 'activity'
+	| 'git-branch';
 
 export interface PluginPermissions {
 	filesystem: string[];

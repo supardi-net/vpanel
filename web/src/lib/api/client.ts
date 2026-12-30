@@ -6588,6 +6588,91 @@ export async function extractLiveArchive(
 	}
 }
 
+export async function renameLiveFile(
+	base: string,
+	from: string,
+	to: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/rename`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ from, to })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) return { ok: true, entry: data as FileEntry };
+		return { ok: false, message: data.message ?? `Rename/Move failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error renaming/moving file' };
+	}
+}
+
+export async function copyLiveFile(
+	base: string,
+	from: string,
+	to: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/copy`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ from, to })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) return { ok: true, entry: data as FileEntry };
+		return { ok: false, message: data.message ?? `Copy failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error copying file' };
+	}
+}
+
+export async function bulkDeleteLiveFiles(
+	base: string,
+	paths: string[],
+	nodeId?: string
+): Promise<LiveApiMessage> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/bulk-delete`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ paths })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<LiveApiMessage>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `Deleted ${paths.length} item(s)` : `Bulk delete failed (HTTP ${res.status})`)
+		};
+	} catch {
+		return { ok: false, message: 'Network error during bulk delete' };
+	}
+}
+
+export async function bulkCompressLiveFiles(
+	base: string,
+	paths: string[],
+	archiveName: string,
+	nodeId?: string
+): Promise<{ ok: true; entry: FileEntry } | { ok: false; message: string }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/files/bulk-compress`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ paths, archiveName })
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<FileEntry> & { message?: string };
+		if (res.ok && data.path) return { ok: true, entry: data as FileEntry };
+		return { ok: false, message: data.message ?? `Bulk compress failed (HTTP ${res.status})` };
+	} catch {
+		return { ok: false, message: 'Network error during bulk compression' };
+	}
+}
+
 export async function searchLiveFiles(
 	base: string,
 	path: string,
@@ -7272,5 +7357,339 @@ export async function testLiveUptimeAlerts(
 		};
 	} catch {
 		return { ok: false, message: 'Could not reach vpanel-plugin-uptime sidecar' };
+	}
+}
+
+// ---------- Official Sidecar #12: Git Deploy & App Manager (`git-apps`) ----------
+
+export type GitAppRuntime = 'nodejs' | 'nextjs' | 'sveltekit' | 'python' | 'go' | 'static';
+
+export interface GitAppDeployLog {
+	id: string;
+	timestamp: string;
+	trigger: 'manual' | 'webhook';
+	commitSha: string;
+	status: 'ok' | 'failed';
+	durationMs: number;
+	lines: string[];
+}
+
+export interface GitAppRecord {
+	id: string;
+	slug: string;
+	name: string;
+	runtime: GitAppRuntime;
+	repoUrl: string;
+	branch: string;
+	domain: string;
+	port: number;
+	buildCmd: string;
+	startCmd: string;
+	staticDir: string;
+	autoSsl: boolean;
+	autoDeploy: boolean;
+	webhookPrefix: string;
+	webhookUrl: string;
+	appDir: string;
+	systemdUnit: string;
+	nginxConfPath: string;
+	status: 'running' | 'stopped' | 'building' | 'failed' | 'pending';
+	pid?: number;
+	lastCommitSha?: string;
+	lastDeployedAt?: string;
+	envKeysCount: number;
+	deployments: GitAppDeployLog[];
+}
+
+export interface GitDeployKeyInfo {
+	fingerprint: string;
+	publicKey: string;
+	keyPath: string;
+}
+
+export interface GitAppsState {
+	apps: GitAppRecord[];
+	deployKey: GitDeployKeyInfo;
+	runtimes: Record<string, boolean>;
+}
+
+export async function fetchLiveGitAppsState(
+	base: string,
+	nodeId?: string
+): Promise<GitAppsState | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/state`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as GitAppsState;
+	} catch {
+		return null;
+	}
+}
+
+export async function createLiveGitApp(
+	base: string,
+	payload: {
+		name: string;
+		runtime: GitAppRuntime;
+		repoUrl: string;
+		branch: string;
+		domain: string;
+		port?: number;
+		buildCmd?: string;
+		startCmd?: string;
+		staticDir?: string;
+		autoSsl?: boolean;
+		autoDeploy?: boolean;
+		envContent?: string;
+		deployNow?: boolean;
+	},
+	nodeId?: string
+): Promise<
+	LiveApiMessage & { app?: GitAppRecord; webhookSecret?: string; state?: GitAppsState }
+> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload)
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { app?: GitAppRecord; webhookSecret?: string; state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Git app created' : `Create failed (HTTP ${res.status})`),
+			app: data.app,
+			webhookSecret: data.webhookSecret,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function updateLiveGitApp(
+	base: string,
+	id: string,
+	patch: Partial<{
+		branch: string;
+		buildCmd: string;
+		startCmd: string;
+		autoSsl: boolean;
+		autoDeploy: boolean;
+	}>,
+	nodeId?: string
+): Promise<LiveApiMessage & { app?: GitAppRecord; state?: GitAppsState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}`,
+			{
+				method: 'PATCH',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(patch)
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { app?: GitAppRecord; state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'App updated' : `Update failed (HTTP ${res.status})`),
+			app: data.app,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function deleteLiveGitApp(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: GitAppsState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}`,
+			{
+				method: 'DELETE',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'App deleted' : `Delete failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function deployLiveGitApp(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<
+	LiveApiMessage & { app?: GitAppRecord; deployment?: GitAppDeployLog; state?: GitAppsState }
+> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}/deploy`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { app?: GitAppRecord; deployment?: GitAppDeployLog; state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Deploy finished' : `Deploy failed (HTTP ${res.status})`),
+			app: data.app,
+			deployment: data.deployment,
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function controlLiveGitApp(
+	base: string,
+	id: string,
+	action: 'start' | 'stop' | 'restart',
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: GitAppsState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}/control/${action}`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? `App ${action}ed` : `Failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function fetchLiveGitAppEnv(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{ ok: boolean; content: string; path: string } | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}/env`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as { ok: boolean; content: string; path: string };
+	} catch {
+		return null;
+	}
+}
+
+export async function updateLiveGitAppEnv(
+	base: string,
+	id: string,
+	content: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { state?: GitAppsState }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}/env`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify({ content })
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { state?: GitAppsState }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? '.env saved' : `Failed (HTTP ${res.status})`),
+			state: data.state
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function rotateLiveGitAppWebhook(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { webhookSecret?: string; webhookPrefix?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/apps/${encodeURIComponent(id)}/webhook/rotate`,
+			{
+				method: 'POST',
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { webhookSecret?: string; webhookPrefix?: string }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Secret rotated' : `Failed (HTTP ${res.status})`),
+			webhookSecret: data.webhookSecret,
+			webhookPrefix: data.webhookPrefix
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
+	}
+}
+
+export async function rotateLiveGitDeployKey(
+	base: string,
+	nodeId?: string
+): Promise<LiveApiMessage & { deployKey?: GitDeployKeyInfo }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/git-apps/proxy/keys/rotate`, {
+			method: 'POST',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { deployKey?: GitDeployKeyInfo }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message: data.message ?? (res.ok ? 'Deploy key rotated' : `Failed (HTTP ${res.status})`),
+			deployKey: data.deployKey
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpanel-plugin-git-apps sidecar' };
 	}
 }

@@ -368,6 +368,132 @@ impl SafeFs {
         Ok(results)
     }
 
+    /// Renames or moves a file/directory safely within `self.root`.
+    pub fn rename_or_move(&self, from: &str, to: &str) -> Result<FileEntry, String> {
+        let src = self.resolve_existing(from)?;
+        if src == self.root {
+            return Err("Cannot rename or move sandbox root".to_string());
+        }
+        let dst = self.resolve_for_write(to)?;
+        if src == dst {
+            let meta = fs::metadata(&src).map_err(|e| format!("Failed to stat: {e}"))?;
+            return Ok(metadata_to_entry(&src, &meta));
+        }
+        if src.is_dir() && dst.starts_with(&src) {
+            return Err("Cannot move a directory inside itself".to_string());
+        }
+        if dst.exists() {
+            return Err("Destination path already exists".to_string());
+        }
+        if fs::rename(&src, &dst).is_err() {
+            // Cross-device fallback: copy then remove
+            copy_path_recursive(&src, &dst, 0)?;
+            if src.is_dir() {
+                fs::remove_dir_all(&src).map_err(|e| format!("Failed removing source dir: {e}"))?;
+            } else {
+                fs::remove_file(&src).map_err(|e| format!("Failed removing source file: {e}"))?;
+            }
+        }
+        let meta = fs::metadata(&dst).map_err(|e| format!("Failed to stat destination: {e}"))?;
+        Ok(metadata_to_entry(&dst, &meta))
+    }
+
+    /// Copies a file or directory safely within `self.root`.
+    pub fn copy_entry(&self, from: &str, to: &str) -> Result<FileEntry, String> {
+        let src = self.resolve_existing(from)?;
+        if src == self.root {
+            return Err("Cannot copy sandbox root".to_string());
+        }
+        let dst = self.resolve_for_write(to)?;
+        if src.is_dir() && (dst == src || dst.starts_with(&src)) {
+            return Err("Cannot copy a directory into itself".to_string());
+        }
+        if dst.exists() {
+            return Err("Destination path already exists".to_string());
+        }
+        copy_path_recursive(&src, &dst, 0)?;
+        let meta = fs::metadata(&dst).map_err(|e| format!("Failed to stat copied entry: {e}"))?;
+        Ok(metadata_to_entry(&dst, &meta))
+    }
+
+    /// Deletes multiple selected paths safely inside `self.root`.
+    pub fn bulk_delete(&self, paths: &[String]) -> Result<usize, String> {
+        if paths.is_empty() || paths.len() > 200 {
+            return Err("Provide between 1 and 200 paths for bulk delete".to_string());
+        }
+        let mut deleted = 0usize;
+        for p in paths {
+            self.delete_entry(p)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
+    /// Compresses multiple selected files/directories from the same parent into a `.tar.gz`.
+    pub fn bulk_compress_tar_gz(
+        &self,
+        paths: &[String],
+        archive_name: &str,
+    ) -> Result<FileEntry, String> {
+        if paths.is_empty() || paths.len() > 200 {
+            return Err("Select between 1 and 200 items to compress".to_string());
+        }
+        let clean_name = archive_name
+            .trim()
+            .trim_end_matches(".tar.gz")
+            .trim_end_matches(".tgz");
+        if clean_name.is_empty()
+            || clean_name.len() > 100
+            || clean_name.contains('/')
+            || clean_name.contains('\\')
+            || clean_name.contains("..")
+        {
+            return Err("Invalid archive name".to_string());
+        }
+
+        let mut parent_dir: Option<PathBuf> = None;
+        let mut item_names: Vec<String> = Vec::with_capacity(paths.len());
+        for raw in paths {
+            let resolved = self.resolve_existing(raw)?;
+            if resolved == self.root {
+                return Err("Cannot compress sandbox root".to_string());
+            }
+            let parent = resolved
+                .parent()
+                .ok_or_else(|| "Invalid parent directory".to_string())?
+                .to_path_buf();
+            if let Some(ref expected) = parent_dir {
+                if expected != &parent {
+                    return Err("All bulk-compressed items must be in the same folder".to_string());
+                }
+            } else {
+                parent_dir = Some(parent);
+            }
+            let fname = resolved
+                .file_name()
+                .ok_or_else(|| "Invalid filename".to_string())?
+                .to_string_lossy()
+                .to_string();
+            item_names.push(fname);
+        }
+
+        let parent = parent_dir.ok_or_else(|| "No valid items selected".to_string())?;
+        let archive_path = parent.join(format!("{clean_name}.tar.gz"));
+        let mut cmd = StdCommand::new("tar");
+        cmd.args(["-czf"]).arg(&archive_path).args(["-C"]).arg(&parent);
+        for name in &item_names {
+            cmd.arg(name);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed running tar: {e}"))?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        let meta = fs::metadata(&archive_path).map_err(|e| format!("Failed to stat archive: {e}"))?;
+        Ok(metadata_to_entry(&archive_path, &meta))
+    }
+
     /// Computes directory disk usage breakdown (`ncdu`-style) sorted largest-first.
     pub fn disk_usage(&self, requested: &str) -> Result<DiskUsageResponse, String> {
         let dir = self.resolve_existing(requested)?;
@@ -449,6 +575,31 @@ pub fn validate_archive_member_path(entry: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn copy_path_recursive(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    if depth > 16 {
+        return Err("Directory nesting exceeds safe copy limit".to_string());
+    }
+    let meta = fs::symlink_metadata(src).map_err(|e| format!("Failed stat source: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("Copying symlinks is blocked for sandbox safety".to_string());
+    }
+    if meta.is_file() {
+        fs::copy(src, dst).map_err(|e| format!("Failed copying file: {e}"))?;
+        return Ok(());
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dst).map_err(|e| format!("Failed creating dir: {e}"))?;
+        let entries = fs::read_dir(src).map_err(|e| format!("Failed reading dir: {e}"))?;
+        for item in entries.flatten() {
+            let child_src = item.path();
+            let child_dst = dst.join(item.file_name());
+            copy_path_recursive(&child_src, &child_dst, depth + 1)?;
+        }
+        return Ok(());
+    }
+    Err("Unsupported filesystem entry type".to_string())
 }
 
 fn search_walk(dir: &Path, needle: &str, depth: usize, out: &mut Vec<FileEntry>) {
@@ -603,7 +754,24 @@ mod tests {
         assert!(!found.is_empty());
         let du = sfs.disk_usage("").unwrap();
         assert!(du.total_bytes > 0);
-        sfs.delete_entry("hello.txt").unwrap();
+
+        // Rename, Move, Copy, Bulk Compress & Bulk Delete
+        let copied = sfs.copy_entry("hello.txt", "hello-copy.txt").unwrap();
+        assert_eq!(copied.name, "hello-copy.txt");
+        let moved = sfs.rename_or_move("hello-copy.txt", "hello-renamed.txt").unwrap();
+        assert_eq!(moved.name, "hello-renamed.txt");
+        let bulk_arc = sfs
+            .bulk_compress_tar_gz(&["hello.txt".into(), "hello-renamed.txt".into()], "bundle")
+            .unwrap();
+        assert_eq!(bulk_arc.name, "bundle.tar.gz");
+        let removed = sfs
+            .bulk_delete(&[
+                "hello.txt".into(),
+                "hello-renamed.txt".into(),
+                "bundle.tar.gz".into(),
+            ])
+            .unwrap();
+        assert_eq!(removed, 3);
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

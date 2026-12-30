@@ -99,7 +99,62 @@ pub fn build_ops_router(state: OpsState) -> Router {
             "/api/v1/webhooks/deploy/{id}/rotate",
             post(rotate_webhook_secret_handler),
         )
+        // Public HMAC-SHA256 Git Push Auto-Redeploy Receiver -> forwards to `git-apps` sidecar
+        .route(
+            "/api/v1/webhooks/git-apps/{id}",
+            post(receive_git_app_webhook_handler),
+        )
         .with_state(state)
+}
+
+async fn receive_git_app_webhook_handler(
+    State(state): State<OpsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut extra: Vec<(String, String)> = Vec::new();
+    for name in ["x-hub-signature-256", "x-gitlab-token", "x-github-event"] {
+        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            extra.push((name.to_string(), val.to_string()));
+        }
+    }
+    let extra_refs: Vec<(&str, &str)> = extra
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    match state
+        .plugins
+        .proxy_sidecar_request_with_headers(
+            "git-apps",
+            "POST",
+            &format!("/apps/{id}/webhook"),
+            ct,
+            &extra_refs,
+            &body,
+        )
+        .await
+    {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut out = (status, resp.body).into_response();
+            if let Ok(val) = axum::http::HeaderValue::from_str(&resp.content_type) {
+                out.headers_mut().insert(header::CONTENT_TYPE, val);
+            }
+            out
+        }
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Git Apps sidecar unavailable: {err}"),
+            }),
+        )
+            .into_response(),
+    }
 }
 
 // ---------- Alert Channels ----------

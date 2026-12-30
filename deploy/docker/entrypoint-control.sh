@@ -20,7 +20,8 @@ for pair in \
   "fail2ban-shield:vpanel-plugin-fail2ban" \
   "mariadb-db:vpanel-plugin-mariadb" \
   "php-wordpress:vpanel-plugin-php" \
-  "uptime-monitor:vpanel-plugin-uptime"; do
+  "uptime-monitor:vpanel-plugin-uptime" \
+  "git-apps:vpanel-plugin-git-apps"; do
   pid="${pair%%:*}"
   bin="${pair##*:}"
   src="/usr/local/lib/vpanel/plugin-bins/${bin}"
