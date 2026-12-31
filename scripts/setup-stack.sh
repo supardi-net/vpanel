@@ -445,7 +445,8 @@ EOF
     apt_install certbot
     if systemctl is-active --quiet nginx 2>/dev/null; then
       apt_install python3-certbot-nginx
-      mkdir -p /var/www/vpanel-acme
+      mkdir -p /var/www/vpanel-acme/.well-known/acme-challenge
+      chmod 755 /var/www /var/www/vpanel-acme /var/www/vpanel-acme/.well-known /var/www/vpanel-acme/.well-known/acme-challenge
       cat > "/etc/nginx/sites-available/vpanel-mail-acme.conf" <<EOF
 server {
     listen 80;
@@ -473,13 +474,13 @@ EOF
     postconf -e "smtp_tls_security_level = may"
     if [ "$DOVECOT_VER" = "2.4" ]; then
       cat >> /etc/dovecot/conf.d/99-vpanel.conf <<EOF
-ssl = required
+ssl = yes
 ssl_server_cert_file = ${MAIL_CERT}
 ssl_server_key_file = ${MAIL_KEY}
 EOF
     else
       cat >> /etc/dovecot/conf.d/99-vpanel.conf <<EOF
-ssl = required
+ssl = yes
 ssl_cert = <${MAIL_CERT}
 ssl_key = <${MAIL_KEY}
 EOF

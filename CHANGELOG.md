@@ -6,6 +6,23 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-31
+
+### Added
+- **Universal OS Daemon Prerequisite Detector di Seluruh 10 Plugin (`PluginShell.svelte`, `mail-suite/+layout.svelte`)**:
+  - Otomatis mendeteksi status live daemon OS (`/health`) untuk **Mail Server** (Postfix `:587`, Dovecot `:993`, OpenDKIM `:8891`), **Nginx**, **BIND9 DNS**, **MariaDB**, **PostgreSQL**, **Redis**, **PHP-FPM**, **Fail2Ban**, **Restic Backup**, dan **Docker**; menampilkan banner panduan 1-baris (`Copy 1-Line Setup`), tombol **Open Web Terminal**, dan **Re-Check** saat ada daemon belum terpasang/mati.
+- **1-Line Mail Server Provisioner dengan Auto-TLS Let's Encrypt & Dovecot 2.4 Auth Cache (`scripts/setup-stack.sh`)**:
+  - Menambahkan `--mail` & `--mail-domain <DOMAIN>` (memasang Postfix `:25/:465/:587` virtual mailbox + Dovecot 2.3/2.4 `passwd-file` + `mail_home`/`mail_inbox_path` + `auth_cache_size = 10M` + OpenDKIM `:8891` + Let's Encrypt TLS otomatis dengan deploy-hook auto-reload + UFW).
+- **Record `TXT (SPF HELO)` Otomatis di Mail DNS & Export (`/plugins/mail-suite/domains/[domain]`)**: Menambahkan record `mail -> v=spf1 a -all` pada Auto-Sync DNS & Export BIND/Cloudflare untuk menghilangkan penalti `SPF_HELO_NONE`.
+- **Deterministic WebUI Lockfile (`web/pnpm-lock.yaml`)**: Mengunci seluruh versi dependensi WebUI (`lockfileVersion: 9.0`) agar build CI/release 100% deterministik.
+
+### Fixed
+- **Debian 13 Nginx `server_tokens` Duplicate Guard (`vpanel-plugin-nginx`)**: Tidak lagi menulis `server_tokens` / `client_max_body_size` ke `00-vpanel-global.conf` jika sudah didefinisikan di `/etc/nginx/nginx.conf`.
+- **BIND9 & Postfix `UMask=0027` Permission Fixes (`vpanel-plugin-dns`, `vpanel-plugin-mail`)**: Otomatis `chmod 0755` direktori parent DNS agar `rndc reload` bebas `permission denied`, serta `chmod 0644` pada file map Postfix (`virtual_mailbox_domains`, `virtual_mailbox_maps`, `virtual_alias_maps`).
+- **Instant Mail DNS Verification (`vpanel-plugin-mail`)**: `probe_dns_record` kini mengecek `@127.0.0.1` lebih dulu sebelum fallback ke resolver sistem & `1.1.1.1` (menghilangkan delay negative cache 5 menit).
+- **Mailbox Password Mask & Eye Toggle (`/plugins/mail-suite/domains/[domain]`)**: Mengubah input password di modal Create Mailbox & Change Password menjadi `type="password"` dengan tombol show/hide (`Eye`/`EyeOff`).
+- **Playwright E2E Speedup (~32% Lebih Cepat) & CI Sandbox Sync (`playwright.config.ts`, `.github/workflows/ci.yml`, `scripts/test-sandbox.sh`)**: Menggunakan static `vite preview` + `reducedMotion: 'reduce'` + pemecahan test paralel.
+
 ## [0.6.1] - 2026-12-31
 
 ### Added

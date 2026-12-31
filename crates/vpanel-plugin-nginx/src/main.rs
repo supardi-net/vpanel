@@ -335,13 +335,26 @@ impl AppState {
     }
 
     fn write_global_conf(&self, sec: &NginxGlobalSecurity) -> Result<(), String> {
-        let content = format!(
-            "# Managed by vPanel Official Plugin (vpanel-plugin-nginx)\n\
-             server_tokens {};\n\
-             client_max_body_size {}m;\n",
-            if sec.server_tokens_off { "off" } else { "on" },
-            sec.client_max_body_mb.clamp(1, 2048)
-        );
+        let main_conf = fs::read_to_string("/etc/nginx/nginx.conf").unwrap_or_default();
+        let has_directive = |name: &str| {
+            main_conf.lines().any(|line| {
+                let t = line.trim();
+                !t.starts_with('#') && t.starts_with(name)
+            })
+        };
+        let mut content = String::from("# Managed by vPanel Official Plugin (vpanel-plugin-nginx)\n");
+        if !has_directive("server_tokens ") {
+            content.push_str(&format!(
+                "server_tokens {};\n",
+                if sec.server_tokens_off { "off" } else { "on" }
+            ));
+        }
+        if !has_directive("client_max_body_size ") {
+            content.push_str(&format!(
+                "client_max_body_size {}m;\n",
+                sec.client_max_body_mb.clamp(1, 2048)
+            ));
+        }
         fs::write(self.conf_dir.join("00-vpanel-global.conf"), content)
             .map_err(|e| format!("Failed writing global Nginx config: {e}"))
     }
