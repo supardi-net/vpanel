@@ -36,9 +36,9 @@
 	const currentUser = $derived(
 		panelStore.users.find((u) => u.role === 'owner') ??
 			panelStore.users[0] ?? {
-				username: 'supardi',
-				fullName: 'Supardi',
-				email: 'admin@vpanel.dev',
+				username: 'admin',
+				fullName: 'Administrator',
+				email: '',
 				role: 'owner' as const
 			}
 	);

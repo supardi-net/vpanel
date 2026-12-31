@@ -8691,3 +8691,59 @@ export async function changeLiveSshPort(
 		return { ok: false, message: 'Could not reach vpaneld SSH hardening endpoint' };
 	}
 }
+
+// ---------- Remote Signed Plugin Registry ----------
+
+export interface LivePluginRegistryStatus {
+	registryUrl: string;
+	channel: string;
+	source: 'remote-verified' | 'remote-unsigned' | 'remote-cached' | 'embedded-local' | string;
+	lastSyncedAt?: string | null;
+	pluginCount: number;
+	signatureVerified: boolean;
+	publicKeyFingerprint: string;
+	lastError?: string | null;
+}
+
+export async function fetchLivePluginRegistryStatus(
+	base: string,
+	nodeId?: string
+): Promise<LivePluginRegistryStatus | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/registry`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LivePluginRegistryStatus;
+	} catch {
+		return null;
+	}
+}
+
+export async function syncLivePluginRegistry(
+	base: string,
+	payload?: { registryUrl?: string; channel?: string },
+	nodeId?: string
+): Promise<LiveApiMessage & { status?: LivePluginRegistryStatus }> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/registry/sync`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify(payload ?? {})
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<
+			LiveApiMessage & { status?: LivePluginRegistryStatus }
+		>;
+		return {
+			ok: res.ok && data.ok !== false,
+			message:
+				data.message ??
+				(res.ok ? 'Plugin registry synced' : `Registry sync failed (HTTP ${res.status})`),
+			status: data.status
+		};
+	} catch {
+		return { ok: false, message: 'Could not reach vpaneld plugin registry endpoint' };
+	}
+}

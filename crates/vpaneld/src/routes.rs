@@ -429,7 +429,8 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/v1/plugins/mail-suite/install")
                     .header(header::COOKIE, &cookie_pair)
-                    .body(Body::empty())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"version":"1.4.2"}"#))
                     .unwrap(),
             )
             .await

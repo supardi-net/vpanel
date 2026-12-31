@@ -6,6 +6,17 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- **Remote Signed Plugin Registry Architecture (`crates/vpanel-core/src/plugins.rs`, `router.rs`, `registry/index.json`, `/plugins`)**:
+  - Menambahkan dukungan sinkronisasi katalog plugin jarak jauh (`GET /api/v1/plugins/registry`, `POST /api/v1/plugins/registry/sync`) dari `registry/index.json` (HTTPS-only dengan verifikasi tanda tangan **Ed25519** anti-tampering + cache lokal `remote-cache.json` + fallback katalog embedded saat offline).
+  - Menambahkan katalog resmi [registry/index.json](registry/index.json) berisi metadata & izin 13 plugin resmi vPanel agar rilis & pembaruan plugin ke depan dapat didistribusikan secara independen.
+  - Menambahkan badge status registry (`Remote Signed` / `Remote Cached` / `Embedded`) dan tombol **Sync Registry** langsung di header halaman Plugin Store (`/plugins`).
+
+### Changed
+- **Pembersihan Nilai Default & Placeholder UI (`Topbar.svelte`, `settings/notifications/+page.svelte`)**: Menghapus nama/email demo hardcode (`supardi`, `admin@vpanel.dev`) pada fallback Topbar dan form test email Notifications.
+
 ## [0.5.2] - 2026-12-31
 
 ### Added

@@ -104,9 +104,9 @@
 	let mailerPort = $state(587);
 	let mailerEnc = $state<SystemMailerConfig['encryption']>('starttls');
 	let mailerUser = $state('resend');
-	let mailerFrom = $state('noreply@vpanel.dev');
+	let mailerFrom = $state('');
 	let mailerFromName = $state('vPanel Control Plane');
-	let testRecipient = $state('admin@vpanel.dev');
+	let testRecipient = $state('');
 
 	$effect(() => {
 		mailerMode = mailer.mode;
@@ -477,7 +477,7 @@
 					<input
 						type="email"
 						aria-label="Test email recipient"
-						placeholder="admin@vpanel.dev"
+						placeholder="ops@yourdomain.com"
 						class="vp-input w-56 font-mono text-xs"
 						bind:value={testRecipient}
 					/>

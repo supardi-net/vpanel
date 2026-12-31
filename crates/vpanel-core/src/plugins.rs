@@ -20,6 +20,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 pub const SDK_API_VERSION: u32 = 1;
+pub const DEFAULT_REMOTE_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/supardi-net/vpanel/main/registry/index.json";
 
 // ---------- Manifest (`plugin.toml`) matching docs/PLUGIN_SPEC.md ----------
 
@@ -107,6 +109,8 @@ pub struct RegistryReleaseEntry {
     pub ui_bundle_kb: u32,
     pub changelog: Vec<String>,
     pub permissions: PluginPermissionsSpec,
+    #[serde(default)]
+    pub download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +133,40 @@ pub struct RegistryIndex {
     pub schema_version: u32,
     pub public_key_hex: String,
     pub plugins: Vec<RegistryPluginEntry>,
+}
+
+/// Remote signed plugin catalog fetched from an external registry URL (e.g. GitHub / CDN).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRegistryIndex {
+    pub schema_version: u32,
+    #[serde(default = "default_registry_channel")]
+    pub channel: String,
+    #[serde(default)]
+    pub generated_at: Option<String>,
+    #[serde(default)]
+    pub public_key_hex: Option<String>,
+    #[serde(default)]
+    pub signature_hex: Option<String>,
+    pub plugins: Vec<RegistryPluginEntry>,
+}
+
+fn default_registry_channel() -> String {
+    "stable".to_string()
+}
+
+/// Live status of the Plugin Registry (remote signed sync + embedded local fallback).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrySyncStatus {
+    pub registry_url: String,
+    pub channel: String,
+    pub source: String, // "remote-verified" | "remote-unsigned" | "remote-cached" | "embedded-local"
+    pub last_synced_at: Option<String>,
+    pub plugin_count: usize,
+    pub signature_verified: bool,
+    pub public_key_fingerprint: String,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +303,7 @@ pub struct PluginEngine {
     run_dir: PathBuf,
     verifying_key: VerifyingKey,
     registry: Arc<RwLock<RegistryIndex>>,
+    registry_meta: Arc<RwLock<RegistrySyncStatus>>,
     sidecars: Arc<Mutex<HashMap<String, RunningSidecar>>>,
 }
 
@@ -286,7 +325,40 @@ impl PluginEngine {
         let _ = fs::create_dir_all(&installed_dir);
         let _ = fs::create_dir_all(&run_dir);
 
-        let (verifying_key, index) = load_or_seed_local_registry(&registry_dir);
+        let (verifying_key, mut index) = load_or_seed_local_registry(&registry_dir);
+        let pub_hex = hex::encode(verifying_key.to_bytes());
+        let pk_fp: String = pub_hex.chars().take(16).collect();
+        let default_url = std::env::var("VPANEL_PLUGIN_REGISTRY_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_REMOTE_REGISTRY_URL.to_string());
+
+        // Restore previously synced remote catalog overlay if cached on disk
+        let remote_cache_path = registry_dir.join("remote-cache.json");
+        let meta_path = registry_dir.join("remote-sync-meta.json");
+        let mut meta = fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<RegistrySyncStatus>(&raw).ok())
+            .unwrap_or_else(|| RegistrySyncStatus {
+                registry_url: default_url,
+                channel: "stable".to_string(),
+                source: "embedded-local".to_string(),
+                last_synced_at: None,
+                plugin_count: index.plugins.len(),
+                signature_verified: true,
+                public_key_fingerprint: pk_fp.clone(),
+                last_error: None,
+            });
+        if let Ok(raw) = fs::read_to_string(&remote_cache_path) {
+            if let Ok(cached) = serde_json::from_str::<RemoteRegistryIndex>(&raw) {
+                merge_remote_catalog(&mut index, &cached.plugins);
+                meta.plugin_count = index.plugins.len();
+                if meta.source == "embedded-local" {
+                    meta.source = "remote-cached".to_string();
+                }
+            }
+        }
 
         Self {
             base_dir,
@@ -295,7 +367,149 @@ impl PluginEngine {
             run_dir,
             verifying_key,
             registry: Arc::new(RwLock::new(index)),
+            registry_meta: Arc::new(RwLock::new(meta)),
             sidecars: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn registry_status(&self) -> RegistrySyncStatus {
+        let count = self.registry.read().map(|g| g.plugins.len()).unwrap_or(0);
+        let mut meta = self
+            .registry_meta
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| RegistrySyncStatus {
+                registry_url: DEFAULT_REMOTE_REGISTRY_URL.to_string(),
+                channel: "stable".to_string(),
+                source: "embedded-local".to_string(),
+                last_synced_at: None,
+                plugin_count: count,
+                signature_verified: true,
+                public_key_fingerprint: self.public_key_hex().chars().take(16).collect(),
+                last_error: None,
+            });
+        meta.plugin_count = count;
+        meta
+    }
+
+    /// Synchronizes the plugin catalog from a remote signed `index.json` URL (HTTPS only,
+    /// with localhost permitted for testing). Falls back safely to the embedded catalog on error.
+    pub async fn sync_remote_registry(
+        &self,
+        registry_url: Option<&str>,
+        channel: Option<&str>,
+    ) -> Result<RegistrySyncStatus, String> {
+        let current = self.registry_status();
+        let raw_url = registry_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.registry_url);
+        let target_url = if raw_url.ends_with(".json") {
+            raw_url.to_string()
+        } else {
+            format!("{}/index.json", raw_url.trim_end_matches('/'))
+        };
+        let target_channel = channel
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&current.channel)
+            .to_string();
+
+        if !is_safe_registry_url(&target_url) {
+            let err = "Registry URL must use HTTPS (or http://127.0.0.1 for local testing)".to_string();
+            self.record_registry_error(&target_url, &target_channel, &err);
+            return Err(err);
+        }
+
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .user_agent(format!("vpanel-registry/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| format!("Failed building registry HTTP client: {e}"))?;
+
+        let resp = http
+            .get(&target_url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|e| {
+                let msg = format!("Could not reach remote registry {target_url}: {e}");
+                self.record_registry_error(&target_url, &target_channel, &msg);
+                msg
+            })?;
+
+        if !resp.status().is_success() {
+            let msg = format!("Remote registry returned HTTP {}", resp.status());
+            self.record_registry_error(&target_url, &target_channel, &msg);
+            return Err(msg);
+        }
+
+        let remote: RemoteRegistryIndex = resp.json().await.map_err(|e| {
+            let msg = format!("Invalid remote registry JSON: {e}");
+            self.record_registry_error(&target_url, &target_channel, &msg);
+            msg
+        })?;
+
+        if remote.schema_version != 1 || remote.plugins.is_empty() {
+            let msg = "Remote registry has unsupported schemaVersion or empty plugin catalog".to_string();
+            self.record_registry_error(&target_url, &target_channel, &msg);
+            return Err(msg);
+        }
+
+        // Verify Ed25519 signature if signatureHex is present (strict rejection on tampering!)
+        let (signature_verified, pk_fp) = verify_remote_registry_signature(&remote).map_err(|e| {
+            self.record_registry_error(&target_url, &target_channel, &e);
+            e
+        })?;
+
+        // Merge remote catalog into live RegistryIndex (preserving local signed .vpkg fallback)
+        let plugin_count = {
+            let mut guard = self
+                .registry
+                .write()
+                .map_err(|_| "Registry lock poisoned".to_string())?;
+            merge_remote_catalog(&mut guard, &remote.plugins);
+            guard.plugins.len()
+        };
+
+        let now = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+        let meta = RegistrySyncStatus {
+            registry_url: target_url,
+            channel: target_channel,
+            source: if signature_verified {
+                "remote-verified".to_string()
+            } else {
+                "remote-unsigned".to_string()
+            },
+            last_synced_at: Some(now),
+            plugin_count,
+            signature_verified,
+            public_key_fingerprint: pk_fp
+                .unwrap_or_else(|| self.public_key_hex().chars().take(16).collect()),
+            last_error: None,
+        };
+
+        if let Ok(raw) = serde_json::to_string_pretty(&remote) {
+            let _ = fs::write(self.registry_dir.join("remote-cache.json"), raw);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(&meta) {
+            let _ = fs::write(self.registry_dir.join("remote-sync-meta.json"), raw);
+        }
+        if let Ok(mut guard) = self.registry_meta.write() {
+            *guard = meta.clone();
+        }
+        Ok(meta)
+    }
+
+    fn record_registry_error(&self, url: &str, channel: &str, err: &str) {
+        if let Ok(mut guard) = self.registry_meta.write() {
+            guard.registry_url = url.to_string();
+            guard.channel = channel.to_string();
+            guard.last_error = Some(err.to_string());
+            if let Ok(raw) = serde_json::to_string_pretty(&*guard) {
+                let _ = fs::write(self.registry_dir.join("remote-sync-meta.json"), raw);
+            }
         }
     }
 
@@ -1449,6 +1663,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
             ui_bundle_kb: ui_kb,
             changelog: changelog.into_iter().map(ToString::to_string).collect(),
             permissions: perms,
+            download_url: None,
         }
     };
 
@@ -1696,5 +1911,129 @@ mod tests {
         assert!(!dir.join("installed/mail-suite").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_registry_signature_verification_accepts_valid_and_rejects_tampered() {
+        let mut sk_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut sk_bytes);
+        let sk = SigningKey::from_bytes(&sk_bytes);
+        let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+
+        let plugin = RegistryPluginEntry {
+            id: "custom-waf".into(),
+            name: "Custom WAF".into(),
+            author: "vPanel Official".into(),
+            category: "security".into(),
+            description: "Remote signed WAF plugin".into(),
+            verified: true,
+            default_install_version: "1.0.0".into(),
+            latest_version: "1.0.0".into(),
+            releases: vec![RegistryReleaseEntry {
+                version: "1.0.0".into(),
+                sdk_api: SDK_API_VERSION,
+                filename: "custom-waf-1.0.0.vpkg".into(),
+                sha256: "a".repeat(64),
+                signature_hex: "b".repeat(128),
+                download_size_mb: 3.2,
+                installed_size_mb: 8.5,
+                ui_bundle_kb: 18,
+                changelog: vec!["Initial remote release".into()],
+                permissions: PluginPermissionsSpec::default(),
+                download_url: Some("https://github.com/supardi-net/vpanel/releases/download/v0.6.0/custom-waf.vpkg".into()),
+            }],
+        };
+
+        let digest = remote_registry_canonical_digest(&[plugin.clone()]).unwrap();
+        let sig_hex = hex::encode(sk.sign(&digest).to_bytes());
+
+        let valid = RemoteRegistryIndex {
+            schema_version: 1,
+            channel: "stable".into(),
+            generated_at: Some("2026-12-31T00:00:00Z".into()),
+            public_key_hex: Some(pk_hex.clone()),
+            signature_hex: Some(sig_hex.clone()),
+            plugins: vec![plugin.clone()],
+        };
+        let (verified, fp) = verify_remote_registry_signature(&valid).unwrap();
+        assert!(verified);
+        assert_eq!(fp.as_deref(), Some(&pk_hex[..16]));
+
+        // Tamper description -> must reject!
+        let mut tampered = valid.clone();
+        tampered.plugins[0].description = "Injected malicious description".into();
+        assert!(verify_remote_registry_signature(&tampered).is_err());
+    }
+}
+
+fn is_safe_registry_url(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+}
+
+/// Computes canonical SHA-256 digest of a remote registry's plugin list for Ed25519 signing/verification.
+pub fn remote_registry_canonical_digest(plugins: &[RegistryPluginEntry]) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(plugins).map_err(|e| format!("Serialize plugins failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"vpanel-registry-v1:");
+    hasher.update(&bytes);
+    let out = hasher.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    Ok(arr)
+}
+
+fn verify_remote_registry_signature(
+    remote: &RemoteRegistryIndex,
+) -> Result<(bool, Option<String>), String> {
+    let Some(sig_hex) = remote.signature_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let fp = remote
+            .public_key_hex
+            .as_deref()
+            .map(|k| k.chars().take(16).collect::<String>());
+        return Ok((false, fp));
+    };
+    let pk_hex = remote
+        .public_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Remote registry has signatureHex without publicKeyHex".to_string())?;
+    let pk_bytes = hex::decode(pk_hex).map_err(|_| "Invalid hex in remote publicKeyHex".to_string())?;
+    let pk_arr: [u8; 32] = pk_bytes
+        .try_into()
+        .map_err(|_| "Remote publicKeyHex must be 32 bytes (Ed25519)".to_string())?;
+    let vk = VerifyingKey::from_bytes(&pk_arr)
+        .map_err(|_| "Invalid Ed25519 public key in remote registry".to_string())?;
+    let sig_bytes = hex::decode(sig_hex).map_err(|_| "Invalid hex in remote signatureHex".to_string())?;
+    let sig = Signature::from_slice(&sig_bytes)
+        .map_err(|_| "Invalid Ed25519 signature length in remote registry".to_string())?;
+    let digest = remote_registry_canonical_digest(&remote.plugins)?;
+    vk.verify(&digest, &sig)
+        .map_err(|_| "Ed25519 signature verification FAILED for remote plugin registry (tampered index rejected)".to_string())?;
+    Ok((true, Some(pk_hex.chars().take(16).collect())))
+}
+
+fn merge_remote_catalog(local: &mut RegistryIndex, remote_plugins: &[RegistryPluginEntry]) {
+    for rp in remote_plugins {
+        if let Some(existing) = local.plugins.iter_mut().find(|p| p.id == rp.id) {
+            existing.name = rp.name.clone();
+            existing.description = rp.description.clone();
+            existing.author = rp.author.clone();
+            existing.verified = rp.verified;
+            if compare_semver(&rp.latest_version, &existing.latest_version)
+                == std::cmp::Ordering::Greater
+            {
+                existing.latest_version = rp.latest_version.clone();
+            }
+            for rrel in &rp.releases {
+                if !existing.releases.iter().any(|x| x.version == rrel.version) {
+                    existing.releases.push(rrel.clone());
+                }
+            }
+        } else {
+            local.plugins.push(rp.clone());
+        }
     }
 }

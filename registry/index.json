@@ -1,0 +1,402 @@
+{
+  "schemaVersion": 1,
+  "channel": "stable",
+  "generatedAt": "2026-12-31T03:00:00Z",
+  "plugins": [
+    {
+      "id": "mail-suite",
+      "name": "Mail Server Suite",
+      "author": "vPanel Official",
+      "category": "mail",
+      "description": "Full mail stack with Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC & Zero-Trust Webmail.",
+      "verified": true,
+      "defaultInstallVersion": "1.5.0",
+      "latestVersion": "1.5.0",
+      "releases": [
+        {
+          "version": "1.5.0",
+          "sdkApi": 1,
+          "filename": "mail-suite-1.5.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 18.4,
+          "installedSizeMb": 64.0,
+          "uiBundleKb": 46,
+          "changelog": [
+            "Dynamic host FQDN SMTP EHLO for production deliverability",
+            "Sieve ManageSieve filtering on port 4190 & Rspamd strict ruleset"
+          ],
+          "permissions": {
+            "filesystem": ["/etc/postfix", "/etc/dovecot", "/var/vmail"],
+            "systemdUnits": ["postfix.service", "dovecot.service", "rspamd.service"],
+            "networkPorts": [25, 465, 587, 993, 4190],
+            "osPackages": ["postfix", "dovecot-core", "rspamd"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "nginx-proxy",
+      "name": "Nginx & Auto-SSL",
+      "author": "vPanel Official",
+      "category": "web",
+      "description": "Reverse proxy, virtual hosts, HTTP/3, WAF & Let's Encrypt ACME.",
+      "verified": true,
+      "defaultInstallVersion": "1.8.0",
+      "latestVersion": "1.8.0",
+      "releases": [
+        {
+          "version": "1.8.0",
+          "sdkApi": 1,
+          "filename": "nginx-proxy-1.8.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 9.2,
+          "installedSizeMb": 28.0,
+          "uiBundleKb": 38,
+          "changelog": [
+            "Auto-discovers protected panel/portal vhosts & /etc/letsencrypt/live X.509 certificates"
+          ],
+          "permissions": {
+            "filesystem": ["/etc/nginx", "/etc/letsencrypt"],
+            "systemdUnits": ["nginx.service"],
+            "networkPorts": [80, 443],
+            "osPackages": ["nginx"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "postgres-db",
+      "name": "PostgreSQL Studio",
+      "author": "vPanel Official",
+      "category": "database",
+      "description": "PostgreSQL databases, roles, pg_hba, Table Browser, SQL Runner & backups.",
+      "verified": true,
+      "defaultInstallVersion": "1.5.0",
+      "latestVersion": "1.5.0",
+      "releases": [
+        {
+          "version": "1.5.0",
+          "sdkApi": 1,
+          "filename": "postgres-db-1.5.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 14.5,
+          "installedSizeMb": 48.0,
+          "uiBundleKb": 42,
+          "changelog": ["Adminer-lite Table Browser, Schema Inspector, SQL Runner & .sql import"],
+          "permissions": {
+            "filesystem": ["/etc/postgresql"],
+            "systemdUnits": ["postgresql.service"],
+            "networkPorts": [5432],
+            "osPackages": ["postgresql"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "mariadb-db",
+      "name": "MariaDB / MySQL Studio",
+      "author": "vPanel Official",
+      "category": "database",
+      "description": "MariaDB/MySQL databases, InnoDB presets, Table Browser & SQL Runner.",
+      "verified": true,
+      "defaultInstallVersion": "1.4.0",
+      "latestVersion": "1.4.0",
+      "releases": [
+        {
+          "version": "1.4.0",
+          "sdkApi": 1,
+          "filename": "mariadb-db-1.4.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 13.8,
+          "installedSizeMb": 45.0,
+          "uiBundleKb": 40,
+          "changelog": ["Adminer-lite Table Browser, Schema Inspector, SQL Runner & .sql import"],
+          "permissions": {
+            "filesystem": ["/etc/mysql"],
+            "systemdUnits": ["mariadb.service"],
+            "networkPorts": [3306],
+            "osPackages": ["mariadb-server"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "php-wordpress",
+      "name": "PHP & WordPress Toolkit",
+      "author": "vPanel Official",
+      "category": "web",
+      "description": "Multi-PHP FPM 8.2-8.4, 1-click WordPress & Laravel installer & Staging.",
+      "verified": true,
+      "defaultInstallVersion": "1.6.0",
+      "latestVersion": "1.6.0",
+      "releases": [
+        {
+          "version": "1.6.0",
+          "sdkApi": 1,
+          "filename": "php-wordpress-1.6.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 12.6,
+          "installedSizeMb": 42.0,
+          "uiBundleKb": 44,
+          "changelog": ["WordPress & Laravel 1-click provisioning with hardened PHP-FPM pools"],
+          "permissions": {
+            "filesystem": ["/etc/php", "/var/www"],
+            "systemdUnits": ["php8.3-fpm.service"],
+            "networkPorts": [9000],
+            "osPackages": ["php8.3-fpm"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "hosting-tenants",
+      "name": "Hosting Accounts & WHM",
+      "author": "vPanel Official",
+      "category": "security",
+      "description": "Multi-tenant hosting packages, cgroups quotas & Customer Portal (:2083).",
+      "verified": true,
+      "defaultInstallVersion": "1.3.0",
+      "latestVersion": "1.3.0",
+      "releases": [
+        {
+          "version": "1.3.0",
+          "sdkApi": 1,
+          "filename": "hosting-tenants-1.3.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 11.2,
+          "installedSizeMb": 34.0,
+          "uiBundleKb": 52,
+          "changelog": ["Live tenant-scoped Table Browser, File Manager & per-domain SSL"],
+          "permissions": {
+            "filesystem": ["/home"],
+            "systemdUnits": [],
+            "networkPorts": [2083],
+            "osPackages": [],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "docker-engine",
+      "name": "Docker & Compose + Trivy",
+      "author": "vPanel Official",
+      "category": "containers",
+      "description": "Containers, Compose stacks, Trivy image CVE scanner & CIS hardening.",
+      "verified": true,
+      "defaultInstallVersion": "2.1.0",
+      "latestVersion": "2.1.0",
+      "releases": [
+        {
+          "version": "2.1.0",
+          "sdkApi": 1,
+          "filename": "docker-engine-2.1.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 15.6,
+          "installedSizeMb": 52.0,
+          "uiBundleKb": 50,
+          "changelog": ["Compose YAML stacks, Trivy CVE scan & self-protection guard"],
+          "permissions": {
+            "filesystem": ["/var/run/docker.sock"],
+            "systemdUnits": ["docker.service"],
+            "networkPorts": [],
+            "osPackages": ["docker-ce"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "powerdns",
+      "name": "PowerDNS / BIND9 Authoritative",
+      "author": "vPanel Official",
+      "category": "network",
+      "description": "Authoritative DNS zones, DNSSEC & live dig verification.",
+      "verified": true,
+      "defaultInstallVersion": "1.2.0",
+      "latestVersion": "1.2.0",
+      "releases": [
+        {
+          "version": "1.2.0",
+          "sdkApi": 1,
+          "filename": "powerdns-1.2.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 8.4,
+          "installedSizeMb": 24.0,
+          "uiBundleKb": 34,
+          "changelog": ["Auto-seed in-bailiwick glue A records & dynamic host NS detection"],
+          "permissions": {
+            "filesystem": ["/etc/bind"],
+            "systemdUnits": ["named.service"],
+            "networkPorts": [53],
+            "osPackages": ["bind9"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "s3-backup",
+      "name": "S3 / R2 Cloud Backup",
+      "author": "vPanel Official",
+      "category": "backup",
+      "description": "AES-256 incremental Restic snapshots to S3, Cloudflare R2, SFTP & Local.",
+      "verified": true,
+      "defaultInstallVersion": "1.3.0",
+      "latestVersion": "1.3.0",
+      "releases": [
+        {
+          "version": "1.3.0",
+          "sdkApi": 1,
+          "filename": "s3-backup-1.3.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 10.1,
+          "installedSizeMb": 29.0,
+          "uiBundleKb": 32,
+          "changelog": ["Production Linux defaults (/var/backups/vpanel & /etc/vpanel,/etc/nginx,/var/www,/home)"],
+          "permissions": {
+            "filesystem": ["/var/backups/vpanel"],
+            "systemdUnits": [],
+            "networkPorts": [],
+            "osPackages": ["restic"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "redis-cache",
+      "name": "Redis In-Memory Cache",
+      "author": "vPanel Official",
+      "category": "database",
+      "description": "Redis 7 ACL users, localhost binding & memory eviction policies.",
+      "verified": true,
+      "defaultInstallVersion": "1.2.0",
+      "latestVersion": "1.2.0",
+      "releases": [
+        {
+          "version": "1.2.0",
+          "sdkApi": 1,
+          "filename": "redis-cache-1.2.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 6.8,
+          "installedSizeMb": 18.0,
+          "uiBundleKb": 28,
+          "changelog": ["Native RESP2 client, Redis 7 ACL & default user guard"],
+          "permissions": {
+            "filesystem": ["/etc/redis"],
+            "systemdUnits": ["redis-server.service"],
+            "networkPorts": [6379],
+            "osPackages": ["redis-server"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail2ban-shield",
+      "name": "Fail2Ban Intrusion Shield",
+      "author": "vPanel Official",
+      "category": "security",
+      "description": "Automated IP banning jails for SSH, Nginx & Mail with allowlist.",
+      "verified": true,
+      "defaultInstallVersion": "1.1.0",
+      "latestVersion": "1.1.0",
+      "releases": [
+        {
+          "version": "1.1.0",
+          "sdkApi": 1,
+          "filename": "fail2ban-shield-1.1.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 5.4,
+          "installedSizeMb": 14.0,
+          "uiBundleKb": 26,
+          "changelog": ["Real fail2ban-client jails, ban/unban & loopback guard"],
+          "permissions": {
+            "filesystem": ["/etc/fail2ban"],
+            "systemdUnits": ["fail2ban.service"],
+            "networkPorts": [],
+            "osPackages": ["fail2ban"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "uptime-monitor",
+      "name": "Uptime & Endpoint Monitor",
+      "author": "vPanel Official",
+      "category": "network",
+      "description": "Uptime Kuma-lite HTTP/HTTPS & TCP monitor for any external or internal endpoint with alerts.",
+      "verified": true,
+      "defaultInstallVersion": "1.0.0",
+      "latestVersion": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "sdkApi": 1,
+          "filename": "uptime-monitor-1.0.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 4.8,
+          "installedSizeMb": 12.0,
+          "uiBundleKb": 24,
+          "changelog": ["HTTP/HTTPS & TCP probes, heartbeat timeline & Telegram/Discord/Slack alerts"],
+          "permissions": {
+            "filesystem": [],
+            "systemdUnits": [],
+            "networkPorts": [],
+            "osPackages": [],
+            "requireRootHelper": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "git-apps",
+      "name": "Git Deploy & App Manager",
+      "author": "vPanel Official",
+      "category": "web",
+      "description": "Zero-Dockerfile Git deploy for Node.js, Next.js, SvelteKit, Python & Go with .env, systemd, Nginx SSL & push webhooks.",
+      "verified": true,
+      "defaultInstallVersion": "1.0.0",
+      "latestVersion": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "sdkApi": 1,
+          "filename": "git-apps-1.0.0.vpkg",
+          "sha256": "",
+          "signatureHex": "",
+          "downloadSizeMb": 5.6,
+          "installedSizeMb": 15.0,
+          "uiBundleKb": 32,
+          "changelog": ["Ed25519 SSH deploy keys, 0600 .env editor, systemd + Nginx TLS & HMAC webhooks"],
+          "permissions": {
+            "filesystem": ["/var/www", "/etc/systemd/system", "/etc/nginx"],
+            "systemdUnits": ["nginx.service"],
+            "networkPorts": [80, 443],
+            "osPackages": ["git"],
+            "requireRootHelper": true
+          }
+        }
+      ]
+    }
+  ]
+}

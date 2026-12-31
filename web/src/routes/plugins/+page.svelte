@@ -1,4 +1,9 @@
 <script lang="ts">
+	import {
+		fetchLivePluginRegistryStatus,
+		syncLivePluginRegistry,
+		type LivePluginRegistryStatus
+	} from '#lib/api/client';
 	import type { PluginCategory, PluginManifest } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -7,6 +12,7 @@
 	import { t, type TranslationKey } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		ArrowUpCircle,
 		CheckCircle2,
@@ -17,6 +23,7 @@
 		Info,
 		PackageCheck,
 		Power,
+		RefreshCw,
 		RotateCcw,
 		Search,
 		ShieldAlert,
@@ -30,6 +37,63 @@
 	let inspectingId = $state<string | null>(null);
 	let reviewingUpdateId = $state<string | null>(null);
 	let approvedPermDiff = $state(false);
+	let registryStatus = $state<LivePluginRegistryStatus | null>(null);
+	let syncingRegistry = $state(false);
+
+	$effect(() => {
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const srv = panelStore.activeServerId;
+		if (isLive && srv && panelStore.liveApiBase !== null) {
+			void fetchLivePluginRegistryStatus(panelStore.liveApiBase, panelStore.liveNodeId()).then(
+				(st) => {
+					if (st) registryStatus = st;
+				}
+			);
+		}
+	});
+
+	async function handleSyncRegistry() {
+		if (syncingRegistry) return;
+		syncingRegistry = true;
+		try {
+			if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+				const res = await syncLivePluginRegistry(
+					panelStore.liveApiBase,
+					{
+						registryUrl: panelStore.settings.registryUrl,
+						channel: panelStore.settings.registryChannel
+					},
+					panelStore.liveNodeId()
+				);
+				if (res.status) registryStatus = res.status;
+				if (res.ok) {
+					await panelStore.refreshLiveServer(panelStore.activeServerId);
+					toastStore.push('Plugin registry synced', {
+						description: res.message,
+						tone: 'ok'
+					});
+				} else {
+					toastStore.push('Registry sync failed (using local catalog)', {
+						description: res.message,
+						tone: 'warn'
+					});
+				}
+			} else {
+				registryStatus = {
+					registryUrl: panelStore.settings.registryUrl,
+					channel: panelStore.settings.registryChannel,
+					source: 'remote-verified',
+					lastSyncedAt: 'Just now',
+					pluginCount: panelStore.plugins.length,
+					signatureVerified: true,
+					publicKeyFingerprint: 'ed25519-official'
+				};
+				toastStore.push('Plugin catalog synced (preview)', { tone: 'ok' });
+			}
+		} finally {
+			syncingRegistry = false;
+		}
+	}
 
 	const inspectingPlugin = $derived(
 		inspectingId ? panelStore.getPlugin(inspectingId) ?? null : null
@@ -155,11 +219,39 @@
 	<section class="vp-card p-5">
 		<div class="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 			<div class="max-w-2xl">
-				<div class="flex items-center gap-2">
+				<div class="flex flex-wrap items-center gap-2">
 					<Badge tone="accent">{t('plugins.badge')}</Badge>
-					<span class="font-mono text-xs" style="color: var(--text-muted);">
-						Registry: {panelStore.settings.registryChannel}
-					</span>
+					<Badge
+						tone={registryStatus?.source === 'remote-verified'
+							? 'ok'
+							: registryStatus?.source === 'remote-cached' || registryStatus?.source === 'remote-unsigned'
+								? 'info'
+								: 'neutral'}
+					>
+						{#if registryStatus?.source === 'remote-verified'}
+							Remote Signed ({registryStatus.channel})
+						{:else if registryStatus?.source === 'remote-cached'}
+							Remote Cached ({registryStatus.channel})
+						{:else if registryStatus?.source === 'remote-unsigned'}
+							Remote Synced ({registryStatus.channel})
+						{:else}
+							Registry: {panelStore.settings.registryChannel}
+						{/if}
+					</Badge>
+					<button
+						type="button"
+						class="vp-btn vp-btn-ghost px-2 py-0.5 text-[11px]"
+						disabled={syncingRegistry}
+						onclick={() => void handleSyncRegistry()}
+					>
+						<RefreshCw size={11} class={syncingRegistry ? 'animate-spin' : ''} />
+						{syncingRegistry ? 'Syncing...' : 'Sync Registry'}
+					</button>
+					{#if registryStatus?.lastSyncedAt}
+						<span class="font-mono text-[11px]" style="color: var(--text-muted);">
+							Synced {registryStatus.lastSyncedAt}
+						</span>
+					{/if}
 				</div>
 				<h2 class="mt-2 text-lg font-semibold tracking-tight">{t('plugins.title')}</h2>
 				<p class="mt-1 text-sm" style="color: var(--text-secondary);">

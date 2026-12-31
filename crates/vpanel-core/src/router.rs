@@ -210,6 +210,8 @@ pub fn build_core_api_router(state: CoreApiState) -> Router {
         .route("/api/v1/security/ssh-port", post(security_ssh_port_handler))
         // Phase 3: Signed .vpkg Plugin Engine & Versioned UI Asset Server
         .route("/api/v1/plugins", get(plugins_list_handler))
+        .route("/api/v1/plugins/registry", get(plugins_registry_status_handler))
+        .route("/api/v1/plugins/registry/sync", post(plugins_registry_sync_handler))
         .route("/api/v1/plugins/{id}", delete(plugins_uninstall_handler))
         .route("/api/v1/plugins/{id}/install", post(plugins_install_handler))
         .route("/api/v1/plugins/{id}/update", post(plugins_update_handler))
@@ -1063,12 +1065,70 @@ fn plugin_error_response(err: PluginError) -> Response {
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct PluginRegistrySyncBody {
+    registry_url: Option<String>,
+    channel: Option<String>,
+}
+
 async fn plugins_list_handler(
     State(state): State<CoreApiState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PluginStatusView>>, StatusCode> {
     state.authorize(&headers)?;
     Ok(Json(state.plugins.list_plugins()))
+}
+
+async fn plugins_registry_status_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+) -> Result<Json<crate::plugins::RegistrySyncStatus>, StatusCode> {
+    state.authorize(&headers)?;
+    Ok(Json(state.plugins.registry_status()))
+}
+
+async fn plugins_registry_sync_handler(
+    State(state): State<CoreApiState>,
+    headers: HeaderMap,
+    body: Option<Json<PluginRegistrySyncBody>>,
+) -> Result<Response, StatusCode> {
+    state.authorize(&headers)?;
+    let (url, ch) = match body {
+        Some(Json(b)) => (b.registry_url, b.channel),
+        None => {
+            let s = state.settings.load();
+            (Some(s.registry_url), Some(s.registry_channel))
+        }
+    };
+    match state
+        .plugins
+        .sync_remote_registry(url.as_deref(), ch.as_deref())
+        .await
+    {
+        Ok(status) => {
+            let plugins = state.plugins.list_plugins();
+            Ok(Json(serde_json::json!({
+                "ok": true,
+                "message": format!(
+                    "Synced {} plugin(s) from {} ({})",
+                    status.plugin_count, status.registry_url, status.source
+                ),
+                "status": status,
+                "plugins": plugins
+            }))
+            .into_response())
+        }
+        Err(err) => Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "ok": false,
+                "message": err,
+                "status": state.plugins.registry_status()
+            })),
+        )
+            .into_response()),
+    }
 }
 
 async fn plugins_install_handler(
