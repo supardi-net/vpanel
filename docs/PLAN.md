@@ -16,6 +16,8 @@ This document outlines the phased development of **vPanel** from a standalone Sv
 | **Phase 3** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & 1-Click Rollback, Immutable UI Asset Server | `v0.3.0` | Completed |
 | **Phase 4** | 12 Official Live Sidecar Plugins (`nginx`, `docker`, `postgres`, `backup`, `mail`, `dns`, `fail2ban`, `redis`, `mariadb`, `php`, `uptime`, `git-apps`) + Enterprise Ops (Live Linux Security Audit, Alert Watchdog, 30d Time-Series, ACME v2, Adminer-lite SQL Browser) | `v0.4.0`–`v0.5.0` | Completed (12/12 Official Sidecars Live) |
 | **Phase 5** | 5-Layer Security Hardening, Customer Portal `:2083` Full Parity, Multi-Node 1-Click mTLS Auto-Enroll CA, Verified SHA-256 Self-Update + Atomic Rollback | `v0.5.0` | Completed |
+| **Phase 6** | Remote Signed Plugin Registry, Production Mail+CalDAV/CardDAV Auto-Discovery, Real WebAuthn Passkeys, `/account` Security Page, Real OpenSSH Hardening & Per-Plugin Docs | `v0.6.0`–`v0.7.1` | Completed |
+| **Phase 7** | Non-Root Plugin Sidecar Isolation (`User=vpanel-*`), Systemd Sandboxing, CI `cargo audit` & Full i18n Coverage | `v0.8.0` | Planned |
 
 ---
 
@@ -91,3 +93,26 @@ Goal: Build two ultra-lightweight Rust binaries:
 - [x] **Customer Portal (`:2083`) Live Feature Parity**: Tenant-scoped MariaDB Table Browser & SQL Runner (with SQL Isolation Guard `403`), full sandboxed File Manager (`mkdir`, `rename`, binary `upload`, `download`, anti-zip-slip `extract`), and per-domain live X.509 SSL status & Auto-SSL trigger.
 - [x] **Multi-Node Fleet 1-Click Join & Internal mTLS CA**: ECDSA P-256 Control Plane CA, 15-minute single-use join tokens, public rate-limited `POST /api/v1/fleet/enroll`, and `--join` / `--join-token` auto-provisioning in `scripts/install.sh`.
 - [x] **Panel Self-Update Engine**: Verified SHA-256 (`SHA256SUMS.txt`) release checks, dry-run verification, POSIX atomic binary swap, 15-second healthcheck auto-rollback watchdog, and `/settings/updates` UI.
+
+---
+
+## Phase 6: Production Polish, Passkeys, CalDAV/CardDAV & Real OpenSSH Hardening (`v0.6.0`–`v0.7.1` — Completed)
+
+- [x] **Remote Signed Plugin Registry (`v0.6.0`)**: Ed25519-signed remote catalog (`registry/index.json`), live sync API (`/api/v1/plugins/registry/sync`), and Marketplace Sync UI.
+- [x] **Mail <-> DNS Auto-Sync & Multi-Domain Auto-Discovery (`v0.6.1`–`v0.6.3`)**: 1-click Auto-Sync from Mail Server Suite to BIND9 DNS, Cloudflare/BIND `.txt` export, RFC 1035 BIND Zone Importer, Primary/Shared Mail Hostname detection, RFC 6186 SRV (`_imaps`, `_submissions`, `_submission`), wildcard Mozilla/Hyperbox Autoconfig XML, and Universal OS Daemon Prerequisite Detector across all 10 OS-backed plugins.
+- [x] **Enterprise CalDAV & CardDAV (`v0.7.0`)**: 1-line Radicale provisioner (`setup-stack.sh --caldav`) with zero-duplication Dovecot IMAP auth bridge, Nginx HTTPS `/dav/` proxy, RFC 6764 SRV/TXT discovery (`_caldavs._tcp`, `_carddavs._tcp`), and Dovecot RFC 6154 `Archive` auto-subscribe (`v0.7.1`).
+- [x] **Real WebAuthn Passkeys & `/account` Security Page (`v0.7.0`–`v0.7.1`)**: `webauthn-rs` (statically vendored OpenSSL) + SQLite `admin_passkeys`, dynamic `Origin`/`Host` RP resolution, dedicated `/account` page (Profile, Passkeys, 2FA QR, Active Sessions), and clean zero-clutter `/login` & `/portal/login` screens.
+- [x] **Real OpenSSH Hardening & Mail Header Privacy (`v0.7.0`–`v0.7.1`)**: `00-vpanel-hardening.conf` (`PasswordAuthentication no`, `PermitRootLogin prohibit-password`) with Anti-Lockout Guard & live `sshd -T` audit, Postfix `subcleanup` Anti-`RCVD_IN_PBL`, Fail2Ban mail jails, and complete 12-plugin docs (`docs/plugins/`).
+
+---
+
+## Phase 7: Least-Privilege Sidecar Isolation, Supply-Chain Audits & Full i18n (`v0.8.0` — Planned)
+
+- [ ] **Non-Root Plugin Sidecar Isolation (`User=vpanel-*`)**:
+  - Run plugin sidecars that do not require `root` (e.g. `uptime-monitor`, `redis-cache`, `git-apps`, `postgres-db`, `mariadb-db`, `s3-backup`, and worker parts of `mail-suite`) under dedicated unprivileged Linux users (`vpanel-<plugin>`) with least-privilege Unix socket & directory ACLs, so a vulnerability in a single plugin cannot escalate directly to `root`.
+- [ ] **Systemd Unit Sandboxing for `vpaneld.service`**:
+  - Apply `PrivateTmp=yes`, `ProtectKernelModules=yes`, `ProtectKernelTunables=yes`, and scoped filesystem write paths while preserving host management capabilities.
+- [ ] **Automated Supply-Chain Security Audits in CI**:
+  - Add `cargo audit` and `pnpm audit` checks to `.github/workflows/ci.yml` to catch vulnerable Rust/JS dependencies before release.
+- [ ] **Full Bilingual i18n Coverage (`en` / `id`)**:
+  - Complete translation keys for `/login`, `/portal/login`, `/account`, `/webmail`, and all 12 plugin workspaces plus a quick language switcher.

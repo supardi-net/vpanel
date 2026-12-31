@@ -16,6 +16,8 @@ Dokumen ini merinci tahapan pengembangan **vPanel** dari WebUI SvelteKit mandiri
 | **Phase 3** | Signed `.vpkg` Plugin Engine (Ed25519 + SHA-256), Permission Diff Guard, Atomic Symlink Update & Rollback 1-Klik, Immutable UI Asset Server | `v0.3.0` | Selesai |
 | **Phase 4** | 12 Plugin Sidecar Resmi Nyata (`nginx`, `docker`, `postgres`, `backup`, `mail`, `dns`, `fail2ban`, `redis`, `mariadb`, `php`, `uptime`, `git-apps`) + Enterprise Ops (Live Linux Security Audit, Alert Watchdog, Time-Series 30d, ACME v2, Adminer-lite SQL Browser) | `v0.4.0`–`v0.5.0` | Selesai (12/12 Sidecar Resmi Aktif) |
 | **Phase 5** | Hardening Keamanan 5-Lapis, Customer Portal `:2083` Full Parity, Multi-Node 1-Click mTLS Auto-Enroll CA, Verified SHA-256 Self-Update + Atomic Rollback | `v0.5.0` | Selesai |
+| **Phase 6** | Remote Signed Plugin Registry, Mail+CalDAV/CardDAV Auto-Discovery, Real WebAuthn Passkeys, Halaman `/account`, Real OpenSSH Hardening & Docs 12 Plugin | `v0.6.0`–`v0.7.1` | Selesai |
+| **Phase 7** | Isolasi Plugin Sidecar Non-Root (`User=vpanel-*`), Systemd Sandboxing, CI `cargo audit` & Cakupan Penuh i18n | `v0.8.0` | Direncanakan |
 
 ---
 
@@ -91,3 +93,26 @@ Tujuan: Membangun 2 binary Rust ultra-ringan:
 - [x] **Customer Portal (`:2083`) Full Parity**: Table Browser & SQL Runner khusus DB tenant (dengan SQL Isolation Guard `403`), File Manager ter-sandbox lengkap (`mkdir`, `rename`, binary `upload`, `download`, anti-zip-slip `extract`), serta status SSL X.509 live & tombol Issue Auto-SSL per domain.
 - [x] **Multi-Node Fleet 1-Click Join & Internal mTLS CA**: CA internal ECDSA P-256 di Control Plane, token join 15 menit sekali pakai, `POST /api/v1/fleet/enroll` ter-rate-limit, serta flag `--join` / `--join-token` di `scripts/install.sh`.
 - [x] **Panel Self-Update Engine**: Cek rilis GitHub terbaru, verifikasi checksum SHA-256 (`SHA256SUMS.txt`), dry-run, swap binary atomic POSIX, watchdog auto-rollback 15 detik, dan halaman `/settings/updates`.
+
+---
+
+## Phase 6: Produksi Live, Passkeys, CalDAV/CardDAV & Real OpenSSH Hardening (`v0.6.0`–`v0.7.1` — Selesai)
+
+- [x] **Remote Signed Plugin Registry (`v0.6.0`)**: Katalog plugin remote bertanda tangan Ed25519 (`registry/index.json`), sinkronisasi live (`/api/v1/plugins/registry/sync`), dan UI Registry Sync di Marketplace.
+- [x] **Mail <-> DNS Auto-Sync & Multi-Domain Auto-Discovery (`v0.6.1`–`v0.6.3`)**: Auto-Sync 1-klik Mail ke BIND9 DNS, Export Cloudflare/BIND `.txt`, BIND Zone Importer RFC 1035, deteksi Primary/Shared Mail Hostname, SRV RFC 6186 (`_imaps`, `_submissions`, `_submission`), wildcard Autoconfig XML (Hyperbox/Thunderbird/Apple Mail), dan Universal OS Prerequisite Detector di 10 plugin.
+- [x] **Enterprise CalDAV & CardDAV (`v0.7.0`)**: Provisioner 1-baris Radicale (`setup-stack.sh --caldav`) berbagi autentikasi Dovecot IMAP Argon2id tanpa duplikasi password, Nginx HTTPS `/dav/`, auto-discovery RFC 6764 (`_caldavs._tcp`, `_carddavs._tcp`), serta auto-subscribe folder `Archive` Dovecot (`v0.7.1`).
+- [x] **WebAuthn Passkeys & Halaman `/account` (`v0.7.0`–`v0.7.1`)**: `webauthn-rs` (OpenSSL vendored statis) + SQLite `admin_passkeys`, resolusi `Origin`/`Host` dinamis, halaman khusus `/account` (Profile, Passkeys, 2FA QR, Active Sessions), serta tampilan `/login` & `/portal/login` yang bersih.
+- [x] **Real OpenSSH Hardening & Mail Header Privacy (`v0.7.0`–`v0.7.1`)**: Penulisan nyata `/etc/ssh/sshd_config.d/00-vpanel-hardening.conf` dengan Anti-Lockout Guard & audit live `sshd -T`, Postfix `subcleanup` Anti-`RCVD_IN_PBL`, jail Fail2Ban mail, serta dokumentasi 12 plugin (`docs/plugins/`).
+
+---
+
+## Phase 7: Isolasi Sidecar Non-Root, Audit Supply-Chain & Full i18n (`v0.8.0` — Direncanakan)
+
+- [ ] **Isolasi Plugin Sidecar Non-Root (`User=vpanel-*`)**:
+  - Menurunkan hak akses plugin sidecar yang tidak membutuhkan `root` (seperti `uptime-monitor`, `redis-cache`, `git-apps`, `postgres-db`, `mariadb-db`, `s3-backup`, dan proses worker `mail-suite`) ke user Linux terisolasi (`vpanel-<plugin>`) dengan ACL direktori & Unix socket minimal — sehingga jika terdapat celah di 1 plugin, penyerang tidak otomatis memperoleh akses `root`.
+- [ ] **Systemd Sandboxing untuk `vpaneld.service`**:
+  - Menerapkan `PrivateTmp=yes`, `ProtectKernelModules=yes`, `ProtectKernelTunables=yes`, dan pembatasan jalur tulis seminimal mungkin tanpa mengganggu fungsi manajemen host.
+- [ ] **Audit Keamanan Supply-Chain Otomatis di CI**:
+  - Menambahkan `cargo audit` dan `pnpm audit` pada `.github/workflows/ci.yml` untuk mendeteksi CVE dependensi Rust/JS sebelum rilis.
+- [ ] **Cakupan Penuh Multi-Bahasa (`en` / `id`)**:
+  - Melengkapi terjemahan `t(...)` di `/login`, `/portal/login`, `/account`, `/webmail`, dan seluruh 12 workspace plugin + switcher bahasa cepat.

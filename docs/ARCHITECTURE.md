@@ -57,14 +57,15 @@ crates/
 │                             # PTY terminal, systemd, SafeFs, firewall, cron, Linux security audit,
 │                             # signed .vpkg plugin engine + Unix socket sidecar supervisor
 ├── vpaneld/                  # Control Plane: dual-port :8443/:2083, SQLite (fleet, audit, time-series,
-│                             # alerts, mailer, deploy webhooks, hosting), Internal Fleet mTLS CA,
-│                             # Verified SHA-256 Self-Update Engine, Fleet Proxy, rust-embed UI
+│                             # alerts, mailer, deploy webhooks, hosting, admin_passkeys), WebAuthn Passkeys
+│                             # (webauthn-rs + vendored OpenSSL), Internal Fleet mTLS CA, Verified SHA-256
+│                             # Self-Update Engine, Fleet Proxy, rust-embed UI
 ├── vpanel-agent/             # Headless Target VPS Agent: 0 KB WebUI, Bearer + native rustls mTLS
 ├── vpanel-plugin-nginx/      # Official Sidecar #1: Nginx vhosts, TLS 1.3/HSTS, ACME v2 Auto-SSL, WAF
 ├── vpanel-plugin-docker/     # Official Sidecar #2: Direct /var/run/docker.sock, Compose YAML & CIS Audit
 ├── vpanel-plugin-postgres/   # Official Sidecar #3: PostgreSQL Studio + Adminer-lite SQL & Table Browser
 ├── vpanel-plugin-backup/     # Official Sidecar #4: Restic AES-256 encrypted backups (S3/R2/SFTP/Local)
-├── vpanel-plugin-mail/       # Official Sidecar #5: Postfix + Dovecot mail_crypt + OpenDKIM + Rspamd + Webmail
+├── vpanel-plugin-mail/       # Official Sidecar #5: Postfix + Dovecot 2.3/2.4 + OpenDKIM + Radicale CalDAV/CardDAV + Webmail
 ├── vpanel-plugin-dns/        # Official Sidecar #6: Authoritative BIND9 zones, DNSSEC & live dig
 ├── vpanel-plugin-fail2ban/   # Official Sidecar #7: Fail2Ban jails, allowlist & loopback guard
 ├── vpanel-plugin-redis/      # Official Sidecar #8: Native RESP2 client, Redis 7 ACLs & slowlog

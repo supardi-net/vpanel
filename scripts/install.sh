@@ -19,6 +19,7 @@ set -eu
 #   --agent                 Install headless vpanel-agent (0 KB WebUI) instead of vpaneld
 #   --join <CONTROL_URL>    Auto-enroll this agent with a Control Plane and provision mTLS certs
 #   --join-token <TOKEN>    Single-use 15m join token generated in Control Plane (/servers)
+#   --advertise-ip <IP>     Public/VPN IPv4 advertised to Control Plane (auto-detected if omitted)
 #   --version <vX.Y.Z>      Install a specific GitHub Release tag (default: latest)
 #   --token <TOKEN>         Bearer token for standalone --agent mode (auto-generated if omitted)
 #   --bind <ADDR>           Bind address (default: 0.0.0.0:8443 for control, 0.0.0.0:9443 for agent)
@@ -35,6 +36,7 @@ VERSION="latest"
 AGENT_TOKEN=""
 JOIN_URL=""
 JOIN_TOKEN=""
+ADVERTISE_IP=""
 BIND_ADDR=""
 REGION=""
 HEADLESS="false"
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
     --agent)      MODE="agent"; shift ;;
     --join)       JOIN_URL="${2:?Missing value for --join}"; shift 2 ;;
     --join-token) JOIN_TOKEN="${2:?Missing value for --join-token}"; shift 2 ;;
+    --advertise-ip) ADVERTISE_IP="${2:?Missing value for --advertise-ip}"; shift 2 ;;
     --version)    VERSION="${2:?Missing value for --version}"; shift 2 ;;
     --token)      AGENT_TOKEN="${2:?Missing value for --token}"; shift 2 ;;
     --bind)       BIND_ADDR="${2:?Missing value for --bind}"; shift 2 ;;
@@ -187,7 +190,17 @@ if [ "$MODE" = "agent" ]; then
     command -v python3 >/dev/null 2>&1 || err "python3 is required to parse the mTLS enrollment response."
     CLEAN_JOIN_URL="${JOIN_URL%/}"
     AGENT_HOST="$(hostname -f 2>/dev/null || hostname)"
-    AGENT_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
+    if [ -n "$ADVERTISE_IP" ]; then
+      AGENT_IP="$ADVERTISE_IP"
+    else
+      # Prefer public IPv4 (handles cloud VPSes behind NAT/VPC where `hostname -I` returns 10.x/172.x/192.168.x)
+      AGENT_IP="$(curl -4fsS --max-time 4 https://api.ipify.org 2>/dev/null || curl -4fsS --max-time 4 https://ifconfig.me/ip 2>/dev/null || true)"
+      AGENT_IP="$(printf '%s' "$AGENT_IP" | tr -d '[:space:]')"
+      case "$AGENT_IP" in
+        *.*.*.*) ;;
+        *) AGENT_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')" ;;
+      esac
+    fi
     log "Auto-enrolling agent '${AGENT_HOST}' (${AGENT_IP}:${AGENT_PORT}) with ${CLEAN_JOIN_URL}..."
 
     ENROLL_PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"joinToken":sys.argv[1],"hostname":sys.argv[2],"ip":sys.argv[3],"port":int(sys.argv[4]),"region":sys.argv[5]}))' "$JOIN_TOKEN" "$AGENT_HOST" "$AGENT_IP" "$AGENT_PORT" "$NODE_REGION")"

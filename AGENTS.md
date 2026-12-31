@@ -6,7 +6,7 @@ File ini menjadi sumber kebenaran utama (context & rules) bagi AI coding agent y
 vPanel adalah VPS Control Panel berbasis **Rust (backend core)** + **SvelteKit SPA (WebUI)** dengan filosofi **Micro-Core + Downloadable Plugins**:
 - Core panel harus tetap kecil, cepat, dan minim dependensi runtime.
 - Semua layanan domain besar (Mail Server, Web Server, Database, Docker, DNS, Backup, Monitoring Lanjutan) adalah **plugin terpisah** yang dapat diunduh, dipasang, diaktifkan/nonaktifkan, diperbarui, dan dicopot.
-- Tahap saat ini (**Phase 4 — v0.4.0**): Core panel Rust (`vpanel-core`, `vpaneld` + SQLite, headless `vpanel-agent`), Signed `.vpkg` Plugin Engine + Unix Domain Socket Sidecar Supervisor, 3-Node Docker Sandbox, serta **plugin sidecar resmi nyata pertama (`crates/vpanel-plugin-nginx`)** yang menulis vhost Nginx, memvalidasi `nginx -t`, dan me-reload Nginx secara nyata sudah lengkap.
+- Tahap saat ini (**Phase 6 selesai — v0.7.1**, menuju **Phase 7 — v0.8.0**): Core panel Rust (`vpanel-core`, `vpaneld` + SQLite + WebAuthn Passkeys, headless `vpanel-agent`), Signed `.vpkg` Plugin Engine + Remote Signed Registry + Unix Domain Socket Sidecar Supervisor, **12 plugin sidecar resmi nyata** (dokumentasi fitur lengkap di `docs/plugins/`), Enterprise Mail + CalDAV/CardDAV Auto-Discovery, Real OpenSSH Hardening (`00-vpanel-hardening.conf`), halaman `/account`, dan 3-Node Docker Sandbox.
 
 ## 2. Struktur Direktori
 - `web/` — Proyek SvelteKit (Svelte 5 Runes, TypeScript, Tailwind CSS v4, `@sveltejs/adapter-static`).
