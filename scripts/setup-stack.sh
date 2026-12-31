@@ -24,6 +24,8 @@ set -eu
 #   --postgres                  Install & enable PostgreSQL Server
 #   --redis                     Install & enable Redis Server (bound to 127.0.0.1)
 #   --php                       Install PHP-FPM + common WordPress/Laravel extensions
+#   --mail                      Install & configure Postfix (:25/:465/:587), Dovecot (:993) & OpenDKIM (:8891)
+#   --mail-domain <DOMAIN>      With --mail: primary mail domain (e.g. vpanel.dev -> hostname mail.vpanel.dev)
 #   --fail2ban                  Install & enable Fail2Ban intrusion shield
 #   --backup                    Install Restic encrypted backup CLI
 #   --all-web                   Shortcut: --nginx --mariadb --php --redis --fail2ban --backup
@@ -36,6 +38,8 @@ DO_MARIADB="false"
 DO_POSTGRES="false"
 DO_REDIS="false"
 DO_PHP="false"
+DO_MAIL="false"
+MAIL_DOMAIN=""
 DO_FAIL2BAN="false"
 DO_BACKUP="false"
 LOCK_LOCAL="false"
@@ -56,6 +60,8 @@ while [ $# -gt 0 ]; do
     --postgres)      DO_POSTGRES="true"; shift ;;
     --redis)         DO_REDIS="true"; shift ;;
     --php)           DO_PHP="true"; shift ;;
+    --mail)          DO_MAIL="true"; shift ;;
+    --mail-domain)   MAIL_DOMAIN="${2:?Missing value for --mail-domain}"; shift 2 ;;
     --fail2ban)      DO_FAIL2BAN="true"; shift ;;
     --backup)        DO_BACKUP="true"; shift ;;
     --all-web)
@@ -302,6 +308,68 @@ if [ "$DO_BACKUP" = "true" ]; then
   log "Installing Restic..."
   apt_install restic
   ok "Restic ready."
+fi
+
+# ---------- 9. Mail Server Stack (Postfix + Dovecot + OpenDKIM) ----------
+if [ "$DO_MAIL" = "true" ]; then
+  log "Installing Postfix (:25/:465/:587), Dovecot (:993) & OpenDKIM (:8891)..."
+  apt_install postfix dovecot-core dovecot-imapd dovecot-lmtpd opendkim opendkim-tools
+
+  if [ -z "$MAIL_DOMAIN" ]; then
+    HOST_FQDN="$(hostname -f 2>/dev/null || cat /etc/hostname 2>/dev/null || echo 'localhost')"
+    MAIL_DOMAIN="${HOST_FQDN#mail.}"
+  fi
+  MAIL_HOST="mail.${MAIL_DOMAIN}"
+  echo "$MAIL_HOST" > /etc/mailname
+
+  postconf -e "myhostname = ${MAIL_HOST}"
+  postconf -e "mydomain = ${MAIL_DOMAIN}"
+  postconf -e "myorigin = /etc/mailname"
+  postconf -e "inet_interfaces = all"
+  postconf -e "inet_protocols = ipv4"
+  postconf -e "mynetworks = 127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+
+  # Enable Submission (:587) & SMTPS (:465)
+  postconf -M submission/inet="submission inet n - y - - smtpd"
+  postconf -P "submission/inet/syslog_name=postfix/submission"
+  postconf -P "submission/inet/smtpd_tls_security_level=may"
+  postconf -P "submission/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
+
+  MAIL_DATA="/var/lib/vpanel/plugins/installed/mail-suite/data"
+  mkdir -p "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot"
+  touch "${MAIL_DATA}/opendkim/KeyTable" "${MAIL_DATA}/opendkim/SigningTable" "${MAIL_DATA}/opendkim/TrustedHosts"
+  chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/installed \
+            /var/lib/vpanel/plugins/installed/mail-suite "$MAIL_DATA" \
+            "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot"
+
+  cat > /etc/opendkim.conf <<EOF
+Syslog                  yes
+UMask                   007
+Socket                  inet:8891@localhost
+PidFile                 /run/opendkim/opendkim.pid
+Mode                    sv
+Canonicalization        relaxed/simple
+KeyTable                refile:${MAIL_DATA}/opendkim/KeyTable
+SigningTable            refile:${MAIL_DATA}/opendkim/SigningTable
+InternalHosts           refile:${MAIL_DATA}/opendkim/TrustedHosts
+ExternalIgnoreList      refile:${MAIL_DATA}/opendkim/TrustedHosts
+EOF
+
+  postconf -e "milter_default_action = accept"
+  postconf -e "milter_protocol = 6"
+  postconf -e "smtpd_milters = inet:127.0.0.1:8891"
+  postconf -e "non_smtpd_milters = inet:127.0.0.1:8891"
+
+  if command -v ufw >/dev/null 2>&1; then
+    ufw allow 25/tcp comment 'SMTP' >/dev/null 2>&1 || true
+    ufw allow 465/tcp comment 'SMTPS' >/dev/null 2>&1 || true
+    ufw allow 587/tcp comment 'SMTP Submission' >/dev/null 2>&1 || true
+    ufw allow 993/tcp comment 'IMAPS' >/dev/null 2>&1 || true
+  fi
+
+  systemctl enable --now opendkim dovecot postfix
+  systemctl restart opendkim dovecot postfix
+  ok "Mail Stack ready (${MAIL_HOST}: Postfix :25/:587, Dovecot :993, OpenDKIM :8891)."
 fi
 
 if [ "$NEED_VPANELD_RESTART" = "true" ] && systemctl list-unit-files vpaneld.service >/dev/null 2>&1; then

@@ -1,13 +1,26 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { fetchLivePluginHealth } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import Skeleton from '#lib/components/ui/Skeleton.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Download, Power, RotateCcw, RotateCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import {
+		AlertTriangle,
+		Copy,
+		Download,
+		Power,
+		RefreshCw,
+		RotateCcw,
+		RotateCw,
+		ShieldCheck,
+		Terminal,
+		Trash2
+	} from '@lucide/svelte';
 	import type { Component, Snippet } from 'svelte';
 
 	export interface PluginNavItem {
@@ -30,6 +43,209 @@
 	let { pluginId, stackLabel, navAriaLabel, navItems, children }: Props = $props();
 
 	const plugin = $derived(panelStore.getPlugin(pluginId));
+
+	// --- Universal OS Daemon Prerequisite Detection (Live Mode) ---
+	const STACK_BASE_CMD =
+		'curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sudo sh -s --';
+
+	interface DaemonCheckBadge {
+		label: string;
+		ok: boolean;
+	}
+
+	interface PrereqDiagnosis {
+		title: string;
+		description: string;
+		command: string;
+		checks: DaemonCheckBadge[];
+	}
+
+	const MONITORED_PLUGINS = new Set([
+		'nginx-proxy',
+		'powerdns',
+		'mariadb-db',
+		'postgres-db',
+		'redis-cache',
+		'php-wordpress',
+		'fail2ban-shield',
+		's3-backup',
+		'docker-engine'
+	]);
+
+	let liveHealth = $state<Record<string, unknown> | null>(null);
+	let checkingPrereq = $state(false);
+
+	async function refreshPluginHealth() {
+		if (
+			!MONITORED_PLUGINS.has(pluginId) ||
+			panelStore.backendMode !== 'live' ||
+			panelStore.liveApiBase === null
+		) {
+			liveHealth = null;
+			return;
+		}
+		checkingPrereq = true;
+		try {
+			liveHealth = await fetchLivePluginHealth(
+				panelStore.liveApiBase,
+				pluginId,
+				panelStore.liveNodeId()
+			);
+		} finally {
+			checkingPrereq = false;
+		}
+	}
+
+	$effect(() => {
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const srv = panelStore.activeServerId;
+		const pid = pluginId;
+		const active = plugin?.status === 'installed' && plugin?.enabled;
+		if (isLive && srv && active && MONITORED_PLUGINS.has(pid)) {
+			void refreshPluginHealth();
+		} else {
+			liveHealth = null;
+		}
+	});
+
+	const prereqDiagnosis = $derived.by((): PrereqDiagnosis | null => {
+		if (!liveHealth) return null;
+		const h = liveHealth;
+		switch (pluginId) {
+			case 'nginx-proxy': {
+				const ok = Boolean(h.nginxInstalled);
+				if (ok) return null;
+				return {
+					title: 'Nginx Web Server Not Installed',
+					description:
+						'The Nginx plugin is active, but the nginx binary is not installed on this VPS yet.',
+					command: `${STACK_BASE_CMD} --nginx`,
+					checks: [{ label: 'nginx binary', ok }]
+				};
+			}
+			case 'powerdns': {
+				const bindOk = Boolean(h.bindInstalled);
+				const checkOk = Boolean(h.checkzoneInstalled);
+				const digOk = Boolean(h.digInstalled);
+				if (bindOk && checkOk && digOk) return null;
+				return {
+					title: 'BIND9 Authoritative DNS Daemons Missing',
+					description:
+						'Install & wire BIND9 (port 53), named-checkzone, and dig so DNS zones publish live.',
+					command: `${STACK_BASE_CMD} --dns`,
+					checks: [
+						{ label: 'BIND9 (named)', ok: bindOk },
+						{ label: 'named-checkzone', ok: checkOk },
+						{ label: 'dig (dnsutils)', ok: digOk }
+					]
+				};
+			}
+			case 'mariadb-db': {
+				const inst = Boolean(h.mariadbInstalled);
+				const conn = Boolean(h.mariadbConnected);
+				if (inst && conn) return null;
+				return {
+					title: 'MariaDB / MySQL Server Not Running',
+					description:
+						'Install and start mariadb-server on this VPS so databases, users, and SQL Runner work live.',
+					command: `${STACK_BASE_CMD} --mariadb`,
+					checks: [
+						{ label: 'mariadb binary', ok: inst },
+						{ label: 'MariaDB daemon', ok: conn }
+					]
+				};
+			}
+			case 'postgres-db': {
+				const conn = Boolean(h.pgConnected);
+				if (conn) return null;
+				return {
+					title: 'PostgreSQL Server Not Reachable',
+					description:
+						'Install and start postgresql on this VPS to manage databases, roles, and SQL queries.',
+					command: `${STACK_BASE_CMD} --postgres`,
+					checks: [{ label: 'PostgreSQL daemon', ok: conn }]
+				};
+			}
+			case 'redis-cache': {
+				const inst = Boolean(h.redisInstalled);
+				const conn = Boolean(h.redisConnected);
+				if (inst && conn) return null;
+				return {
+					title: 'Redis Server Not Running',
+					description:
+						'Install and start redis-server bound to 127.0.0.1:6379 to enable live cache metrics & ACLs.',
+					command: `${STACK_BASE_CMD} --redis`,
+					checks: [
+						{ label: 'redis-server', ok: inst },
+						{ label: 'Redis :6379', ok: conn }
+					]
+				};
+			}
+			case 'php-wordpress': {
+				const inst = Boolean(h.phpInstalled);
+				const fpm = Boolean(h.fpmRunning);
+				if (inst && fpm) return null;
+				return {
+					title: 'PHP-FPM Runtime Not Running',
+					description:
+						'Install PHP-FPM and common WordPress/Laravel extensions so PHP sites can execute.',
+					command: `${STACK_BASE_CMD} --php`,
+					checks: [
+						{ label: 'PHP binary', ok: inst },
+						{ label: 'PHP-FPM service', ok: fpm }
+					]
+				};
+			}
+			case 'fail2ban-shield': {
+				const inst = Boolean(h.fail2banInstalled);
+				const run = Boolean(h.fail2banRunning);
+				if (inst && run) return null;
+				return {
+					title: 'Fail2Ban Intrusion Shield Not Running',
+					description:
+						'Install and enable fail2ban on this VPS to activate live SSH, Nginx, and Mail jails.',
+					command: `${STACK_BASE_CMD} --fail2ban`,
+					checks: [
+						{ label: 'fail2ban-client', ok: inst },
+						{ label: 'fail2ban service', ok: run }
+					]
+				};
+			}
+			case 's3-backup': {
+				const inst = Boolean(h.resticInstalled);
+				if (inst) return null;
+				return {
+					title: 'Restic Encrypted Backup CLI Not Installed',
+					description:
+						'Install restic on this VPS to run AES-256 encrypted local, S3, R2, and SFTP backups.',
+					command: `${STACK_BASE_CMD} --backup`,
+					checks: [{ label: 'restic binary', ok: inst }]
+				};
+			}
+			case 'docker-engine': {
+				const conn = Boolean(h.dockerConnected);
+				if (conn) return null;
+				return {
+					title: 'Docker Engine Not Reachable (/var/run/docker.sock)',
+					description:
+						'Install and start Docker Engine on this VPS to manage containers, images, and Compose stacks.',
+					command: 'curl -fsSL https://get.docker.com | sudo sh && sudo systemctl enable --now docker',
+					checks: [{ label: 'Docker socket', ok: conn }]
+				};
+			}
+			default:
+				return null;
+		}
+	});
+
+	async function copyPrereqCommand(cmd: string) {
+		try {
+			await navigator.clipboard.writeText(cmd);
+			toastStore.push('Setup command copied — paste in Web Terminal or SSH', { tone: 'ok' });
+		} catch {
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
+		}
+	}
 
 	async function handleUninstall() {
 		if (!plugin) return;
@@ -210,6 +426,68 @@
 				</div>
 			</div>
 		</section>
+
+		<!-- Universal Live OS Daemon Prerequisite Banner -->
+		{#if prereqDiagnosis}
+			<section
+				class="rounded-xl border p-4 space-y-3"
+				style="background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, var(--border-subtle));"
+			>
+				<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+					<div class="space-y-1.5">
+						<div class="flex flex-wrap items-center gap-2">
+							<AlertTriangle size={16} style="color: var(--warn);" />
+							<h3 class="text-xs font-semibold" style="color: var(--text-primary);">
+								{prereqDiagnosis.title}
+							</h3>
+						</div>
+						<p class="text-xs leading-relaxed" style="color: var(--text-secondary);">
+							{prereqDiagnosis.description}
+						</p>
+						<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+							{#each prereqDiagnosis.checks as chk (chk.label)}
+								<Badge tone={chk.ok ? 'ok' : 'danger'} dot>
+									{chk.label}: {chk.ok ? 'Ready' : 'Missing'}
+								</Badge>
+							{/each}
+						</div>
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2 shrink-0">
+						<a href="/terminal" class="vp-btn vp-btn-secondary text-xs">
+							<Terminal size={12} />
+							Open Web Terminal
+						</a>
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary text-xs"
+							disabled={checkingPrereq}
+							onclick={() => void refreshPluginHealth()}
+						>
+							<RefreshCw size={12} class={checkingPrereq ? 'animate-spin' : ''} />
+							{checkingPrereq ? 'Checking...' : 'Re-Check'}
+						</button>
+					</div>
+				</div>
+
+				<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+					<code
+						class="flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-[11px]"
+						style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+					>
+						{prereqDiagnosis.command}
+					</code>
+					<button
+						type="button"
+						class="vp-btn vp-btn-primary shrink-0 text-xs"
+						onclick={() => void copyPrereqCommand(prereqDiagnosis.command)}
+					>
+						<Copy size={13} />
+						Copy 1-Line Setup
+					</button>
+				</div>
+			</section>
+		{/if}
 
 		<!-- Left Sub-Navigation + Active Plugin Sub-Route -->
 		<div class="flex flex-col gap-6 md:flex-row md:items-start">

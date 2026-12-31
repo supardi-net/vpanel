@@ -1,22 +1,28 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { fetchLiveMailHealth, type LiveMailHealth } from '#lib/api/client';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import PluginIcon from '#lib/components/ui/PluginIcon.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		AlertTriangle,
+		Copy,
 		Download,
 		FileText,
 		Globe,
 		Inbox,
 		Mail,
 		Power,
+		RefreshCw,
 		RotateCw,
 		Shield,
 		ShieldCheck,
 		SlidersHorizontal,
+		Terminal,
 		Trash2
 	} from '@lucide/svelte';
 	import type { Snippet } from 'svelte';
@@ -28,6 +34,54 @@
 	let { children }: Props = $props();
 
 	const plugin = $derived(panelStore.getPlugin('mail-suite'));
+	let mailHealth = $state<LiveMailHealth | null>(null);
+	let checkingHealth = $state(false);
+
+	const mailDomainHint = $derived(
+		panelStore.mail.domains[0]?.domain ??
+			(panelStore.system.hostname.includes('.')
+				? panelStore.system.hostname.replace(/^[^.]+\./, '')
+				: 'yourdomain.com')
+	);
+
+	const mailSetupCommand = $derived(
+		`curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sudo sh -s -- --mail --mail-domain ${mailDomainHint}`
+	);
+
+	const mailStackNeedsSetup = $derived.by(() => {
+		if (!mailHealth) return false;
+		const smtpReady = mailHealth.postfixInstalled && mailHealth.smtpSubmissionActive !== false;
+		const imapReady = mailHealth.dovecotInstalled && mailHealth.imapActive !== false;
+		return !smtpReady || !imapReady || !mailHealth.opendkimInstalled;
+	});
+
+	async function refreshMailHealth() {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		checkingHealth = true;
+		try {
+			mailHealth = await fetchLiveMailHealth(panelStore.liveApiBase, panelStore.liveNodeId());
+		} finally {
+			checkingHealth = false;
+		}
+	}
+
+	$effect(() => {
+		const isLive = panelStore.backendMode === 'live' && panelStore.liveApiBase !== null;
+		const srv = panelStore.activeServerId;
+		const installed = plugin?.status === 'installed' && plugin?.enabled;
+		if (isLive && srv && installed) {
+			void refreshMailHealth();
+		}
+	});
+
+	async function copyMailSetupCommand() {
+		try {
+			await navigator.clipboard.writeText(mailSetupCommand);
+			toastStore.push('Mail stack install command copied', { tone: 'ok' });
+		} catch {
+			toastStore.push('Could not copy automatically', { tone: 'warn' });
+		}
+	}
 
 	const mailNav = [
 		{ href: '/plugins/mail-suite', label: 'Domains', icon: Globe, match: 'domains' as const },
@@ -193,6 +247,87 @@
 				</div>
 			</div>
 		</section>
+
+		<!-- Live OS Mail Daemon Prerequisite Check -->
+		{#if mailStackNeedsSetup && mailHealth}
+			<section
+				class="rounded-xl border p-4 space-y-3"
+				style="background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, var(--border-subtle));"
+			>
+				<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-start">
+					<div class="space-y-1.5">
+						<div class="flex flex-wrap items-center gap-2">
+							<AlertTriangle size={16} style="color: var(--warn);" />
+							<h3 class="text-xs font-semibold" style="color: var(--text-primary);">
+								Mail Server OS Daemons Required (Postfix / Dovecot / OpenDKIM)
+							</h3>
+						</div>
+						<p class="text-xs leading-relaxed" style="color: var(--text-secondary);">
+							The vPanel Mail plugin is active, but one or more Linux mail daemons are not installed or listening yet. Sending/receiving email will fail until you provision the mail stack on this VPS.
+						</p>
+						<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+							<Badge
+								tone={mailHealth.postfixInstalled && mailHealth.smtpSubmissionActive !== false
+									? 'ok'
+									: 'danger'}
+								dot
+							>
+								Postfix SMTP :587 {mailHealth.postfixInstalled && mailHealth.smtpSubmissionActive !== false ? 'Ready' : 'Not Listening'}
+							</Badge>
+							<Badge
+								tone={mailHealth.dovecotInstalled && mailHealth.imapActive !== false
+									? 'ok'
+									: 'danger'}
+								dot
+							>
+								Dovecot IMAP :993 {mailHealth.dovecotInstalled && mailHealth.imapActive !== false ? 'Ready' : 'Not Listening'}
+							</Badge>
+							<Badge
+								tone={mailHealth.opendkimInstalled && mailHealth.dkimMilterActive
+									? 'ok'
+									: 'warn'}
+								dot
+							>
+								OpenDKIM :8891 {mailHealth.opendkimInstalled && mailHealth.dkimMilterActive ? 'Active' : 'Missing'}
+							</Badge>
+						</div>
+					</div>
+
+					<div class="flex flex-wrap items-center gap-2 shrink-0">
+						<a href="/terminal" class="vp-btn vp-btn-secondary text-xs">
+							<Terminal size={12} />
+							Open Web Terminal
+						</a>
+						<button
+							type="button"
+							class="vp-btn vp-btn-secondary text-xs"
+							disabled={checkingHealth}
+							onclick={() => void refreshMailHealth()}
+						>
+							<RefreshCw size={12} class={checkingHealth ? 'animate-spin' : ''} />
+							{checkingHealth ? 'Checking...' : 'Re-Check Daemons'}
+						</button>
+					</div>
+				</div>
+
+				<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+					<code
+						class="flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-[11px]"
+						style="background: var(--bg-surface); border-color: var(--border-subtle); color: var(--text-primary);"
+					>
+						{mailSetupCommand}
+					</code>
+					<button
+						type="button"
+						class="vp-btn vp-btn-primary shrink-0 text-xs"
+						onclick={() => void copyMailSetupCommand()}
+					>
+						<Copy size={13} />
+						Copy 1-Line Setup
+					</button>
+				</div>
+			</section>
+		{/if}
 
 		<!-- Left Sub-Navigation + Active Mail Route -->
 		<div class="flex flex-col gap-6 md:flex-row md:items-start">

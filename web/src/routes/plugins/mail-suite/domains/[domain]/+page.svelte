@@ -25,6 +25,8 @@
 		Copy,
 		Download,
 		ExternalLink,
+		Eye,
+		EyeOff,
 		Filter,
 		Forward,
 		Globe,
@@ -341,6 +343,8 @@
 	// Mailbox form (auto-scoped to current domain!)
 	let mbLocalPart = $state('');
 	let mbPassword = $state('');
+	let showMbPassword = $state(false);
+	let showNewMailboxPassword = $state(false);
 	let mbQuotaGb = $state(5);
 
 	// Alias form (auto-scoped to current domain!)
@@ -1291,14 +1295,30 @@
 						Generate strong password
 					</button>
 				</div>
-				<input
-					type="text"
-					required
-					bind:value={mbPassword}
-					placeholder="Click Generate or enter strong password"
-					aria-label="Initial Password"
-					class="vp-input w-full font-mono"
-				/>
+				<div class="relative">
+					<input
+						type={showMbPassword ? 'text' : 'password'}
+						required
+						autocomplete="new-password"
+						bind:value={mbPassword}
+						placeholder="Click Generate or enter strong password"
+						aria-label="Initial Password"
+						class="vp-input w-full pr-10 font-mono"
+					/>
+					<button
+						type="button"
+						class="absolute inset-y-0 right-0 flex items-center px-3"
+						style="color: var(--text-muted);"
+						aria-label={showMbPassword ? 'Hide password' : 'Show password'}
+						onclick={() => (showMbPassword = !showMbPassword)}
+					>
+						{#if showMbPassword}
+							<EyeOff size={15} />
+						{:else}
+							<Eye size={15} />
+						{/if}
+					</button>
+				</div>
 			</div>
 
 			<label class="block max-w-[12rem] space-y-1.5 text-xs font-medium">
@@ -1481,15 +1501,31 @@
 							Generate strong
 						</button>
 					</div>
-					<!-- svelte-ignore a11y_autofocus -->
-					<input
-						id="mb-new-pass"
-						type="text"
-						autofocus
-						bind:value={newMailboxPassword}
-						placeholder="At least 8 characters (or leave blank)"
-						class="vp-input w-full font-mono"
-					/>
+					<div class="relative">
+						<!-- svelte-ignore a11y_autofocus -->
+						<input
+							id="mb-new-pass"
+							type={showNewMailboxPassword ? 'text' : 'password'}
+							autofocus
+							autocomplete="new-password"
+							bind:value={newMailboxPassword}
+							placeholder="At least 8 characters (or leave blank)"
+							class="vp-input w-full pr-10 font-mono"
+						/>
+						<button
+							type="button"
+							class="absolute inset-y-0 right-0 flex items-center px-3"
+							style="color: var(--text-muted);"
+							aria-label={showNewMailboxPassword ? 'Hide password' : 'Show password'}
+							onclick={() => (showNewMailboxPassword = !showNewMailboxPassword)}
+						>
+							{#if showNewMailboxPassword}
+								<EyeOff size={15} />
+							{:else}
+								<Eye size={15} />
+							{/if}
+						</button>
+					</div>
 				</div>
 			</form>
 		{/if}

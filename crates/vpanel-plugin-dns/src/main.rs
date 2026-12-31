@@ -137,6 +137,15 @@ impl AppState {
         let dnssec_dir = self.data_dir.join("dnssec");
         fs::create_dir_all(&zones_dir).map_err(|e| format!("mkdir zones failed: {e}"))?;
         fs::create_dir_all(&dnssec_dir).map_err(|e| format!("mkdir dnssec failed: {e}"))?;
+        // Ensure BIND9 (`bind` user) can traverse parent directories even when vpaneld runs with UMask=0027
+        let mut cur: Option<&Path> = Some(&self.data_dir);
+        while let Some(dir) = cur {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+            if dir == Path::new("/var/lib/vpanel") || dir.file_name().is_none() {
+                break;
+            }
+            cur = dir.parent();
+        }
         let _ = fs::set_permissions(&zones_dir, fs::Permissions::from_mode(0o755));
         let _ = fs::set_permissions(&dnssec_dir, fs::Permissions::from_mode(0o700));
 

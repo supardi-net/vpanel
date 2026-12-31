@@ -1182,21 +1182,34 @@ fn probe_dns_record(record_type: &str, name: &str, needle: &str) -> bool {
     if !command_exists("dig") {
         return false;
     }
-    let Ok(out) = StdCommand::new("dig")
-        .args(["+short", "+time=2", "+tries=1", record_type, name])
-        .output()
-    else {
-        return false;
+    let needle_lc = needle.to_lowercase();
+    let check_with = |extra_args: &[&str]| -> bool {
+        let mut cmd = StdCommand::new("dig");
+        for a in extra_args {
+            cmd.arg(a);
+        }
+        cmd.args(["+short", "+time=2", "+tries=1", record_type, name]);
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let body = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        if needle_lc.is_empty() {
+            !body.trim().is_empty()
+        } else {
+            body.contains(&needle_lc)
+        }
     };
-    if !out.status.success() {
-        return false;
+
+    // 1. Check local authoritative BIND9 first (instant, zero negative-cache delay when hosted via vPanel DNS)
+    let local_port = std::env::var("VPANEL_DNS_PORT").unwrap_or_else(|_| "53".to_string());
+    if check_with(&["@127.0.0.1", "-p", &local_port]) {
+        return true;
     }
-    let body = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    if needle.is_empty() {
-        !body.trim().is_empty()
-    } else {
-        body.contains(&needle.to_lowercase())
-    }
+    // 2. Fallback to system resolver & Cloudflare 1.1.1.1 (for external DNS like Cloudflare/Route53)
+    check_with(&[]) || check_with(&["@1.1.1.1"])
 }
 
 fn dir_size_bytes(path: &Path, depth: usize) -> u64 {
@@ -1273,6 +1286,10 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
     let rspamd_installed = command_exists("rspamc") || command_exists("rspamd");
     let dkim_milter_active =
         tcp_port_listening("127.0.0.1:8891") || tcp_port_listening("127.0.0.1:11332");
+    let smtp_submission_active = tcp_port_listening("127.0.0.1:587");
+    let smtp_port25_active = tcp_port_listening("127.0.0.1:25");
+    let imap_active =
+        tcp_port_listening("127.0.0.1:993") || tcp_port_listening("127.0.0.1:143");
     let rspamd_stats = query_rspamd_live_stats();
     let postscreen_active = fs::read_to_string("/etc/postfix/master.cf")
         .map(|s| s.contains("postscreen"))
@@ -1289,6 +1306,9 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
         "dovecotInstalled": dovecot_installed,
         "opendkimInstalled": opendkim_installed,
         "dkimMilterActive": dkim_milter_active,
+        "smtpSubmissionActive": smtp_submission_active,
+        "smtpPort25Active": smtp_port25_active,
+        "imapActive": imap_active,
         "rspamdInstalled": rspamd_installed,
         "rspamdMilterActive": tcp_port_listening("127.0.0.1:11332"),
         "rspamdStats": rspamd_stats,

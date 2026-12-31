@@ -8750,3 +8750,51 @@ export async function syncLivePluginRegistry(
 		return { ok: false, message: 'Could not reach vpaneld plugin registry endpoint' };
 	}
 }
+
+export interface LiveMailHealth {
+	ok: boolean;
+	postfixInstalled: boolean;
+	dovecotInstalled: boolean;
+	opendkimInstalled: boolean;
+	dkimMilterActive: boolean;
+	smtpSubmissionActive?: boolean;
+	smtpPort25Active?: boolean;
+	imapActive?: boolean;
+	rspamdInstalled: boolean;
+}
+
+export async function fetchLivePluginHealth(
+	base: string,
+	pluginId: string,
+	nodeId?: string
+): Promise<Record<string, unknown> | null> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/${encodeURIComponent(pluginId)}/proxy/health`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return null;
+		return (await res.json()) as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchLiveMailHealth(
+	base: string,
+	nodeId?: string
+): Promise<LiveMailHealth | null> {
+	try {
+		const res = await fetch(`${nodeApiPrefix(base, nodeId)}/plugins/mail-suite/proxy/health`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return null;
+		return (await res.json()) as LiveMailHealth;
+	} catch {
+		return null;
+	}
+}
