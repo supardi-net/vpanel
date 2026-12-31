@@ -430,11 +430,33 @@
 		});
 	}
 
+	const primaryMailHost = $derived.by(() => {
+		if (!mailDomain) return '';
+		const sysHost = (panelStore.system.hostname ?? '').trim().toLowerCase().replace(/\.$/, '');
+		const isPublicMailSysHost =
+			sysHost.startsWith('mail.') &&
+			sysHost.split('.').length >= 3 &&
+			!sysHost.endsWith('.local') &&
+			!sysHost.endsWith('.localhost') &&
+			!sysHost.endsWith('.internal') &&
+			!sysHost.endsWith('.lan');
+		const firstDomain = panelStore.mail.domains[0]?.domain?.trim().toLowerCase();
+		return isPublicMailSysHost
+			? sysHost
+			: firstDomain
+				? `mail.${firstDomain}`
+				: `mail.${mailDomain.domain}`;
+	});
+
+	const isPrimaryMailDomain = $derived(
+		Boolean(mailDomain && primaryMailHost === `mail.${mailDomain.domain.toLowerCase()}`)
+	);
+
 	const mailDnsRecords = $derived.by((): MailDnsSpec[] => {
 		if (!mailDomain) return [];
 		const ipv4 = panelStore.system.ipv4 || '127.0.0.1';
 		const zoneRecs = matchedDnsZone?.records ?? [];
-		const mxTarget = `mail.${mailDomain.domain}`;
+		const mxTarget = primaryMailHost;
 		const spfVal = `v=spf1 mx ip4:${ipv4} -all`;
 		const dkimHost = `${mailDomain.dkimSelector}._domainkey`;
 		const dkimVal = mailDomain.dkimPublicKey;
@@ -442,7 +464,7 @@
 		const mtaStsVal = `v=STSv1; id=${mailDomain.mtaStsId ?? '2026122901'}`;
 		const tlsRptVal = `v=TLSRPTv1; rua=mailto:postmaster@${mailDomain.domain}`;
 
-		return [
+		const records: MailDnsSpec[] = [
 			{
 				label: 'MX',
 				dnsType: 'MX',
@@ -451,39 +473,51 @@
 				dnsValue: mxTarget,
 				priority: 10,
 				ok: mailDomain.dnsVerified.mx,
-				help: 'Routes incoming emails for your domain to this VPS.',
+				help: isPrimaryMailDomain
+					? 'Routes incoming emails for your domain to this VPS.'
+					: `Routes incoming emails via primary TLS-verified mail server (${mxTarget}) — zero TLS cert warnings for multi-domain hosting.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'MX', '@', mxTarget)
-			},
-			{
+			}
+		];
+
+		if (isPrimaryMailDomain) {
+			records.push({
 				label: 'A',
 				dnsType: 'A',
 				host: 'mail',
 				value: ipv4,
 				dnsValue: ipv4,
 				ok: mailDomain.dnsVerified.mx,
-				help: 'Points mail hostname to this server IPv4 address.',
+				help: 'Points primary mail hostname to this server IPv4 address.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'A', 'mail', ipv4)
-			},
-			{
-				label: 'TXT (SPF)',
-				dnsType: 'TXT',
-				host: '@',
-				value: spfVal,
-				dnsValue: spfVal,
-				ok: mailDomain.dnsVerified.spf,
-				help: 'Authorizes only this server IP to send email for this domain.',
-				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '@', 'v=spf1')
-			},
-			{
+			});
+		}
+
+		records.push({
+			label: 'TXT (SPF)',
+			dnsType: 'TXT',
+			host: '@',
+			value: spfVal,
+			dnsValue: spfVal,
+			ok: mailDomain.dnsVerified.spf,
+			help: 'Authorizes only this server IP to send email for this domain.',
+			inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '@', 'v=spf1')
+		});
+
+		if (isPrimaryMailDomain) {
+			records.push({
 				label: 'TXT (SPF HELO)',
 				dnsType: 'TXT',
 				host: 'mail',
 				value: 'v=spf1 a -all',
 				dnsValue: 'v=spf1 a -all',
 				ok: mailDomain.dnsVerified.spf,
-				help: 'Publishes an SPF record for the SMTP HELO/EHLO hostname (mail.<domain>) to eliminate SPF_HELO_NONE.',
+				help: `Publishes an SPF record for the SMTP HELO/EHLO hostname (${mxTarget}) to eliminate SPF_HELO_NONE.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', 'mail', 'v=spf1')
-			},
+			});
+		}
+
+		records.push(
 			{
 				label: 'TXT (DKIM)',
 				dnsType: 'TXT',
@@ -523,8 +557,53 @@
 				ok: panelStore.mail.smtp.mtaStsEnabled,
 				help: 'Receives daily JSON TLS delivery failure reports from remote mail providers.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_smtp._tls', 'v=TLSRPTv1')
+			},
+			{
+				label: 'SRV (IMAPS Auto-Discovery · RFC 6186)',
+				dnsType: 'SRV',
+				host: '_imaps._tcp',
+				value: `0 1 993 ${mxTarget}.`,
+				dnsValue: `0 1 993 ${mxTarget}.`,
+				priority: 0,
+				ok: hasDnsRecord(zoneRecs, 'SRV', '_imaps._tcp', mxTarget),
+				help: `Auto-configures IMAPS (port 993 SSL/TLS via ${mxTarget}) in Hyperbox, Thunderbird, Apple Mail, and K-9 Mail.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_imaps._tcp', mxTarget)
+			},
+			{
+				label: 'SRV (SMTPS Auto-Discovery · RFC 6186)',
+				dnsType: 'SRV',
+				host: '_submissions._tcp',
+				value: `0 1 465 ${mxTarget}.`,
+				dnsValue: `0 1 465 ${mxTarget}.`,
+				priority: 0,
+				ok: hasDnsRecord(zoneRecs, 'SRV', '_submissions._tcp', mxTarget),
+				help: `Auto-configures SMTPS (port 465 SSL/TLS via ${mxTarget}) in Hyperbox, Thunderbird, Apple Mail, and K-9 Mail.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_submissions._tcp', mxTarget)
+			},
+			{
+				label: 'SRV (Submission Auto-Discovery · RFC 6186)',
+				dnsType: 'SRV',
+				host: '_submission._tcp',
+				value: `0 1 587 ${mxTarget}.`,
+				dnsValue: `0 1 587 ${mxTarget}.`,
+				priority: 0,
+				ok: hasDnsRecord(zoneRecs, 'SRV', '_submission._tcp', mxTarget),
+				help: `Auto-configures SMTP Submission (port 587 STARTTLS via ${mxTarget}) for mail clients.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_submission._tcp', mxTarget)
+			},
+			{
+				label: 'A (Autoconfig · Mozilla/Hyperbox)',
+				dnsType: 'A',
+				host: 'autoconfig',
+				value: ipv4,
+				dnsValue: ipv4,
+				ok: hasDnsRecord(zoneRecs, 'A', 'autoconfig', ipv4),
+				help: `Serves http://autoconfig.${mailDomain.domain}/mail/config-v1.1.xml pointing to ${mxTarget} for zero-config login in Hyperbox & Thunderbird.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'A', 'autoconfig', ipv4)
 			}
-		];
+		);
+
+		return records;
 	});
 
 	const missingLocalDnsCount = $derived(
@@ -546,6 +625,8 @@
 				lines.push(`${nameCol}\t300\tIN\tMX\t${rec.priority ?? 10}\t${rec.dnsValue}.`);
 			} else if (rec.dnsType === 'A') {
 				lines.push(`${nameCol}\t300\tIN\tA\t${rec.dnsValue}`);
+			} else if (rec.dnsType === 'SRV') {
+				lines.push(`${nameCol}\t300\tIN\tSRV\t${rec.dnsValue}`);
 			} else {
 				lines.push(`${nameCol}\t300\tIN\tTXT\t${quoteBindTxt(rec.dnsValue)}`);
 			}
@@ -1043,13 +1124,18 @@
 								{:else}
 									<Badge tone="neutral">External DNS (Cloudflare / Route53 / Other)</Badge>
 								{/if}
+								{#if primaryMailHost}
+									<Badge tone="info">
+										{isPrimaryMailDomain ? 'Primary Mail Host' : 'Shared Mail Host'}: {primaryMailHost}
+									</Badge>
+								{/if}
 							</div>
 							<p class="text-xs" style="color: var(--text-secondary);">
 								{#if dnsPluginActive && matchedDnsZone}
 									{#if missingLocalDnsCount > 0}
 										Found matching zone <code class="font-mono font-semibold">{matchedDnsZone.domain}</code> with {missingLocalDnsCount} missing mail record(s). Sync all records in 1 click.
 									{:else}
-										All mail DNS records (MX, A, SPF, DKIM, DMARC, MTA-STS, TLS-RPT) are already published in your vPanel DNS zone.
+										All mail DNS records (MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, SRV &amp; Autoconfig) are already published in your vPanel DNS zone.
 									{/if}
 								{:else if dnsPluginActive}
 									Create zone <code class="font-mono font-semibold">{mailDomain.domain}</code> in the DNS plugin to enable 1-click auto-sync, or export the BIND file below for Cloudflare.
@@ -1057,6 +1143,11 @@
 									Use 1-click Copy or export the RFC 1035 BIND file (<code class="font-mono">.txt</code>) to import directly into Cloudflare DNS, Route53, DigitalOcean, or Hostinger.
 								{/if}
 							</p>
+							{#if primaryMailHost && !isPrimaryMailDomain}
+								<p class="text-xs" style="color: var(--text-muted);">
+									Multi-domain mode: MX &amp; SRV auto-discovery point to primary TLS-verified host <code class="font-mono font-semibold">{primaryMailHost}</code> so Hyperbox, Thunderbird &amp; Apple Mail connect with zero certificate warnings.
+								</p>
+							{/if}
 						</div>
 
 						<div class="flex flex-wrap items-center gap-2 shrink-0">

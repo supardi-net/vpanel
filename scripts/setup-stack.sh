@@ -505,6 +505,59 @@ EOF
 
   systemctl enable --now opendkim dovecot postfix
   systemctl restart opendkim dovecot postfix
+
+  # Universal Multi-Domain Mozilla/Hyperbox/Thunderbird Autoconfig XML (http://autoconfig.<any-domain>/mail/config-v1.1.xml)
+  if systemctl is-active --quiet nginx 2>/dev/null; then
+    rm -f "/etc/nginx/sites-enabled/vpanel-autoconfig-${MAIL_DOMAIN}.conf" "/etc/nginx/sites-available/vpanel-autoconfig-${MAIL_DOMAIN}.conf"
+    cat > "/etc/nginx/sites-available/vpanel-autoconfig.conf" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ~^autoconfig\.(?<mail_domain>[a-zA-Z0-9.-]+)\$;
+
+    location = /mail/config-v1.1.xml {
+        default_type application/xml;
+        add_header Access-Control-Allow-Origin *;
+        return 200 '<?xml version="1.0" encoding="UTF-8"?>
+<clientConfig version="1.1">
+  <emailProvider id="\$mail_domain">
+    <domain>\$mail_domain</domain>
+    <displayName>\$mail_domain Mail</displayName>
+    <displayShortName>\$mail_domain</displayShortName>
+    <incomingServer type="imap">
+      <hostname>${MAIL_HOST}</hostname>
+      <port>993</port>
+      <socketType>SSL</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%EMAILADDRESS%</username>
+    </incomingServer>
+    <outgoingServer type="smtp">
+      <hostname>${MAIL_HOST}</hostname>
+      <port>465</port>
+      <socketType>SSL</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%EMAILADDRESS%</username>
+    </outgoingServer>
+    <outgoingServer type="smtp">
+      <hostname>${MAIL_HOST}</hostname>
+      <port>587</port>
+      <socketType>STARTTLS</socketType>
+      <authentication>password-cleartext</authentication>
+      <username>%EMAILADDRESS%</username>
+    </outgoingServer>
+  </emailProvider>
+</clientConfig>
+';
+    }
+    location ^~ /.well-known/acme-challenge/ { root /var/www/vpanel-acme; default_type text/plain; }
+    location / { return 404; }
+}
+EOF
+    ln -sf "/etc/nginx/sites-available/vpanel-autoconfig.conf" "/etc/nginx/sites-enabled/vpanel-autoconfig.conf"
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx || true
+    ok "Multi-Domain Mail Autoconfig XML ready at http://autoconfig.<any-domain>/mail/config-v1.1.xml (-> ${MAIL_HOST})"
+  fi
+
   ok "Mail Stack ready (${MAIL_HOST}: Postfix :25/:465/:587, Dovecot :993, OpenDKIM :8891)."
 fi
 
