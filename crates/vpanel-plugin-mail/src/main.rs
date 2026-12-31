@@ -476,11 +476,10 @@ impl AppState {
 /^[[:space:]]*X-Originating-IP:/ IGNORE
 /^[[:space:]]*X-Enigmail:/ IGNORE
 ";
-        fs::write(
-            postfix_dir.join("submission_header_checks"),
-            submission_header_checks,
-        )
-        .map_err(|e| format!("write submission_header_checks failed: {e}"))?;
+        let header_checks_path = postfix_dir.join("submission_header_checks");
+        fs::write(&header_checks_path, submission_header_checks)
+            .map_err(|e| format!("write submission_header_checks failed: {e}"))?;
+        let _ = fs::set_permissions(&header_checks_path, fs::Permissions::from_mode(0o644));
 
         // 5. OpenDKIM tables (KeyTable, SigningTable, TrustedHosts) for real active outbound DKIM-Signature signing
         let mut key_table = String::from("# Managed by vpanel-plugin-mail\n");
@@ -1290,6 +1289,8 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
     let dovecot_installed = command_exists("dovecot") || command_exists("doveadm");
     let opendkim_installed = command_exists("opendkim");
     let rspamd_installed = command_exists("rspamc") || command_exists("rspamd");
+    let radicale_installed = command_exists("radicale");
+    let caldav_active = tcp_port_listening("127.0.0.1:5232");
     let dkim_milter_active =
         tcp_port_listening("127.0.0.1:8891") || tcp_port_listening("127.0.0.1:11332");
     let smtp_submission_active = tcp_port_listening("127.0.0.1:587");
@@ -1318,6 +1319,8 @@ async fn health_handler(State(state): State<AppState>) -> Json<Value> {
         "rspamdInstalled": rspamd_installed,
         "rspamdMilterActive": tcp_port_listening("127.0.0.1:11332"),
         "rspamdStats": rspamd_stats,
+        "radicaleInstalled": radicale_installed,
+        "caldavActive": caldav_active,
         "postscreenActive": postscreen_active,
         "domainsCount": domains_count,
         "mailboxesCount": mailboxes_count,

@@ -8761,6 +8761,8 @@ export interface LiveMailHealth {
 	smtpPort25Active?: boolean;
 	imapActive?: boolean;
 	rspamdInstalled: boolean;
+	radicaleInstalled?: boolean;
+	caldavActive?: boolean;
 }
 
 export async function fetchLivePluginHealth(

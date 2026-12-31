@@ -25,7 +25,8 @@ set -eu
 #   --redis                     Install & enable Redis Server (bound to 127.0.0.1)
 #   --php                       Install PHP-FPM + common WordPress/Laravel extensions
 #   --mail                      Install & configure Postfix (:25/:465/:587), Dovecot (:993) & OpenDKIM (:8891)
-#   --mail-domain <DOMAIN>      With --mail: primary mail domain (e.g. vpanel.dev -> hostname mail.vpanel.dev)
+#   --mail-domain <DOMAIN>      With --mail/--caldav: primary mail domain (e.g. vpanel.dev -> hostname mail.vpanel.dev)
+#   --caldav                    Install Radicale CalDAV & CardDAV server (:5232 -> Nginx HTTPS /dav/) wired to vPanel Mailboxes
 #   --fail2ban                  Install & enable Fail2Ban intrusion shield
 #   --backup                    Install Restic encrypted backup CLI
 #   --all-web                   Shortcut: --nginx --mariadb --php --redis --fail2ban --backup
@@ -39,6 +40,7 @@ DO_POSTGRES="false"
 DO_REDIS="false"
 DO_PHP="false"
 DO_MAIL="false"
+DO_CALDAV="false"
 MAIL_DOMAIN=""
 DO_FAIL2BAN="false"
 DO_BACKUP="false"
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
     --redis)         DO_REDIS="true"; shift ;;
     --php)           DO_PHP="true"; shift ;;
     --mail)          DO_MAIL="true"; shift ;;
+    --caldav)        DO_CALDAV="true"; shift ;;
     --mail-domain)   MAIL_DOMAIN="${2:?Missing value for --mail-domain}"; shift 2 ;;
     --fail2ban)      DO_FAIL2BAN="true"; shift ;;
     --backup)        DO_BACKUP="true"; shift ;;
@@ -334,20 +337,23 @@ if [ "$DO_MAIL" = "true" ]; then
   postconf -e "smtpd_sasl_type = dovecot"
   postconf -e "smtpd_sasl_path = private/auth"
 
-  # Enable Submission (:587 STARTTLS) & SMTPS (:465 implicit TLS) with Dovecot SASL auth for remote mail clients
+  MAIL_DATA="/var/lib/vpanel/plugins/installed/mail-suite/data"
+  mkdir -p "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot" "${MAIL_DATA}/maildirs"
+  touch "${MAIL_DATA}/opendkim/KeyTable" "${MAIL_DATA}/opendkim/SigningTable" "${MAIL_DATA}/opendkim/TrustedHosts"
+  touch "${MAIL_DATA}/postfix/virtual_mailbox_domains" "${MAIL_DATA}/postfix/virtual_mailbox_maps" "${MAIL_DATA}/postfix/virtual_alias_maps" "${MAIL_DATA}/postfix/submission_header_checks"
+  touch "${MAIL_DATA}/dovecot/users"
+
+  # Enable Submission (:587 STARTTLS) & SMTPS (:465 implicit TLS) with Dovecot SASL auth & header privacy (Anti-RCVD_IN_PBL)
+  postconf -M subcleanup/unix="subcleanup unix n - n - 0 cleanup"
+  postconf -P "subcleanup/unix/header_checks=regexp:${MAIL_DATA}/postfix/submission_header_checks"
   postconf -M submission/inet="submission inet n - y - - smtpd"
   postconf -P "submission/inet/syslog_name=postfix/submission"
   postconf -P "submission/inet/smtpd_tls_security_level=may"
   postconf -P "submission/inet/smtpd_sasl_auth_enable=yes"
   postconf -P "submission/inet/smtpd_sasl_type=dovecot"
   postconf -P "submission/inet/smtpd_sasl_path=private/auth"
+  postconf -P "submission/inet/cleanup_service_name=subcleanup"
   postconf -P "submission/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
-
-  MAIL_DATA="/var/lib/vpanel/plugins/installed/mail-suite/data"
-  mkdir -p "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot" "${MAIL_DATA}/maildirs"
-  touch "${MAIL_DATA}/opendkim/KeyTable" "${MAIL_DATA}/opendkim/SigningTable" "${MAIL_DATA}/opendkim/TrustedHosts"
-  touch "${MAIL_DATA}/postfix/virtual_mailbox_domains" "${MAIL_DATA}/postfix/virtual_mailbox_maps" "${MAIL_DATA}/postfix/virtual_alias_maps"
-  touch "${MAIL_DATA}/dovecot/users"
 
   # Ensure vmail (UID/GID 5000) exists for virtual Maildir ownership
   getent group vmail >/dev/null 2>&1 || groupadd -g 5000 vmail
@@ -359,6 +365,7 @@ if [ "$DO_MAIL" = "true" ]; then
   chmod 644 "${MAIL_DATA}/postfix/virtual_mailbox_domains" \
             "${MAIL_DATA}/postfix/virtual_mailbox_maps" \
             "${MAIL_DATA}/postfix/virtual_alias_maps" \
+            "${MAIL_DATA}/postfix/submission_header_checks" \
             "${MAIL_DATA}/opendkim/KeyTable" \
             "${MAIL_DATA}/opendkim/SigningTable" \
             "${MAIL_DATA}/opendkim/TrustedHosts"
@@ -482,6 +489,7 @@ EOF
   postconf -P "465/inet/smtpd_sasl_auth_enable=yes"
   postconf -P "465/inet/smtpd_sasl_type=dovecot"
   postconf -P "465/inet/smtpd_sasl_path=private/auth"
+  postconf -P "465/inet/cleanup_service_name=subcleanup"
   postconf -P "465/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
 
   # Optional Let's Encrypt TLS for mail.<domain> (Postfix :25/:465/:587 & Dovecot :993)
@@ -627,6 +635,142 @@ EOF
   fi
 
   ok "Mail Stack ready (${MAIL_HOST}: Postfix :25/:465/:587, Dovecot :993, OpenDKIM :8891)."
+fi
+
+# ---------- 10. CalDAV & CardDAV Server (Radicale + Dovecot IMAP Auth + Nginx HTTPS) ----------
+if [ "$DO_CALDAV" = "true" ]; then
+  log "Installing Radicale CalDAV & CardDAV server (Calendar + Contacts sync)..."
+  apt_install radicale
+
+  if [ -z "$MAIL_DOMAIN" ]; then
+    HOST_FQDN="$(hostname -f 2>/dev/null || cat /etc/hostname 2>/dev/null || echo 'localhost')"
+    MAIL_DOMAIN="${HOST_FQDN#mail.}"
+  fi
+  MAIL_HOST="mail.${MAIL_DOMAIN}"
+
+  # Zero-duplication auth bridge: authenticates Radicale directly against localhost Dovecot IMAP (127.0.0.1:143)
+  # so every vPanel mailbox across all domains instantly shares Argon2id passwords & suspension state.
+  mkdir -p /usr/local/lib/vpanel-radicale /var/lib/radicale/collections /etc/systemd/system/radicale.service.d
+  cat > /usr/local/lib/vpanel-radicale/vpanel_imap_auth.py <<'PYEOF'
+"""vPanel Radicale Auth Plugin — validates mailbox credentials against local Dovecot IMAP (127.0.0.1:143)."""
+import imaplib
+from radicale.auth import BaseAuth
+
+
+class Auth(BaseAuth):
+    def login(self, login: str, password: str) -> str:
+        user = (login or "").strip().lower()
+        if not user or not password or "@" not in user:
+            return ""
+        try:
+            with imaplib.IMAP4("127.0.0.1", 143, timeout=5) as client:
+                status, _ = client.login(user, password)
+                if status == "OK":
+                    return user
+        except Exception:
+            return ""
+        return ""
+PYEOF
+  chmod 755 /usr/local/lib/vpanel-radicale
+  chmod 644 /usr/local/lib/vpanel-radicale/vpanel_imap_auth.py
+
+  cat > /etc/radicale/config <<EOF
+# Managed by vPanel — CalDAV & CardDAV Server
+[server]
+hosts = 127.0.0.1:5232
+max_connections = 64
+max_content_length = 26214400
+
+[auth]
+type = vpanel_imap_auth
+
+[rights]
+type = owner_only
+
+[storage]
+filesystem_folder = /var/lib/radicale/collections
+
+[web]
+type = internal
+EOF
+
+  cat > /etc/systemd/system/radicale.service.d/vpanel.conf <<EOF
+[Service]
+Environment=PYTHONPATH=/usr/local/lib/vpanel-radicale
+ReadWritePaths=/var/lib/radicale/collections
+EOF
+
+  if id -u radicale >/dev/null 2>&1; then
+    chown -R radicale:radicale /var/lib/radicale/collections
+  fi
+  chmod 750 /var/lib/radicale/collections
+
+  systemctl daemon-reload
+  systemctl enable --now radicale
+  systemctl restart radicale
+
+  # Wire Nginx HTTPS reverse proxy on mail.<domain>:443 (/.well-known/caldav, /.well-known/carddav, /dav/)
+  if systemctl is-active --quiet nginx 2>/dev/null; then
+    MAIL_CERT="/etc/letsencrypt/live/${MAIL_HOST}/fullchain.pem"
+    MAIL_KEY="/etc/letsencrypt/live/${MAIL_HOST}/privkey.pem"
+    if [ -f "$MAIL_CERT" ] && [ -f "$MAIL_KEY" ]; then
+      rm -f /etc/nginx/sites-enabled/vpanel-mail-acme.conf /etc/nginx/sites-available/vpanel-mail-acme.conf
+      cat > /etc/nginx/sites-available/vpanel-caldav.conf <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${MAIL_HOST};
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/vpanel-acme;
+        default_type text/plain;
+    }
+    location / {
+        return 301 https://\$host\$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${MAIL_HOST};
+
+    ssl_certificate ${MAIL_CERT};
+    ssl_certificate_key ${MAIL_KEY};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    client_max_body_size 25M;
+
+    location = /.well-known/caldav {
+        return 301 https://\$host/dav/;
+    }
+    location = /.well-known/carddav {
+        return 301 https://\$host/dav/;
+    }
+
+    location /dav/ {
+        proxy_pass http://127.0.0.1:5232/;
+        proxy_set_header X-Script-Name /dav;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Host \$http_host;
+        proxy_pass_header Authorization;
+    }
+
+    location / {
+        return 301 https://\$host/dav/;
+    }
+}
+EOF
+      ln -sf /etc/nginx/sites-available/vpanel-caldav.conf /etc/nginx/sites-enabled/vpanel-caldav.conf
+      nginx -t >/dev/null 2>&1 && systemctl reload nginx || warn "Nginx reload failed for vpanel-caldav.conf"
+      ok "CalDAV & CardDAV HTTPS ready at https://${MAIL_HOST}/dav/ (auto-discovery: /.well-known/caldav & /.well-known/carddav)"
+    else
+      warn "Let's Encrypt cert for ${MAIL_HOST} not found yet — run with --mail --mail-domain ${MAIL_DOMAIN} --email you@${MAIL_DOMAIN} first."
+    fi
+  fi
 fi
 
 if [ "$NEED_VPANELD_RESTART" = "true" ] && systemctl list-unit-files vpaneld.service >/dev/null 2>&1; then

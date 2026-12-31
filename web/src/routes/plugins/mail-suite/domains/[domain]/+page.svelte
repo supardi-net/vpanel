@@ -6,10 +6,12 @@
 		changeLiveMailMailboxPassword,
 		createLiveMailboxSieveRule,
 		deleteLiveMailboxSieveRule,
+		fetchLiveMailHealth,
 		fetchLiveMailboxSieve,
 		saveLiveMailboxAutoResponder,
 		toggleLiveMailAlias,
 		updateLiveMailMailboxQuota,
+		type LiveMailHealth,
 		type LiveMailSieveRule
 	} from '#lib/api/client';
 	import type { DnsRecord } from '#lib/api/types';
@@ -21,6 +23,7 @@
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
 		ArrowLeft,
+		Calendar,
 		CheckCircle2,
 		Copy,
 		Download,
@@ -382,10 +385,27 @@
 			: null
 	);
 	let syncingToDns = $state(false);
+	let mailHealth = $state<LiveMailHealth | null>(null);
+	let checkingCaldav = $state(false);
+
+	async function refreshCaldavHealth() {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		checkingCaldav = true;
+		try {
+			mailHealth = await fetchLiveMailHealth(panelStore.liveApiBase, panelStore.liveNodeId());
+		} finally {
+			checkingCaldav = false;
+		}
+	}
 
 	$effect(() => {
-		if (activeTab === 'dns' && dnsPluginActive) {
-			void panelStore.ensurePluginData('powerdns');
+		if (activeTab === 'dns') {
+			if (dnsPluginActive) {
+				void panelStore.ensurePluginData('powerdns');
+			}
+			if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+				void refreshCaldavHealth();
+			}
 		}
 	});
 
@@ -396,6 +416,7 @@
 		value: string;
 		dnsValue: string;
 		priority?: number;
+		required: boolean;
 		ok: boolean;
 		help: string;
 		inLocalDns: boolean;
@@ -472,6 +493,7 @@
 				value: `10 ${mxTarget}`,
 				dnsValue: mxTarget,
 				priority: 10,
+				required: true,
 				ok: mailDomain.dnsVerified.mx,
 				help: isPrimaryMailDomain
 					? 'Routes incoming emails for your domain to this VPS.'
@@ -487,6 +509,7 @@
 				host: 'mail',
 				value: ipv4,
 				dnsValue: ipv4,
+				required: true,
 				ok: mailDomain.dnsVerified.mx,
 				help: 'Points primary mail hostname to this server IPv4 address.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'A', 'mail', ipv4)
@@ -499,6 +522,7 @@
 			host: '@',
 			value: spfVal,
 			dnsValue: spfVal,
+			required: true,
 			ok: mailDomain.dnsVerified.spf,
 			help: 'Authorizes only this server IP to send email for this domain.',
 			inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '@', 'v=spf1')
@@ -511,6 +535,7 @@
 				host: 'mail',
 				value: 'v=spf1 a -all',
 				dnsValue: 'v=spf1 a -all',
+				required: true,
 				ok: mailDomain.dnsVerified.spf,
 				help: `Publishes an SPF record for the SMTP HELO/EHLO hostname (${mxTarget}) to eliminate SPF_HELO_NONE.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', 'mail', 'v=spf1')
@@ -524,6 +549,7 @@
 				host: dkimHost,
 				value: dkimVal,
 				dnsValue: dkimVal,
+				required: true,
 				ok: mailDomain.dnsVerified.dkim,
 				help: 'Cryptographically signs every outgoing email to prevent spoofing.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', dkimHost, 'v=DKIM1')
@@ -534,6 +560,7 @@
 				host: '_dmarc',
 				value: dmarcVal,
 				dnsValue: dmarcVal,
+				required: true,
 				ok: mailDomain.dnsVerified.dmarc,
 				help: 'Tells Gmail/Outlook to quarantine spoofed emails failing SPF/DKIM.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_dmarc', 'v=DMARC1')
@@ -544,6 +571,7 @@
 				host: '_mta-sts',
 				value: mtaStsVal,
 				dnsValue: mtaStsVal,
+				required: false,
 				ok: panelStore.mail.smtp.mtaStsEnabled,
 				help: `Pairs with https://mta-sts.${mailDomain.domain}/.well-known/mta-sts.txt to enforce TLS against MITM downgrade.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_mta-sts', 'v=STSv1')
@@ -554,6 +582,7 @@
 				host: '_smtp._tls',
 				value: tlsRptVal,
 				dnsValue: tlsRptVal,
+				required: false,
 				ok: panelStore.mail.smtp.mtaStsEnabled,
 				help: 'Receives daily JSON TLS delivery failure reports from remote mail providers.',
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_smtp._tls', 'v=TLSRPTv1')
@@ -565,6 +594,7 @@
 				value: `0 1 993 ${mxTarget}.`,
 				dnsValue: `0 1 993 ${mxTarget}.`,
 				priority: 0,
+				required: false,
 				ok: hasDnsRecord(zoneRecs, 'SRV', '_imaps._tcp', mxTarget),
 				help: `Auto-configures IMAPS (port 993 SSL/TLS via ${mxTarget}) in Hyperbox, Thunderbird, Apple Mail, and K-9 Mail.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_imaps._tcp', mxTarget)
@@ -576,6 +606,7 @@
 				value: `0 1 465 ${mxTarget}.`,
 				dnsValue: `0 1 465 ${mxTarget}.`,
 				priority: 0,
+				required: false,
 				ok: hasDnsRecord(zoneRecs, 'SRV', '_submissions._tcp', mxTarget),
 				help: `Auto-configures SMTPS (port 465 SSL/TLS via ${mxTarget}) in Hyperbox, Thunderbird, Apple Mail, and K-9 Mail.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_submissions._tcp', mxTarget)
@@ -587,6 +618,7 @@
 				value: `0 1 587 ${mxTarget}.`,
 				dnsValue: `0 1 587 ${mxTarget}.`,
 				priority: 0,
+				required: false,
 				ok: hasDnsRecord(zoneRecs, 'SRV', '_submission._tcp', mxTarget),
 				help: `Auto-configures SMTP Submission (port 587 STARTTLS via ${mxTarget}) for mail clients.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_submission._tcp', mxTarget)
@@ -597,14 +629,64 @@
 				host: 'autoconfig',
 				value: ipv4,
 				dnsValue: ipv4,
+				required: false,
 				ok: hasDnsRecord(zoneRecs, 'A', 'autoconfig', ipv4),
 				help: `Serves http://autoconfig.${mailDomain.domain}/mail/config-v1.1.xml pointing to ${mxTarget} for zero-config login in Hyperbox & Thunderbird.`,
 				inLocalDns: hasDnsRecord(zoneRecs, 'A', 'autoconfig', ipv4)
+			},
+			{
+				label: 'SRV (CalDAV Calendar · RFC 6764)',
+				dnsType: 'SRV',
+				host: '_caldavs._tcp',
+				value: `0 1 443 ${mxTarget}.`,
+				dnsValue: `0 1 443 ${mxTarget}.`,
+				priority: 0,
+				required: false,
+				ok: hasDnsRecord(zoneRecs, 'SRV', '_caldavs._tcp', mxTarget),
+				help: `Auto-discovers CalDAV Calendar over HTTPS (https://${mxTarget}/dav/) in Hyperbox, Apple Calendar, Thunderbird & DAVx5.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_caldavs._tcp', mxTarget)
+			},
+			{
+				label: 'TXT (CalDAV Path · RFC 6764)',
+				dnsType: 'TXT',
+				host: '_caldavs._tcp',
+				value: 'path=/dav/',
+				dnsValue: 'path=/dav/',
+				required: false,
+				ok: hasDnsRecord(zoneRecs, 'TXT', '_caldavs._tcp', 'path=/dav/'),
+				help: 'Specifies the Radicale CalDAV context path (/dav/) for RFC 6764 auto-discovery.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_caldavs._tcp', 'path=/dav/')
+			},
+			{
+				label: 'SRV (CardDAV Contacts · RFC 6764)',
+				dnsType: 'SRV',
+				host: '_carddavs._tcp',
+				value: `0 1 443 ${mxTarget}.`,
+				dnsValue: `0 1 443 ${mxTarget}.`,
+				priority: 0,
+				required: false,
+				ok: hasDnsRecord(zoneRecs, 'SRV', '_carddavs._tcp', mxTarget),
+				help: `Auto-discovers CardDAV Contacts over HTTPS (https://${mxTarget}/dav/) in Apple Contacts, Thunderbird & DAVx5.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'SRV', '_carddavs._tcp', mxTarget)
+			},
+			{
+				label: 'TXT (CardDAV Path · RFC 6764)',
+				dnsType: 'TXT',
+				host: '_carddavs._tcp',
+				value: 'path=/dav/',
+				dnsValue: 'path=/dav/',
+				required: false,
+				ok: hasDnsRecord(zoneRecs, 'TXT', '_carddavs._tcp', 'path=/dav/'),
+				help: 'Specifies the Radicale CardDAV context path (/dav/) for RFC 6764 auto-discovery.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_carddavs._tcp', 'path=/dav/')
 			}
 		);
 
 		return records;
 	});
+
+	const requiredDnsRecords = $derived(mailDnsRecords.filter((r) => r.required));
+	const optionalDnsRecords = $derived(mailDnsRecords.filter((r) => !r.required));
 
 	const missingLocalDnsCount = $derived(
 		mailDnsRecords.filter((r) => !r.inLocalDns).length
@@ -1191,6 +1273,68 @@
 					</div>
 				</div>
 
+				<!-- CalDAV & CardDAV (Calendar & Contacts Sync) Status & Setup Card -->
+				<div
+					class="vp-card p-4 space-y-3"
+					style={mailHealth?.caldavActive
+						? 'border-color: color-mix(in srgb, var(--ok) 35%, var(--border-subtle));'
+						: ''}
+				>
+					<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+						<div class="space-y-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<Calendar size={15} style="color: var(--accent);" />
+								<h4 class="text-sm font-semibold">CalDAV &amp; CardDAV (Calendar &amp; Contacts Sync)</h4>
+								{#if mailHealth?.caldavActive}
+									<Badge tone="ok" dot>Active · Radicale :5232</Badge>
+								{:else if panelStore.backendMode === 'live'}
+									<Badge tone="neutral">Optional · Not Installed</Badge>
+								{:else}
+									<Badge tone="ok" dot>Ready (Radicale)</Badge>
+								{/if}
+							</div>
+							<p class="text-xs" style="color: var(--text-secondary);">
+								Sync calendars &amp; address books across Hyperbox, Apple Calendar/Contacts, Thunderbird, and DAVx5 using the same mailbox email &amp; password at
+								<code class="font-mono font-semibold">https://{primaryMailHost}/dav/</code>.
+							</p>
+						</div>
+
+						<div class="flex flex-wrap items-center gap-2 shrink-0">
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs"
+								onclick={() => void copyText(`https://${primaryMailHost}/dav/`, 'CalDAV / CardDAV URL')}
+							>
+								<Copy size={13} />
+								Copy DAV URL
+							</button>
+							{#if panelStore.backendMode === 'live' && !mailHealth?.caldavActive}
+								<button
+									type="button"
+									class="vp-btn vp-btn-primary text-xs"
+									onclick={() =>
+										void copyText(
+											`curl -fsSL https://raw.githubusercontent.com/supardi-net/vpanel/main/scripts/setup-stack.sh | sudo sh -s -- --caldav --mail-domain ${primaryMailHost.replace(/^mail\./, '')}`,
+											'1-Line CalDAV Setup Command'
+										)}
+								>
+									<Copy size={13} />
+									Copy 1-Line CalDAV Setup
+								</button>
+								<button
+									type="button"
+									class="vp-btn vp-btn-secondary text-xs"
+									disabled={checkingCaldav}
+									onclick={() => void refreshCaldavHealth()}
+								>
+									<RefreshCw size={13} class={checkingCaldav ? 'animate-spin' : ''} />
+									Re-Check
+								</button>
+							{/if}
+						</div>
+					</div>
+				</div>
+
 				<div class="vp-card p-4">
 					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 						<div>
@@ -1222,47 +1366,84 @@
 					</div>
 				</div>
 
-				<div class="space-y-2.5 text-xs">
-					{#each mailDnsRecords as rec (rec.label)}
-						<div class="vp-card space-y-2 p-4">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="flex flex-wrap items-center gap-2">
-									<span class="font-mono font-semibold">{rec.label}</span>
-									<span class="font-mono" style="color: var(--text-muted);">
-										Host: {rec.host}
-									</span>
-									{#if matchedDnsZone && rec.inLocalDns}
-										<Badge tone="ok">In vPanel DNS</Badge>
-									{/if}
-								</div>
-								<div class="flex flex-wrap items-center gap-1.5">
-									<Badge tone={rec.ok ? 'ok' : 'warn'}>{rec.ok ? 'Verified' : 'Pending'}</Badge>
-									<button
-										type="button"
-										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
-										onclick={() => void copyText(rec.host, `${rec.label} Host`)}
-									>
-										<Copy size={12} />
-										Host
-									</button>
-									<button
-										type="button"
-										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
-										onclick={() => void copyText(rec.value, `${rec.label} Value`)}
-									>
-										<Copy size={12} />
-										Value
-									</button>
-								</div>
+				{#snippet dnsRecordCard(rec: MailDnsSpec)}
+					<div class="vp-card space-y-2 p-4">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="font-mono font-semibold">{rec.label}</span>
+								<span class="font-mono" style="color: var(--text-muted);">
+									Host: {rec.host}
+								</span>
 							</div>
-							<code
-								class="block overflow-x-auto rounded-lg px-3 py-2 font-mono text-[11px]"
-								style="background: var(--bg-surface-subtle); color: var(--text-primary);"
-							>
-								{rec.value}
-							</code>
-							<p class="text-[11px]" style="color: var(--text-muted);">{rec.help}</p>
+							<div class="flex flex-wrap items-center gap-1.5">
+								{#if rec.required}
+									<Badge tone={rec.ok ? 'ok' : 'warn'}>{rec.ok ? 'Verified' : 'Pending'}</Badge>
+								{:else}
+									<Badge tone={rec.ok ? 'ok' : 'neutral'}>{rec.ok ? 'Published' : 'Optional'}</Badge>
+								{/if}
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+									onclick={() => void copyText(rec.host, `${rec.label} Host`)}
+								>
+									<Copy size={12} />
+									Host
+								</button>
+								<button
+									type="button"
+									class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+									onclick={() => void copyText(rec.value, `${rec.label} Value`)}
+								>
+									<Copy size={12} />
+									Value
+								</button>
+							</div>
 						</div>
+						<code
+							class="block overflow-x-auto rounded-lg px-3 py-2 font-mono text-[11px]"
+							style="background: var(--bg-surface-subtle); color: var(--text-primary);"
+						>
+							{rec.value}
+						</code>
+						<p class="text-[11px]" style="color: var(--text-muted);">{rec.help}</p>
+					</div>
+				{/snippet}
+
+				<!-- Section 1: Required for 10/10 Mail Deliverability -->
+				<div class="space-y-2.5 text-xs">
+					<div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+						<div class="flex flex-wrap items-center gap-2">
+							<ShieldCheck size={15} style="color: var(--ok);" />
+							<h4 class="text-sm font-semibold">Required for 10/10 Mail Deliverability</h4>
+							<Badge tone={dnsPassedCount === 4 ? 'ok' : 'warn'} dot>
+								{requiredDnsRecords.filter((r) => r.ok).length}/{requiredDnsRecords.length} Verified
+							</Badge>
+						</div>
+						<span class="text-xs" style="color: var(--text-muted);">
+							Essential records for 10/10 mail-tester score &amp; Gmail/Outlook inbox placement.
+						</span>
+					</div>
+					{#each requiredDnsRecords as rec (rec.label)}
+						{@render dnsRecordCard(rec)}
+					{/each}
+				</div>
+
+				<!-- Section 2: Optional Auto-Discovery, Enterprise TLS & CalDAV/CardDAV -->
+				<div class="space-y-2.5 text-xs">
+					<div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+						<div class="flex flex-wrap items-center gap-2">
+							<Globe size={15} style="color: var(--text-secondary);" />
+							<h4 class="text-sm font-semibold">Optional — Auto-Discovery, Enterprise TLS &amp; Calendar/Contacts</h4>
+							<Badge tone="neutral">
+								{optionalDnsRecords.filter((r) => r.ok).length}/{optionalDnsRecords.length} Published
+							</Badge>
+						</div>
+						<span class="text-xs" style="color: var(--text-muted);">
+							Not required for 10/10 score. Enables Hyperbox/Apple Mail auto-setup, MTA-STS &amp; CalDAV/CardDAV.
+						</span>
+					</div>
+					{#each optionalDnsRecords as rec (rec.label)}
+						{@render dnsRecordCard(rec)}
 					{/each}
 				</div>
 			</div>
