@@ -1,4 +1,12 @@
 <script lang="ts">
+	import {
+		deleteLiveAdminPasskey,
+		fetchLiveAdminPasskeys,
+		finishLivePasskeyRegister,
+		startLivePasskeyRegister,
+		type LiveAdminPasskey
+	} from '#lib/api/client';
+	import { createPasskeyCredential, isWebAuthnSupported } from '#lib/api/webauthn';
 	import type { PanelUser } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -37,6 +45,92 @@
 	let totpVerifyMessage = $state('');
 	let totpVerifyOk = $state(false);
 	let totpBusyUserId = $state<string | null>(null);
+
+	// WebAuthn Passkeys state
+	let livePasskeys = $state<LiveAdminPasskey[]>([]);
+	let newPasskeyName = $state('');
+	let registeringPasskey = $state(false);
+
+	async function loadLivePasskeys() {
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		livePasskeys = await fetchLiveAdminPasskeys(panelStore.liveApiBase);
+	}
+
+	$effect(() => {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			void loadLivePasskeys();
+		}
+	});
+
+	async function handleRegisterPasskey(e: SubmitEvent) {
+		e.preventDefault();
+		const label = newPasskeyName.trim() || 'Passkey';
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
+			livePasskeys = [
+				{
+					id: `pk-demo-${Date.now()}`,
+					username: panelStore.users[0]?.username ?? 'admin',
+					name: label,
+					rpId: typeof window !== 'undefined' ? window.location.hostname : 'localhost',
+					createdAt: new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
+					lastUsedAt: null
+				},
+				...livePasskeys
+			];
+			newPasskeyName = '';
+			toastStore.push(`Passkey "${label}" registered (demo)`, { tone: 'ok' });
+			return;
+		}
+		if (!isWebAuthnSupported()) {
+			toastStore.push('Passkeys require HTTPS and a modern browser', { tone: 'warn' });
+			return;
+		}
+		registeringPasskey = true;
+		try {
+			const start = await startLivePasskeyRegister(panelStore.liveApiBase, label);
+			if (!start.ok || !start.challengeId || !start.options) {
+				toastStore.push(start.message ?? 'Could not start passkey registration', { tone: 'danger' });
+				return;
+			}
+			const credential = await createPasskeyCredential(start.options);
+			const finish = await finishLivePasskeyRegister(
+				panelStore.liveApiBase,
+				start.challengeId,
+				credential
+			);
+			if (!finish.ok) {
+				toastStore.push(finish.message, { tone: 'danger' });
+				return;
+			}
+			newPasskeyName = '';
+			toastStore.push(finish.message, { tone: 'ok' });
+			await loadLivePasskeys();
+		} catch (err) {
+			toastStore.push(err instanceof Error ? err.message : 'Passkey registration cancelled', {
+				tone: 'warn'
+			});
+		} finally {
+			registeringPasskey = false;
+		}
+	}
+
+	async function handleDeletePasskey(pk: LiveAdminPasskey) {
+		const ok = await confirmStore.ask({
+			title: `Remove passkey "${pk.name}"?`,
+			description: 'This device or hardware key will no longer be able to sign in to vPanel.',
+			confirmLabel: 'Remove',
+			tone: 'danger'
+		});
+		if (!ok) return;
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
+			livePasskeys = livePasskeys.filter((item) => item.id !== pk.id);
+			toastStore.push('Passkey removed', { tone: 'ok' });
+			return;
+		}
+		const res = await deleteLiveAdminPasskey(panelStore.liveApiBase, pk.id);
+		toastStore.push(res.message, { tone: res.ok ? 'ok' : 'danger' });
+		if (res.ok) await loadLivePasskeys();
+	}
 
 	async function handleToggle2FA(user: PanelUser) {
 		if (totpBusyUserId) return;
@@ -321,6 +415,70 @@
 					{/each}
 				</tbody>
 			</table>
+		</div>
+
+		<!-- Passkeys / Hardware Keys (WebAuthn) -->
+		<div class="vp-card p-5 space-y-4">
+			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+				<div>
+					<h3 class="text-sm font-semibold flex items-center gap-2">
+						<Fingerprint size={15} style="color: var(--accent);" />
+						Passkeys &amp; Hardware Keys (WebAuthn)
+					</h3>
+					<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
+						Sign in passwordlessly using Touch ID, Face ID, Windows Hello, or a YubiKey.
+					</p>
+				</div>
+				<form class="flex flex-wrap items-center gap-2" onsubmit={handleRegisterPasskey}>
+					<input
+						type="text"
+						placeholder="Device name (e.g. MacBook Touch ID)"
+						class="vp-input text-xs w-56"
+						maxlength="64"
+						bind:value={newPasskeyName}
+					/>
+					<button
+						type="submit"
+						class="vp-btn vp-btn-primary text-xs"
+						disabled={registeringPasskey}
+					>
+						<Plus size={13} />
+						{registeringPasskey ? 'Touch sensor…' : 'Add Passkey'}
+					</button>
+				</form>
+			</div>
+
+			{#if livePasskeys.length === 0}
+				<p class="text-xs" style="color: var(--text-muted);">
+					No passkeys registered yet. Add one above to enable Passkey sign-in on the login screen.
+				</p>
+			{:else}
+				<div class="divide-y rounded-xl border" style="border-color: var(--border-subtle);">
+					{#each livePasskeys as pk (pk.id)}
+						<div class="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+							<div class="min-w-0">
+								<p class="font-medium flex items-center gap-2">
+									<Fingerprint size={13} style="color: var(--ok);" />
+									{pk.name}
+									<span class="font-mono text-[11px]" style="color: var(--text-muted);">({pk.rpId})</span>
+								</p>
+								<p class="mt-0.5 text-[11px]" style="color: var(--text-muted);">
+									Added {pk.createdAt}{pk.lastUsedAt ? ` · Last used ${pk.lastUsedAt}` : ''}
+								</p>
+							</div>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								style="color: var(--danger);"
+								aria-label="Remove passkey {pk.name}"
+								onclick={() => void handleDeletePasskey(pk)}
+							>
+								<Trash2 size={14} />
+							</button>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	</section>
 	{:else if activeTab === 'ssh'}

@@ -6,6 +6,22 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Added
+- **Real WebAuthn / Passkey Admin Authentication (`vpaneld` + WebUI)**:
+  - Menambahkan autentikasi **Passkey / Hardware Key** (Touch ID, Face ID, Windows Hello, YubiKey) berbasis `webauthn-rs` (dengan `openssl` vendored untuk portabilitas penuh) + tabel SQLite `admin_passkeys` dan 7 endpoint `/api/v1/auth/passkey/*` dengan resolusi `Origin`/`Host` dinamis.
+  - Menambahkan panel **Passkeys & Hardware Keys (WebAuthn)** di `/users` untuk mendaftarkan/mencabut passkey serta tombol **`Sign in with Passkey`** otomatis di `/login` saat passkey terdaftar.
+- **Enterprise CalDAV & CardDAV Server (`scripts/setup-stack.sh --caldav` + Mail Server Suite)**:
+  - Menambahkan provisioner 1-baris `--caldav` berbasis **Radicale** (`127.0.0.1:5232`) dengan auth bridge langsung ke Dovecot lokal (`127.0.0.1:143`) sehingga seluruh mailbox lintas domain otomatis berbagi kredensial tanpa duplikasi password, serta reverse proxy Nginx HTTPS `https://mail.<domain>/dav/` (`/.well-known/caldav` & `/.well-known/carddav`).
+  - Menambahkan deteksi live health `radicaleInstalled` / `caldavActive` di `vpanel-plugin-mail`, **4 record DNS RFC 6764** (`_caldavs._tcp` & `_carddavs._tcp` SRV + TXT `path=/dav/`), dan kartu status **CalDAV & CardDAV** di tab DNS & DKIM.
+- **Mail Deliverability & Security Hardening (`scripts/setup-stack.sh --mail`, `vpanel-plugin-mail`)**:
+  - Menyambungkan `subcleanup` (`submission_header_checks`, `chmod 0644`) pada Postfix `:587` & `:465` (Anti-`RCVD_IN_PBL`), mengikat port numerik `465/inet` (kompatibel Debian 13), menyambungkan Dovecot SASL `/var/spool/postfix/private/auth`, mengunci IMAP `:143` ke `127.0.0.1`, mengaktifkan `disable_vrfy_command = yes`, `smtpd_helo_required = yes`, `smtpd_tls_auth_only = yes`, dan auto-jail Fail2Ban (`postfix-sasl`, `dovecot`).
+
+### Changed
+- **Mail DNS & DKIM UI Split (`/plugins/mail-suite/domains/[domain]`)**: Memisahkan daftar record DNS menjadi **Required for 10/10 Mail Deliverability** dan **Optional — Auto-Discovery, Enterprise TLS & Calendar/Contacts**, serta menghapus badge redundan `In vPanel DNS` per kartu.
+- **Clean Login & Customer Portal UI (`/login`, `/portal/login`)**: Merapikan tampilan login menjadi standar profesional (tombol `Sign In`, toggle show/hide password, toggle Dark/Light di pojok kanan atas, menghapus badge teknis `TLS 1.3` / `cgroups v2` / jargon `Argon2id` & path URL).
+
 ## [0.6.3] - 2026-12-31
 
 ### Added

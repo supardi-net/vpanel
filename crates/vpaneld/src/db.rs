@@ -581,6 +581,16 @@ impl ControlPlaneDb {
             );
             CREATE INDEX IF NOT EXISTS idx_tenant_usage_tenant_ts
                 ON tenant_usage_samples(tenant_id, ts);
+
+            CREATE TABLE IF NOT EXISTS admin_passkeys (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                name TEXT NOT NULL,
+                rp_id TEXT NOT NULL,
+                credential_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT
+            );
             "#,
         )
         .map_err(|e| format!("failed to initialize SQLite schema: {e}"))?;
@@ -2310,6 +2320,134 @@ fn verify_portal_password(plain: &str, stored_hash: &str) -> bool {
     Argon2::default()
         .verify_password(plain.as_bytes(), &parsed)
         .is_ok()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminPasskeyRecord {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+    pub rp_id: String,
+    #[serde(skip_serializing)]
+    pub credential_json: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+impl ControlPlaneDb {
+    pub fn list_admin_passkeys(&self) -> Vec<AdminPasskeyRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, username, name, rp_id, credential_json, created_at, last_used_at \
+             FROM admin_passkeys ORDER BY created_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([], |row| {
+            Ok(AdminPasskeyRecord {
+                id: row.get(0)?,
+                username: row.get(1)?,
+                name: row.get(2)?,
+                rp_id: row.get(3)?,
+                credential_json: row.get(4)?,
+                created_at: row.get(5)?,
+                last_used_at: row.get(6)?,
+            })
+        })
+        .ok()
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn list_admin_passkeys_for_rp(&self, rp_id: &str) -> Vec<AdminPasskeyRecord> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT id, username, name, rp_id, credential_json, created_at, last_used_at \
+             FROM admin_passkeys WHERE rp_id = ?1 ORDER BY created_at DESC",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([rp_id], |row| {
+            Ok(AdminPasskeyRecord {
+                id: row.get(0)?,
+                username: row.get(1)?,
+                name: row.get(2)?,
+                rp_id: row.get(3)?,
+                credential_json: row.get(4)?,
+                created_at: row.get(5)?,
+                last_used_at: row.get(6)?,
+            })
+        })
+        .ok()
+        .map(|rows| rows.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn count_admin_passkeys_for_rp(&self, rp_id: &str) -> usize {
+        let Ok(guard) = self.conn.lock() else {
+            return 0;
+        };
+        guard
+            .query_row(
+                "SELECT COUNT(*) FROM admin_passkeys WHERE rp_id = ?1",
+                [rp_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0)
+    }
+
+    pub fn insert_admin_passkey(&self, rec: &AdminPasskeyRecord) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "INSERT INTO admin_passkeys (id, username, name, rp_id, credential_json, created_at, last_used_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    rec.id,
+                    rec.username,
+                    rec.name,
+                    rec.rp_id,
+                    rec.credential_json,
+                    rec.created_at,
+                    rec.last_used_at,
+                ],
+            )
+            .map_err(|e| format!("failed to store passkey: {e}"))?;
+        Ok(())
+    }
+
+    pub fn update_admin_passkey_usage(
+        &self,
+        id: &str,
+        credential_json: &str,
+        last_used_at: &str,
+    ) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        guard
+            .execute(
+                "UPDATE admin_passkeys SET credential_json = ?1, last_used_at = ?2 WHERE id = ?3",
+                params![credential_json, last_used_at, id],
+            )
+            .map_err(|e| format!("failed to update passkey usage: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_admin_passkey(&self, id: &str) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        guard
+            .execute("DELETE FROM admin_passkeys WHERE id = ?1", [id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]

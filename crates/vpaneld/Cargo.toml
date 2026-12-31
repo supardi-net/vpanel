@@ -17,6 +17,7 @@ chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
 mime_guess = { workspace = true, optional = true }
+openssl = { version = "0.10", features = ["vendored"] }
 rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
@@ -28,7 +29,10 @@ tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
 vpanel-core = { path = "../vpanel-core" }
+webauthn-rs = "0.5"
 
 [dev-dependencies]
 tower.workspace = true

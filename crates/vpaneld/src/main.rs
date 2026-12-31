@@ -5,6 +5,7 @@ mod embed;
 mod fleet;
 mod fleet_ca;
 mod ops;
+mod passkey;
 mod portal;
 mod portal_apps;
 mod portal_backups;

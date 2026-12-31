@@ -8800,3 +8800,178 @@ export async function fetchLiveMailHealth(
 		return null;
 	}
 }
+
+// ============================================================================
+// WebAuthn / Passkey Admin Authentication
+// ============================================================================
+
+export interface LiveAdminPasskey {
+	id: string;
+	username: string;
+	name: string;
+	rpId: string;
+	createdAt: string;
+	lastUsedAt?: string | null;
+}
+
+export async function fetchLivePasskeyStatus(
+	base: string
+): Promise<{ available: boolean; registeredCount: number }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkey/status`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return { available: false, registeredCount: 0 };
+		const data = (await res.json()) as { available?: boolean; registeredCount?: number };
+		return {
+			available: Boolean(data.available),
+			registeredCount: Number(data.registeredCount ?? 0)
+		};
+	} catch {
+		return { available: false, registeredCount: 0 };
+	}
+}
+
+export async function fetchLiveAdminPasskeys(base: string): Promise<LiveAdminPasskey[]> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkeys`, {
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		if (!res.ok) return [];
+		const data = (await res.json()) as { passkeys?: LiveAdminPasskey[] };
+		return Array.isArray(data.passkeys) ? data.passkeys : [];
+	} catch {
+		return [];
+	}
+}
+
+export async function startLivePasskeyRegister(
+	base: string,
+	name: string
+): Promise<{ ok: boolean; challengeId?: string; options?: Record<string, unknown>; message?: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkey/register/start`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ name })
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			challengeId?: string;
+			options?: Record<string, unknown>;
+			message?: string;
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			challengeId: data.challengeId,
+			options: data.options,
+			message: data.message
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
+export async function finishLivePasskeyRegister(
+	base: string,
+	challengeId: string,
+	credential: Record<string, unknown>
+): Promise<{ ok: boolean; message: string; passkey?: LiveAdminPasskey }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkey/register/finish`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ challengeId, credential })
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			message?: string;
+			passkey?: LiveAdminPasskey;
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			message: data.message ?? (res.ok ? 'Passkey registered' : 'Passkey registration failed'),
+			passkey: data.passkey
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
+export async function deleteLiveAdminPasskey(
+	base: string,
+	id: string
+): Promise<{ ok: boolean; message: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkeys/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Accept: 'application/json' },
+			credentials: 'include'
+		});
+		const data = (await res.json()) as { ok?: boolean; message?: string };
+		return {
+			ok: res.ok && Boolean(data.ok),
+			message: data.message ?? (res.ok ? 'Passkey removed' : 'Failed to remove passkey')
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
+export async function startLivePasskeyLogin(
+	base: string
+): Promise<{ ok: boolean; challengeId?: string; options?: Record<string, unknown>; message?: string }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkey/login/start`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: '{}'
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			challengeId?: string;
+			options?: Record<string, unknown>;
+			message?: string;
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			challengeId: data.challengeId,
+			options: data.options,
+			message: data.message
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
+export async function finishLivePasskeyLogin(
+	base: string,
+	challengeId: string,
+	credential: Record<string, unknown>
+): Promise<{ ok: boolean; message: string; session?: { username: string } }> {
+	try {
+		const res = await fetch(`${base}/api/v1/auth/passkey/login/finish`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ challengeId, credential })
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			message?: string;
+			session?: { username: string };
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			message: data.message ?? (res.ok ? 'Signed in' : 'Passkey authentication failed'),
+			session: data.session
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}

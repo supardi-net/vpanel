@@ -6,15 +6,16 @@
 		loginLivePortal,
 		resolveLiveApiBase
 	} from '#lib/api/client';
-	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import BrandLogo from '#lib/components/ui/BrandLogo.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
+	import { themeStore } from '#lib/stores/theme.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Copy, KeyRound, Lock, ShieldAlert, ShieldCheck } from '@lucide/svelte';
+	import { Copy, Eye, EyeOff, KeyRound, Moon, ShieldAlert, Sun } from '@lucide/svelte';
 
 	let identifier = $state('');
 	let password = $state('');
+	let showPassword = $state(false);
 	let errorMsg = $state('');
 	let submitting = $state(false);
 	let livePortalDetected = $state(false);
@@ -132,34 +133,45 @@
 	}
 </script>
 
-<div class="flex min-h-dvh items-center justify-center px-4 py-10">
-	<div class="w-full max-w-md space-y-5">
+<div class="relative flex min-h-dvh items-center justify-center px-4 py-10">
+	<button
+		type="button"
+		class="vp-btn vp-btn-secondary fixed top-4 right-4 p-2"
+		onclick={() => themeStore.toggleQuick()}
+		aria-label={themeStore.resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+		title={themeStore.resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+	>
+		{#if themeStore.resolved === 'dark'}
+			<Sun size={15} />
+		{:else}
+			<Moon size={15} />
+		{/if}
+	</button>
+
+	<div class="w-full max-w-sm space-y-6">
 		<!-- White-Label Hosting Brand -->
 		<div class="text-center space-y-2">
 			<div
-				class="mx-auto flex size-12 items-center justify-center rounded-2xl border shadow-sm"
+				class="mx-auto flex size-11 items-center justify-center rounded-xl border shadow-sm"
 				style="background: #0B1324; color: #FFFFFF; border-color: var(--border-strong);"
 			>
-				<BrandLogo size={34} />
+				<BrandLogo size={30} />
 			</div>
-			<h1 class="text-xl font-semibold tracking-tight">Customer Hosting Portal</h1>
-			<p class="text-xs" style="color: var(--text-secondary);">
-				Customer Portal · <span class="font-mono">{liveServerHost ?? panelStore.system.hostname}:{livePortalPort ?? panelStore.settings.customerPortalPort}</span> · Isolated Hosting Mode
-			</p>
+			<h1 class="text-xl font-semibold tracking-tight">Customer Portal</h1>
 		</div>
 
 		<div class="vp-card p-6 space-y-5">
 			<form class="space-y-4" onsubmit={handleLogin}>
 				<div class="space-y-1.5">
 					<label for="portal-user" class="block text-xs font-medium">
-						Hosting Username, Domain, or Email
+						Username, Domain, or Email
 					</label>
 					<input
 						id="portal-user"
 						type="text"
 						autocomplete="username"
-						placeholder="tokobagus or owner@tokobagus.id"
-						class="vp-input w-full font-mono"
+						placeholder="you@domain.com"
+						class="vp-input w-full"
 						required
 						bind:value={identifier}
 					/>
@@ -181,15 +193,30 @@
 							Forgot password?
 						</button>
 					</div>
-					<input
-						id="portal-pass"
-						type="password"
-						autocomplete="current-password"
-						placeholder="Enter account password"
-						class="vp-input w-full"
-						required
-						bind:value={password}
-					/>
+					<div class="relative">
+						<input
+							id="portal-pass"
+							type={showPassword ? 'text' : 'password'}
+							autocomplete="current-password"
+							placeholder="••••••••"
+							class="vp-input w-full pr-9"
+							required
+							bind:value={password}
+						/>
+						<button
+							type="button"
+							class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors"
+							style="color: var(--text-muted);"
+							aria-label={showPassword ? 'Hide password' : 'Show password'}
+							onclick={() => (showPassword = !showPassword)}
+						>
+							{#if showPassword}
+								<EyeOff size={15} />
+							{:else}
+								<Eye size={15} />
+							{/if}
+						</button>
+					</div>
 				</div>
 
 				{#if errorMsg}
@@ -207,8 +234,7 @@
 					disabled={submitting}
 					class="vp-btn vp-btn-primary w-full justify-center py-2.5"
 				>
-					<Lock size={14} />
-					{submitting ? 'Verifying Argon2id credentials…' : 'Sign in to Hosting Account'}
+					{submitting ? 'Signing in…' : 'Sign In'}
 				</button>
 			</form>
 
@@ -240,16 +266,9 @@
 			{/if}
 		</div>
 
-		<div class="flex flex-col items-center gap-2 text-[11px]" style="color: var(--text-muted);">
-			<div class="flex items-center gap-2">
-				<Badge tone="ok" dot>cgroups v2 Isolated</Badge>
-				<span class="inline-flex items-center gap-1">
-					<ShieldCheck size={12} style="color: var(--ok);" />
-					TLS 1.3 Encrypted Session
-				</span>
-			</div>
+		<div class="text-center text-xs" style="color: var(--text-muted);">
 			<a href="/login" class="hover:underline" style="color: var(--text-secondary);">
-				Server Administrator (WHM / Root)? Sign in at /login →
+				Server Administrator? Sign in to Admin Panel
 			</a>
 		</div>
 	</div>

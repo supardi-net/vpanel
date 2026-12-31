@@ -757,7 +757,7 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page.getByText(':2083')).toBeVisible();
 		await page.getByLabel(/Hosting Username, Domain, or Email/i).fill('tokobagus');
 		await page.getByLabel(/^Password$/i).fill('customer-secret');
-		await page.getByRole('button', { name: /Sign in to Hosting Account/i }).click();
+		await page.getByRole('button', { name: /Sign In/i }).click();
 		await expect(page).toHaveURL(/\/portal\?tenant=tokobagus$/);
 		await expect(page.locator('aside')).toHaveCount(0);
 		await expect(page.getByText('Hosting Portal', { exact: true })).toBeVisible();

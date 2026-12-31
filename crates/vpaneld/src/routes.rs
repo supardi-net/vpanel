@@ -186,6 +186,10 @@ pub fn build_admin_router(
         db.clone(),
     ));
     let ops_router = build_ops_router(OpsState::new(db.clone(), auth.clone(), plugins.clone()));
+    let passkey_router = crate::passkey::build_passkey_router(crate::passkey::PasskeyState::new(
+        db.clone(),
+        auth.clone(),
+    ));
     let alerting_engine = crate::alerting::AlertingEngine::new(db.clone(), collector.clone(), auth.clone());
     if !cfg!(test) {
         alerting_engine.spawn_background_watchdog();
@@ -220,6 +224,7 @@ pub fn build_admin_router(
         .merge(fleet_router)
         .merge(updater_router)
         .merge(ops_router)
+        .merge(passkey_router)
         .merge(alerting_router)
         .merge(timeseries_router)
         .merge(admin_hosting_router)

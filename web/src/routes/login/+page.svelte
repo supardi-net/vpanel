@@ -1,17 +1,26 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { loginLive } from '#lib/api/client';
-	import Badge from '#lib/components/ui/Badge.svelte';
+	import {
+		fetchLivePasskeyStatus,
+		finishLivePasskeyLogin,
+		loginLive,
+		startLivePasskeyLogin
+	} from '#lib/api/client';
+	import { getPasskeyAssertion, isWebAuthnSupported } from '#lib/api/webauthn';
 	import BrandLogo from '#lib/components/ui/BrandLogo.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Fingerprint, KeyRound, Lock, ShieldCheck } from '@lucide/svelte';
+	import { themeStore } from '#lib/stores/theme.svelte';
+	import { Eye, EyeOff, Fingerprint, KeyRound, Moon, Sun } from '@lucide/svelte';
 
 	let username = $state('');
 	let password = $state('');
+	let showPassword = $state(false);
 	let totpCode = $state('');
 	let step = $state<'credentials' | 'totp'>('credentials');
 	let errorMsg = $state('');
 	let submitting = $state(false);
+	let passkeySubmitting = $state(false);
+	let livePasskeyCount = $state(0);
 
 	$effect(() => {
 		if (panelStore.backendMode === 'live' && panelStore.authenticated) {
@@ -19,9 +28,47 @@
 		}
 	});
 
+	$effect(() => {
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			const base = panelStore.liveApiBase;
+			void fetchLivePasskeyStatus(base).then((st) => {
+				livePasskeyCount = st.registeredCount;
+			});
+		}
+	});
+
+	const showPasskeyOption = $derived(
+		panelStore.backendMode !== 'live' || (livePasskeyCount > 0 && isWebAuthnSupported())
+	);
+
 	async function handlePasskeyLogin() {
-		if (panelStore.backendMode === 'live' && panelStore.authRequired) {
-			errorMsg = 'Passkey WebAuthn is not enrolled yet on this server. Sign in with your Argon2id admin password below.';
+		errorMsg = '';
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			passkeySubmitting = true;
+			try {
+				const start = await startLivePasskeyLogin(panelStore.liveApiBase);
+				if (!start.ok || !start.challengeId || !start.options) {
+					errorMsg = start.message ?? 'Passkey sign-in unavailable.';
+					return;
+				}
+				const assertion = await getPasskeyAssertion(start.options);
+				const finish = await finishLivePasskeyLogin(
+					panelStore.liveApiBase,
+					start.challengeId,
+					assertion
+				);
+				if (!finish.ok || !finish.session) {
+					errorMsg = finish.message;
+					return;
+				}
+				await panelStore.refreshLiveDataAfterLogin(finish.session.username);
+				panelStore.recordLoginEvent('passkey', finish.session.username);
+				await goto('/');
+			} catch (err) {
+				errorMsg = err instanceof Error ? err.message : 'Passkey sign-in failed.';
+			} finally {
+				passkeySubmitting = false;
+			}
 			return;
 		}
 		panelStore.recordLoginEvent('passkey', username.trim() || 'supardi');
@@ -35,7 +82,6 @@
 			errorMsg = 'Username and password are required.';
 			return;
 		}
-		// In Live Rust Daemon mode without TOTP configured, verify Argon2id directly
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null && !panelStore.liveTotpEnabled) {
 			submitting = true;
 			const res = await loginLive(panelStore.liveApiBase, username.trim(), password);
@@ -57,7 +103,7 @@
 		errorMsg = '';
 		const clean = totpCode.replace(/\s+/g, '');
 		if (!/^\d{6}$/.test(clean)) {
-			errorMsg = 'Enter any 6-digit authenticator code (e.g. 482910) for demo verification.';
+			errorMsg = 'Enter a valid 6-digit verification code.';
 			return;
 		}
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
@@ -78,51 +124,34 @@
 	}
 </script>
 
-<div class="flex min-h-dvh items-center justify-center px-4 py-10">
-	<div class="w-full max-w-md space-y-5">
+<div class="relative flex min-h-dvh items-center justify-center px-4 py-10">
+	<button
+		type="button"
+		class="vp-btn vp-btn-secondary fixed top-4 right-4 p-2"
+		onclick={() => themeStore.toggleQuick()}
+		aria-label={themeStore.resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+		title={themeStore.resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+	>
+		{#if themeStore.resolved === 'dark'}
+			<Sun size={15} />
+		{:else}
+			<Moon size={15} />
+		{/if}
+	</button>
+
+	<div class="w-full max-w-sm space-y-6">
 		<!-- Brand Header -->
 		<div class="text-center space-y-2">
 			<div
-				class="mx-auto flex size-12 items-center justify-center rounded-2xl border shadow-sm"
+				class="mx-auto flex size-11 items-center justify-center rounded-xl border shadow-sm"
 				style="background: #0B1324; color: #FFFFFF; border-color: var(--border-strong);"
 			>
-				<BrandLogo size={34} />
+				<BrandLogo size={30} />
 			</div>
 			<h1 class="text-xl font-semibold tracking-tight">Sign in to vPanel</h1>
-			<p class="text-xs" style="color: var(--text-secondary);">
-				Admin Control Plane · <span class="font-mono">{panelStore.system.hostname}:{panelStore.settings.panelPort}</span>
-			</p>
 		</div>
 
 		<div class="vp-card p-6 space-y-5">
-			<!-- Passkey Auth (Active in Mock Demo; Disabled until WebAuthn backend enrollment in Live Mode) -->
-			<button
-				type="button"
-				class={panelStore.backendMode === 'live'
-					? 'vp-btn vp-btn-secondary w-full justify-center py-2.5 opacity-60 cursor-not-allowed'
-					: 'vp-btn vp-btn-primary w-full justify-center py-2.5'}
-				disabled={panelStore.backendMode === 'live'}
-				onclick={() => void handlePasskeyLogin()}
-			>
-				<Fingerprint size={16} />
-				{panelStore.backendMode === 'live'
-					? 'Passkey / Hardware Key (WebAuthn — Coming Soon)'
-					: 'Sign in with Passkey / Hardware Key'}
-			</button>
-
-			<div class="relative flex items-center justify-center">
-				<div class="w-full border-t" style="border-color: var(--border-subtle);"></div>
-				<span
-					class="px-3 text-[11px] font-medium whitespace-nowrap"
-					style="background: var(--bg-surface); color: var(--text-muted);"
-				>
-					{panelStore.backendMode === 'live'
-						? 'sign in with Argon2id credentials'
-						: 'or password + 2FA TOTP'}
-				</span>
-				<div class="w-full border-t" style="border-color: var(--border-subtle);"></div>
-			</div>
-
 			{#if step === 'credentials'}
 				<form class="space-y-4" onsubmit={handleCredentials}>
 					<div class="space-y-1.5">
@@ -131,42 +160,73 @@
 							id="login-user"
 							type="text"
 							autocomplete="username"
-							placeholder="Enter admin username"
-							class="vp-input w-full font-mono"
+							placeholder="admin"
+							class="vp-input w-full"
 							required
 							bind:value={username}
 						/>
 					</div>
 					<div class="space-y-1.5">
 						<label for="login-pass" class="block text-xs font-medium">Password</label>
-						<input
-							id="login-pass"
-							type="password"
-							autocomplete="current-password"
-							placeholder="Enter admin password"
-							class="vp-input w-full"
-							required
-							bind:value={password}
-						/>
+						<div class="relative">
+							<input
+								id="login-pass"
+								type={showPassword ? 'text' : 'password'}
+								autocomplete="current-password"
+								placeholder="••••••••"
+								class="vp-input w-full pr-9"
+								required
+								bind:value={password}
+							/>
+							<button
+								type="button"
+								class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors"
+								style="color: var(--text-muted);"
+								aria-label={showPassword ? 'Hide password' : 'Show password'}
+								onclick={() => (showPassword = !showPassword)}
+							>
+								{#if showPassword}
+									<EyeOff size={15} />
+								{:else}
+									<Eye size={15} />
+								{/if}
+							</button>
+						</div>
 					</div>
 					{#if errorMsg}
 						<p class="text-xs" style="color: var(--danger);">{errorMsg}</p>
 					{/if}
 					<button
 						type="submit"
-						class={panelStore.backendMode === 'live'
-							? 'vp-btn vp-btn-primary w-full justify-center'
-							: 'vp-btn vp-btn-secondary w-full justify-center'}
+						class="vp-btn vp-btn-primary w-full justify-center py-2.5"
 						disabled={submitting}
 					>
-						<Lock size={14} />
-						{submitting
-							? 'Verifying Argon2id…'
-							: panelStore.backendMode === 'live' && !panelStore.liveTotpEnabled
-								? 'Sign in with Argon2id'
-								: 'Continue to 2FA Verification'}
+						{submitting ? 'Signing in…' : 'Sign In'}
 					</button>
 				</form>
+
+				{#if showPasskeyOption}
+					<div class="relative flex items-center justify-center">
+						<div class="w-full border-t" style="border-color: var(--border-subtle);"></div>
+						<span
+							class="px-3 text-[11px] font-medium whitespace-nowrap"
+							style="background: var(--bg-surface); color: var(--text-muted);"
+						>
+							or
+						</span>
+						<div class="w-full border-t" style="border-color: var(--border-subtle);"></div>
+					</div>
+
+					<button
+						type="button"
+						class="vp-btn vp-btn-secondary w-full justify-center py-2.5"
+						disabled={passkeySubmitting}
+						onclick={() => void handlePasskeyLogin()}
+					>
+						<Fingerprint size={15} />
+						{passkeySubmitting ? 'Waiting for passkey…' : 'Sign in with Passkey'}
+					</button>
+				{/if}
 			{:else}
 				<form class="space-y-4" onsubmit={handleTotpVerify}>
 					<div
@@ -175,7 +235,7 @@
 					>
 						<p class="font-semibold flex items-center gap-1.5">
 							<KeyRound size={13} style="color: var(--accent);" />
-							Two-Factor Authenticator (TOTP)
+							Two-Factor Authentication
 						</p>
 						<p style="color: var(--text-secondary);">
 							Enter the 6-digit code from your authenticator app for <strong class="font-mono">{username}</strong>.
@@ -183,14 +243,14 @@
 					</div>
 
 					<div class="space-y-1.5">
-						<label for="login-totp" class="block text-xs font-medium">6-Digit TOTP Code</label>
+						<label for="login-totp" class="block text-xs font-medium">Verification Code</label>
 						<!-- svelte-ignore a11y_autofocus -->
 						<input
 							id="login-totp"
 							type="text"
 							inputmode="numeric"
 							maxlength="6"
-							placeholder="482910"
+							placeholder="000000"
 							class="vp-input w-full text-center font-mono text-lg tracking-[0.35em]"
 							autofocus
 							required
@@ -211,24 +271,21 @@
 						>
 							Back
 						</button>
-						<button type="submit" class="vp-btn vp-btn-primary flex-1 justify-center">
-							Verify &amp; Enter Panel
+						<button
+							type="submit"
+							class="vp-btn vp-btn-primary flex-1 justify-center"
+							disabled={submitting}
+						>
+							{submitting ? 'Verifying…' : 'Sign In'}
 						</button>
 					</div>
 				</form>
 			{/if}
 		</div>
 
-		<div class="flex flex-col items-center gap-2 text-[11px]" style="color: var(--text-muted);">
-			<div class="flex flex-wrap items-center justify-center gap-2">
-				<Badge tone="ok" dot>TLS 1.3</Badge>
-				<span class="inline-flex items-center gap-1">
-					<ShieldCheck size={12} style="color: var(--ok);" />
-					Argon2id + WebAuthn + Rate-Limited
-				</span>
-			</div>
-			<a href="/portal/login" class="hover:underline" style="color: var(--accent);">
-				Hosting customer? Sign in to Customer Portal (/portal/login) →
+		<div class="text-center text-xs" style="color: var(--text-muted);">
+			<a href="/portal/login" class="hover:underline" style="color: var(--text-secondary);">
+				Hosting customer? Sign in to Customer Portal
 			</a>
 		</div>
 	</div>
