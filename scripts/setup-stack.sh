@@ -402,6 +402,29 @@ mail_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
 mail_inbox_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
 mail_uid = vmail
 mail_gid = vmail
+namespace inbox {
+  inbox = yes
+  mailbox Drafts {
+    auto = subscribe
+    special_use = \\Drafts
+  }
+  mailbox Junk {
+    auto = subscribe
+    special_use = \\Junk
+  }
+  mailbox Trash {
+    auto = subscribe
+    special_use = \\Trash
+  }
+  mailbox Sent {
+    auto = subscribe
+    special_use = \\Sent
+  }
+  mailbox Archive {
+    auto = subscribe
+    special_use = \\Archive
+  }
+}
 service imap-login {
   inet_listener imap {
     listen = 127.0.0.1
@@ -434,6 +457,29 @@ disable_plaintext_auth = no
 auth_cache_size = 10M
 auth_cache_ttl = 1 hour
 mail_location = maildir:${MAIL_DATA}/maildirs/%d/%n/Maildir
+namespace inbox {
+  inbox = yes
+  mailbox Drafts {
+    auto = subscribe
+    special_use = \\Drafts
+  }
+  mailbox Junk {
+    auto = subscribe
+    special_use = \\Junk
+  }
+  mailbox Trash {
+    auto = subscribe
+    special_use = \\Trash
+  }
+  mailbox Sent {
+    auto = subscribe
+    special_use = \\Sent
+  }
+  mailbox Archive {
+    auto = subscribe
+    special_use = \\Archive
+  }
+}
 service imap-login {
   inet_listener imap {
     address = 127.0.0.1

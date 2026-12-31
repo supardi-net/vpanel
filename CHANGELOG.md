@@ -6,6 +6,16 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-31
+
+### Added
+- **Halaman Khusus Akun & Keamanan (`/account`)**: Memisahkan pengelolaan keamanan akun pribadi (**Profile**, **Passkeys**, **Two-Factor Authentication 2FA**, dan **Active Sessions**) dari tabel manajemen user server (`/users`), langsung diakses dari menu akun di pojok kanan atas Topbar (`Account & Security`).
+- **Auto-Subscribe Folder `Archive` (RFC 6154) di Dovecot (`scripts/setup-stack.sh`)**: Otomatis membuat & mensubscribe folder `Drafts`, `Junk`, `Trash`, `Sent`, dan `Archive` (`\Archive`) untuk Dovecot 2.3 & 2.4 agar Hyperbox/Apple Mail/Thunderbird bebas notifikasi missing Archive folder.
+
+### Fixed
+- **Real OpenSSH Password & Root Hardening (`vpanel-core/src/security.rs`)**: `apply_enterprise_baseline` dan `update_policy` kini benar-benar menulis `/etc/ssh/sshd_config.d/00-vpanel-hardening.conf` (`PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin prohibit-password`, mengalahkan `50-cloud-init.conf`), lengkap dengan **Anti-Lockout Guard** (wajib minimal 1 SSH key), validasi `sshd -t` (auto-revert), reload `ssh`, dan audit live langsung dari `sshd -T`.
+- **Empty States & Badge Passkey di `/users`**: Menambahkan empty state bersih pada tab **SSH Public Keys** dan tabel **Scoped API Tokens**, serta menyinkronkan badge hijau `Passkey (N)` pada kolom `2FA / PASSKEY`.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

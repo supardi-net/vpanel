@@ -1,12 +1,5 @@
 <script lang="ts">
-	import {
-		deleteLiveAdminPasskey,
-		fetchLiveAdminPasskeys,
-		finishLivePasskeyRegister,
-		startLivePasskeyRegister,
-		type LiveAdminPasskey
-	} from '#lib/api/client';
-	import { createPasskeyCredential, isWebAuthnSupported } from '#lib/api/webauthn';
+	import { fetchLiveAdminPasskeys, type LiveAdminPasskey } from '#lib/api/client';
 	import type { PanelUser } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
@@ -46,90 +39,21 @@
 	let totpVerifyOk = $state(false);
 	let totpBusyUserId = $state<string | null>(null);
 
-	// WebAuthn Passkeys state
 	let livePasskeys = $state<LiveAdminPasskey[]>([]);
-	let newPasskeyName = $state('');
-	let registeringPasskey = $state(false);
-
-	async function loadLivePasskeys() {
-		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
-		livePasskeys = await fetchLiveAdminPasskeys(panelStore.liveApiBase);
-	}
 
 	$effect(() => {
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
-			void loadLivePasskeys();
+			void fetchLiveAdminPasskeys(panelStore.liveApiBase).then((list) => {
+				livePasskeys = list;
+			});
 		}
 	});
 
-	async function handleRegisterPasskey(e: SubmitEvent) {
-		e.preventDefault();
-		const label = newPasskeyName.trim() || 'Passkey';
-		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
-			livePasskeys = [
-				{
-					id: `pk-demo-${Date.now()}`,
-					username: panelStore.users[0]?.username ?? 'admin',
-					name: label,
-					rpId: typeof window !== 'undefined' ? window.location.hostname : 'localhost',
-					createdAt: new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
-					lastUsedAt: null
-				},
-				...livePasskeys
-			];
-			newPasskeyName = '';
-			toastStore.push(`Passkey "${label}" registered (demo)`, { tone: 'ok' });
-			return;
-		}
-		if (!isWebAuthnSupported()) {
-			toastStore.push('Passkeys require HTTPS and a modern browser', { tone: 'warn' });
-			return;
-		}
-		registeringPasskey = true;
-		try {
-			const start = await startLivePasskeyRegister(panelStore.liveApiBase, label);
-			if (!start.ok || !start.challengeId || !start.options) {
-				toastStore.push(start.message ?? 'Could not start passkey registration', { tone: 'danger' });
-				return;
-			}
-			const credential = await createPasskeyCredential(start.options);
-			const finish = await finishLivePasskeyRegister(
-				panelStore.liveApiBase,
-				start.challengeId,
-				credential
-			);
-			if (!finish.ok) {
-				toastStore.push(finish.message, { tone: 'danger' });
-				return;
-			}
-			newPasskeyName = '';
-			toastStore.push(finish.message, { tone: 'ok' });
-			await loadLivePasskeys();
-		} catch (err) {
-			toastStore.push(err instanceof Error ? err.message : 'Passkey registration cancelled', {
-				tone: 'warn'
-			});
-		} finally {
-			registeringPasskey = false;
-		}
-	}
-
-	async function handleDeletePasskey(pk: LiveAdminPasskey) {
-		const ok = await confirmStore.ask({
-			title: `Remove passkey "${pk.name}"?`,
-			description: 'This device or hardware key will no longer be able to sign in to vPanel.',
-			confirmLabel: 'Remove',
-			tone: 'danger'
-		});
-		if (!ok) return;
-		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
-			livePasskeys = livePasskeys.filter((item) => item.id !== pk.id);
-			toastStore.push('Passkey removed', { tone: 'ok' });
-			return;
-		}
-		const res = await deleteLiveAdminPasskey(panelStore.liveApiBase, pk.id);
-		toastStore.push(res.message, { tone: res.ok ? 'ok' : 'danger' });
-		if (res.ok) await loadLivePasskeys();
+	function passkeyCountFor(user: PanelUser): number {
+		const liveCount = livePasskeys.filter(
+			(p) => p.username.toLowerCase() === user.username.toLowerCase()
+		).length;
+		return liveCount > 0 ? liveCount : (user.passkeyCount ?? 0);
 	}
 
 	async function handleToggle2FA(user: PanelUser) {
@@ -379,10 +303,15 @@
 											{totpBusyUserId === user.id ? 'Generating...' : 'Setup 2FA QR'}
 										{/if}
 									</button>
-									{#if (user.passkeyCount ?? 0) > 0}
-										<span class="inline-flex items-center gap-1 font-mono text-[10px]" style="color: var(--text-muted);">
-											<Fingerprint size={11} /> {user.passkeyCount}
-										</span>
+									{#if passkeyCountFor(user) > 0}
+										<a
+											href="/account"
+											class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+											style="background: var(--ok-soft); color: var(--ok);"
+										>
+											<Fingerprint size={11} />
+											Passkey ({passkeyCountFor(user)})
+										</a>
 									{/if}
 								</div>
 							</td>
@@ -416,70 +345,6 @@
 				</tbody>
 			</table>
 		</div>
-
-		<!-- Passkeys / Hardware Keys (WebAuthn) -->
-		<div class="vp-card p-5 space-y-4">
-			<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-				<div>
-					<h3 class="text-sm font-semibold flex items-center gap-2">
-						<Fingerprint size={15} style="color: var(--accent);" />
-						Passkeys &amp; Hardware Keys (WebAuthn)
-					</h3>
-					<p class="mt-0.5 text-xs" style="color: var(--text-secondary);">
-						Sign in passwordlessly using Touch ID, Face ID, Windows Hello, or a YubiKey.
-					</p>
-				</div>
-				<form class="flex flex-wrap items-center gap-2" onsubmit={handleRegisterPasskey}>
-					<input
-						type="text"
-						placeholder="Device name (e.g. MacBook Touch ID)"
-						class="vp-input text-xs w-56"
-						maxlength="64"
-						bind:value={newPasskeyName}
-					/>
-					<button
-						type="submit"
-						class="vp-btn vp-btn-primary text-xs"
-						disabled={registeringPasskey}
-					>
-						<Plus size={13} />
-						{registeringPasskey ? 'Touch sensor…' : 'Add Passkey'}
-					</button>
-				</form>
-			</div>
-
-			{#if livePasskeys.length === 0}
-				<p class="text-xs" style="color: var(--text-muted);">
-					No passkeys registered yet. Add one above to enable Passkey sign-in on the login screen.
-				</p>
-			{:else}
-				<div class="divide-y rounded-xl border" style="border-color: var(--border-subtle);">
-					{#each livePasskeys as pk (pk.id)}
-						<div class="flex items-center justify-between gap-3 px-4 py-3 text-xs">
-							<div class="min-w-0">
-								<p class="font-medium flex items-center gap-2">
-									<Fingerprint size={13} style="color: var(--ok);" />
-									{pk.name}
-									<span class="font-mono text-[11px]" style="color: var(--text-muted);">({pk.rpId})</span>
-								</p>
-								<p class="mt-0.5 text-[11px]" style="color: var(--text-muted);">
-									Added {pk.createdAt}{pk.lastUsedAt ? ` · Last used ${pk.lastUsedAt}` : ''}
-								</p>
-							</div>
-							<button
-								type="button"
-								class="vp-btn vp-btn-ghost p-1.5"
-								style="color: var(--danger);"
-								aria-label="Remove passkey {pk.name}"
-								onclick={() => void handleDeletePasskey(pk)}
-							>
-								<Trash2 size={14} />
-							</button>
-						</div>
-					{/each}
-				</div>
-			{/if}
-		</div>
 	</section>
 	{:else if activeTab === 'ssh'}
 	<section class="space-y-4">
@@ -500,8 +365,20 @@
 			</button>
 		</div>
 
-		<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-			{#each panelStore.sshKeys as key (key.id)}
+		{#if panelStore.sshKeys.length === 0}
+			<div
+				class="vp-card flex flex-col items-center justify-center gap-2 py-10 text-center"
+				style="color: var(--text-muted);"
+			>
+				<KeyRound size={22} />
+				<p class="text-sm font-medium" style="color: var(--text-secondary);">No SSH keys added yet</p>
+				<p class="max-w-sm text-xs">
+					Add an Ed25519 or RSA public key to enable passwordless SSH login and automated deployments.
+				</p>
+			</div>
+		{:else}
+			<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+				{#each panelStore.sshKeys as key (key.id)}
 				<article class="vp-card flex flex-col justify-between p-4">
 					<div class="flex items-start justify-between gap-3">
 						<div class="flex items-start gap-3">
@@ -569,7 +446,8 @@
 					</div>
 				</article>
 			{/each}
-		</div>
+			</div>
+		{/if}
 	</section>
 	{:else}
 	<!-- Active Sessions & Scoped API Tokens -->
@@ -672,7 +550,14 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each panelStore.apiTokens as tok (tok.id)}
+						{#if panelStore.apiTokens.length === 0}
+							<tr>
+								<td colspan="4" class="py-10 text-center text-xs" style="color: var(--text-muted);">
+									No API tokens created yet. Click <strong>Create API Token</strong> to issue a scoped bearer token.
+								</td>
+							</tr>
+						{:else}
+							{#each panelStore.apiTokens as tok (tok.id)}
 							<tr>
 								<th scope="row">
 									<div class="text-xs font-semibold">{tok.name}</div>
@@ -713,6 +598,7 @@
 								</td>
 							</tr>
 						{/each}
+						{/if}
 					</tbody>
 				</table>
 			</div>

@@ -17,7 +17,8 @@
 		ScrollText,
 		Server,
 		ShieldCheck,
-		Sun
+		Sun,
+		User
 	} from '@lucide/svelte';
 
 	interface Props {
@@ -70,6 +71,7 @@
 		if (path.startsWith('/files')) return t('nav.files');
 		if (path.startsWith('/cron')) return t('nav.cron');
 		if (path.startsWith('/users')) return t('nav.users');
+		if (path.startsWith('/account')) return 'Account & Security';
 		if (path.startsWith('/firewall')) return t('nav.firewall');
 		if (path.startsWith('/security')) return t('nav.security');
 		if (path.startsWith('/audit')) return t('nav.audit');
@@ -205,6 +207,15 @@
 					</div>
 
 					<div class="py-1 space-y-0.5">
+						<a
+							href="/account"
+							role="menuitem"
+							class="flex items-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors hover:bg-[var(--bg-surface-subtle)]"
+							onclick={() => (userMenuOpen = false)}
+						>
+							<User size={14} style="color: var(--text-muted);" />
+							<span>Account &amp; Security</span>
+						</a>
 						<a
 							href="/users"
 							role="menuitem"

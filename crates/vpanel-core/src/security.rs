@@ -92,7 +92,12 @@ impl SecurityAuditor {
 
         if let Ok(raw) = fs::read_to_string(&self.policy_path) {
             if let Ok(mut saved) = serde_json::from_str::<HostSecurityConfig>(&raw) {
-                // Keep real runtime TOTP flag & fresh timestamp accurate
+                // Keep real runtime TOTP flag, live sshd state & fresh timestamp accurate
+                if !cfg!(test) {
+                    saved.ssh_password_auth_disabled = probed.ssh_password_auth_disabled;
+                    saved.ssh_root_login_disabled = probed.ssh_root_login_disabled;
+                    saved.ssh_port = probed.ssh_port;
+                }
                 if self.totp_enabled {
                     saved.panel_two_factor_required = true;
                 }
@@ -108,12 +113,17 @@ impl SecurityAuditor {
         req: UpdateHostSecurityRequest,
     ) -> Result<HostSecurityConfig, String> {
         let mut cfg = self.audit_host();
+        let ssh_auth_changed =
+            req.ssh_password_auth_disabled.is_some() || req.ssh_root_login_disabled.is_some();
 
         if let Some(v) = req.ssh_password_auth_disabled {
             cfg.ssh_password_auth_disabled = v;
         }
         if let Some(v) = req.ssh_root_login_disabled {
             cfg.ssh_root_login_disabled = v;
+        }
+        if ssh_auth_changed {
+            apply_sshd_auth_hardening(cfg.ssh_password_auth_disabled, cfg.ssh_root_login_disabled)?;
         }
         if let Some(port) = req.ssh_port {
             if port == 0 {
@@ -149,13 +159,24 @@ impl SecurityAuditor {
         let mut cfg = self.audit_host();
         let mut applied = Vec::new();
 
-        if !cfg.ssh_password_auth_disabled {
-            cfg.ssh_password_auth_disabled = true;
-            applied.push("CIS 5.2.15: SSH PasswordAuthentication no".to_string());
-        }
-        if !cfg.ssh_root_login_disabled {
-            cfg.ssh_root_login_disabled = true;
-            applied.push("CIS 5.2.10: SSH PermitRootLogin prohibit-password".to_string());
+        if !cfg.ssh_password_auth_disabled || !cfg.ssh_root_login_disabled {
+            let want_pw_off = true;
+            let want_root_key_only = true;
+            match apply_sshd_auth_hardening(want_pw_off, want_root_key_only) {
+                Ok(()) => {
+                    if !cfg.ssh_password_auth_disabled {
+                        cfg.ssh_password_auth_disabled = true;
+                        applied.push("CIS 5.2.15: SSH PasswordAuthentication no".to_string());
+                    }
+                    if !cfg.ssh_root_login_disabled {
+                        cfg.ssh_root_login_disabled = true;
+                        applied.push("CIS 5.2.10: SSH PermitRootLogin prohibit-password".to_string());
+                    }
+                }
+                Err(reason) => {
+                    applied.push(format!("Skipped SSH key-only hardening ({reason})"));
+                }
+            }
         }
         if !cfg.unattended_security_updates {
             cfg.unattended_security_updates = true;
@@ -304,6 +325,77 @@ impl SecurityAuditor {
     }
 }
 
+/// Applies real OpenSSH password/root authentication hardening via `/etc/ssh/sshd_config.d/00-vpanel-hardening.conf`
+/// (`00-` prefix ensures OpenSSH first-match-wins overrides cloud-init's `50-cloud-init.conf`).
+/// Includes an Anti-Lockout Guard: refuses to disable password auth if no SSH public keys exist.
+fn apply_sshd_auth_hardening(
+    password_auth_disabled: bool,
+    root_login_disabled: bool,
+) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    if password_auth_disabled {
+        let keys = crate::ssh_keys::list_ssh_keys();
+        if keys.is_empty() {
+            return Err(
+                "Add at least one SSH public key in Users -> SSH Keys before disabling SSH password login"
+                    .to_string(),
+            );
+        }
+    }
+
+    let dropin_dir = Path::new("/etc/ssh/sshd_config.d");
+    if !dropin_dir.is_dir() {
+        return Ok(());
+    }
+
+    let dropin_file = dropin_dir.join("00-vpanel-hardening.conf");
+    let prev_contents = fs::read_to_string(&dropin_file).ok();
+    let pw_val = if password_auth_disabled { "no" } else { "yes" };
+    let kbd_val = if password_auth_disabled { "no" } else { "yes" };
+    let root_val = if root_login_disabled {
+        "prohibit-password"
+    } else {
+        "yes"
+    };
+    let rendered = format!(
+        "# Managed by vPanel Security Center (CIS 5.2.10 & 5.2.15)\n\
+         PasswordAuthentication {pw_val}\n\
+         KbdInteractiveAuthentication {kbd_val}\n\
+         PermitRootLogin {root_val}\n"
+    );
+    fs::write(&dropin_file, rendered)
+        .map_err(|e| format!("Failed writing {}: {e}", dropin_file.display()))?;
+
+    if let Ok(test_out) = StdCommand::new("sshd").arg("-t").output() {
+        if !test_out.status.success() {
+            match prev_contents {
+                Some(old) => {
+                    let _ = fs::write(&dropin_file, old);
+                }
+                None => {
+                    let _ = fs::remove_file(&dropin_file);
+                }
+            }
+            let stderr = String::from_utf8_lossy(&test_out.stderr).trim().to_string();
+            return Err(format!("sshd -t rejected hardening config (reverted): {stderr}"));
+        }
+    }
+
+    for unit in ["ssh", "sshd"] {
+        if let Ok(r) = StdCommand::new("systemctl")
+            .args(["reload", unit])
+            .output()
+        {
+            if r.status.success() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_cidr(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 64 {
@@ -353,7 +445,17 @@ pub fn parse_sshd_config(content: &str) -> (bool, bool, u16) {
 }
 
 fn probe_real_linux_security(totp_enabled: bool) -> HostSecurityConfig {
-    let sshd_text = read_sshd_configs();
+    let sshd_effective = if !cfg!(test) {
+        StdCommand::new("sshd")
+            .arg("-T")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+    } else {
+        None
+    };
+    let sshd_text = sshd_effective.unwrap_or_else(read_sshd_configs);
     let (ssh_password_auth_disabled, ssh_root_login_disabled, ssh_port) =
         parse_sshd_config(&sshd_text);
 
