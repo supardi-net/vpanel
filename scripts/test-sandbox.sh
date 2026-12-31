@@ -82,8 +82,9 @@ echo "Headless agent GET / -> HTTP $AGENT_ROOT (0 KB WebUI)"
 test "$AGENT_ROOT" = "404"
 
 echo ">>> 7. Verifying Phase 3 Signed .vpkg Plugin Engine (Local + Remote Headless Agent Proxy)..."
-# Install mail-suite v1.4.2 on Control Plane (Ed25519 + SHA-256 verified)
-curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/mail-suite/install | grep -q '"verifiedEd25519":true'
+# Explicitly install mail-suite v1.4.2 on Control Plane to verify 1.4.2 -> 1.5.0 Permission Diff & Rollback
+curl -sf -b "$COOKIE_JAR" -X POST -H "Content-Type: application/json" -d '{"version":"1.4.2"}' \
+  http://127.0.0.1:8443/api/v1/plugins/mail-suite/install | grep -q '"verifiedEd25519":true'
 # Verify versioned UI ES module asset is served from releases/1.4.2/ui/entry.js
 curl -sf -b "$COOKIE_JAR" http://127.0.0.1:8443/api/v1/plugins/mail-suite/assets/1.4.2/entry.js | grep -q 'mail-suite@1.4.2'
 # Permission Diff Guard must block unapproved update to v1.5.0 with HTTP 409
@@ -298,8 +299,8 @@ BK_GUARD=$(curl -s -b "$COOKIE_JAR" -o /dev/null -w "%{http_code}" -X POST -H "C
 echo "Backup Self-Protection Guard (/proc) -> HTTP $BK_GUARD"
 test "$BK_GUARD" = "403"
 
-# Run real encrypted Restic backup on default sandbox policy -> verify snapshot -> safe sandbox restore -> restic check -> forget --prune
-BK_RUN=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/policies/pol-sandbox-default/run)
+# Run real encrypted Restic backup on default policy -> verify snapshot -> safe sandbox restore -> restic check -> forget --prune
+BK_RUN=$(curl -sf -b "$COOKIE_JAR" -X POST http://127.0.0.1:8443/api/v1/plugins/s3-backup/proxy/policies/pol-system-default/run)
 echo "Real Restic Encrypted Backup: $BK_RUN"
 echo "$BK_RUN" | grep -q '"ok":true'
 SNAP_ID=$(echo "$BK_RUN" | sed -n 's/.*"shortId":"\([^"]*\)".*/\1/p')

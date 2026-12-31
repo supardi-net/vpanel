@@ -41,14 +41,14 @@ jobs:
       - name: Unit & component tests (Vitest)
         run: pnpm test
 
+      - name: Build static SPA
+        run: pnpm build
+
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
 
       - name: End-to-end browser tests (Playwright)
         run: pnpm test:e2e
-
-      - name: Build static SPA
-        run: pnpm build
 
   rust:
     name: Rust Workspace (tests, headless check & scripts)
