@@ -656,7 +656,7 @@ pub fn inspect_site_tls(certs_dir: &Path, site: &mut NginxSite) {
         site.ssl.matched_san = None;
         site.ssl.tls_error = Some(if has_tld_wildcard {
             format!(
-                "SAN mismatch for '{}': browsers reject 1-level TLD wildcards (RFC 6125). Use '*.vpanel.test' or add '{}' to your certificate SAN.",
+                "SAN mismatch for '{}': browsers reject 1-level TLD wildcards (RFC 6125). Use a 2-level wildcard (e.g. '*.example.com') or add '{}' to your certificate SAN.",
                 site.domain, site.domain
             )
         } else {
@@ -1009,7 +1009,7 @@ fn discover_external_plugin_vhosts(
             (Some(sock), Some(r)) => ("php-fpm".to_string(), format!("{sock} ({r})")),
             (Some(sock), None) => ("php-fpm".to_string(), sock),
             (None, Some(r)) => ("static".to_string(), r),
-            (None, None) => ("static".to_string(), format!("/srv/vpanel-sandbox/sites/{domain}")),
+            (None, None) => ("static".to_string(), format!("/var/www/{domain}")),
         };
         let id_prefix = if managed_by == "php-wordpress" {
             "php-vhost"

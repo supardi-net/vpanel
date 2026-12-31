@@ -24,7 +24,7 @@
 
 	// ACME v2 Auto-Renew Policy State
 	let acmeConfig = $state<LiveNginxAcmeConfig | null>(null);
-	let acmeEmail = $state('admin@vpanel.test');
+	let acmeEmail = $state('');
 	let acmeStaging = $state(false);
 	let acmeChallenge = $state<'http-01' | 'dns-01-cloudflare'>('http-01');
 	let acmeAutoRenew = $state(true);
@@ -40,7 +40,7 @@
 	let issueChallenge = $state<'http-01' | 'dns-01-cloudflare' | 'local-pki'>('http-01');
 	let issueWildcard = $state(false);
 	let issueStaging = $state(false);
-	let issueEmail = $state('admin@vpanel.test');
+	let issueEmail = $state('');
 	let issueCfToken = $state('');
 	let issuing = $state(false);
 	let issueResult = $state<{ domain: string; mode: string; certPath: string } | null>(null);

@@ -1440,7 +1440,29 @@ fn send_via_local_postfix(
     if code != 220 {
         return Err(format!("Unexpected SMTP banner ({code}): {}", msg.trim()));
     }
-    write!(writer, "EHLO mail.vpanel.test\r\n").map_err(|e| e.to_string())?;
+    let ehlo_host = std::env::var("VPANEL_MAIL_HOSTNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.contains('.'))
+        .or_else(|| {
+            std::fs::read_to_string("/etc/mailname")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s.contains('.'))
+        })
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s.contains('.'))
+        })
+        .or_else(|| {
+            from.split_once('@')
+                .map(|(_, dom)| format!("mail.{}", dom.trim().to_ascii_lowercase()))
+                .filter(|s| s.contains('.'))
+        })
+        .unwrap_or_else(|| "localhost".to_string());
+    write!(writer, "EHLO {ehlo_host}\r\n").map_err(|e| e.to_string())?;
     writer.flush().map_err(|e| e.to_string())?;
     let (code, msg) = read_smtp_response(&mut reader)?;
     if code != 250 {

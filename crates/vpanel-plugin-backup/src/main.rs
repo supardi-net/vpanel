@@ -186,7 +186,7 @@ impl AppState {
                     encrypted: true,
                 }],
                 policies: vec![BackupPolicy {
-                    id: "pol-sandbox-default".to_string(),
+                    id: "pol-system-default".to_string(),
                     name: "Sites & Config Vault".to_string(),
                     sources: default_sources,
                     target_id: "tgt-local-vault".to_string(),
@@ -1452,15 +1452,22 @@ async fn main() {
     let default_repo_dir = std::env::var("VPANEL_BACKUP_REPO_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
-            let root = std::env::var("VPANEL_FILES_ROOT")
-                .unwrap_or_else(|_| "/srv/vpanel-sandbox".to_string());
-            PathBuf::from(root).join("backups").join("restic-repo")
+            match std::env::var("VPANEL_FILES_ROOT") {
+                Ok(root) if !root.trim().is_empty() && root.trim() != "/" => {
+                    PathBuf::from(root.trim()).join("backups").join("restic-repo")
+                }
+                _ => PathBuf::from("/var/backups/vpanel/restic-repo"),
+            }
         });
 
     let default_sources = std::env::var("VPANEL_BACKUP_DEFAULT_SOURCES").unwrap_or_else(|_| {
-        let root = std::env::var("VPANEL_FILES_ROOT")
-            .unwrap_or_else(|_| "/srv/vpanel-sandbox".to_string());
-        format!("{root}/sites, {root}/etc")
+        match std::env::var("VPANEL_FILES_ROOT") {
+            Ok(root) if !root.trim().is_empty() && root.trim() != "/" => {
+                let r = root.trim();
+                format!("{r}/sites, {r}/etc")
+            }
+            _ => "/etc/vpanel, /etc/nginx, /var/www, /home".to_string(),
+        }
     });
 
     if let Some(parent) = socket_path.parent() {

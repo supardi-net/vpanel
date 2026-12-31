@@ -6,6 +6,26 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-31
+
+### Added
+- **Read-Only System Panel/Portal Vhost & Let's Encrypt Discovery (`vpanel-plugin-nginx`, `/plugins/nginx-proxy`)**: Otomatis menampilkan `panel.*` dan `portal.*` beserta status sertifikat Let's Encrypt (`/etc/letsencrypt/live/*`) secara read-only (`System Protected` / `Auto (Certbot)`) di halaman Sites & SSL.
+- **Detected Firewall Engine Badge (`/firewall`)**: Menampilkan badge eksplisit `Engine: UFW`, `Engine: nftables (Fallback)`, atau `No Firewall Engine`.
+
+### Security
+- **2-Step 2FA TOTP Activation (`vpanel-core`, `/users`)**: Klik *Setup 2FA QR* kini hanya menyimpan secret *pending*; 2FA baru benar-benar aktif setelah kode 6-digit OTP terverifikasi sehingga mustahil terkunci jika modal ditutup sebelum scan.
+- **UFW Anti-Lockout HTTP/HTTPS Guard (`vpanel-core`)**: Mengaktifkan UFW dari UI kini otomatis menjamin port `22/tcp`, `80/tcp`, `443/tcp`, dan `8443/tcp` tetap terbuka agar akses panel HTTPS tidak terputus.
+
+### Fixed
+- **Panel Self-Updater Reliability (`vpaneld`)**: Menaikkan timeout download tarball dari `30s` -> `300s`, menjalankan watchdog restart & auto-rollback lewat `systemd-run --no-block --collect` (tidak ikut mati saat `vpaneld.service` restart), dan ikut melakukan atomic-swap 12 binary sidecar (`vpanel-plugin-*`).
+- **Installer Service Restart (`scripts/install.sh`)**: Memastikan upgrade via `install.sh` otomatis menjalankan `systemctl restart` pada service yang sudah berjalan.
+- **Mail Server Fresh Install Latest (`vpanel-core`)**: Fresh install `mail-suite` kini langsung memasang versi terbaru (`1.5.0`) tanpa memunculkan notifikasi update semu.
+- **Production Hardcoded Defaults Cleanup**:
+  - Webmail SMTP `EHLO` (`vpanel-plugin-mail`) kini memakai hostname server nyata (`/etc/mailname`, `/etc/hostname`, `VPANEL_MAIL_HOSTNAME`, atau `mail.<sender_domain>`), bukan `mail.vpanel.test`.
+  - Backup Restic default (`vpanel-plugin-backup`) kini memakai `/var/backups/vpanel/restic-repo` & `/etc/vpanel, /etc/nginx, /var/www, /home` di VPS produksi.
+  - Default ACME email (`/plugins/nginx-proxy/ssl`) tidak lagi mengisi `admin@vpanel.test` dan fallback docroot menggunakan `/var/www/{domain}`.
+  - Default Nameserver DNS (`vpanel-plugin-dns`) otomatis mendeteksi domain host (`ns1.<domain>` / `ns2.<domain>`) dari `/etc/hostname` atau `VPANEL_DNS_PRIMARY_NS`.
+
 ## [0.5.1] - 2026-12-30
 
 ### Added

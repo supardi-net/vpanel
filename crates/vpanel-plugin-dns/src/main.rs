@@ -229,12 +229,45 @@ impl AppState {
     }
 }
 
+fn detect_default_nameservers() -> (String, String) {
+    if cfg!(test) {
+        return ("ns1.vpanel.test".to_string(), "ns2.vpanel.test".to_string());
+    }
+    let env_ns1 = std::env::var("VPANEL_DNS_PRIMARY_NS")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let env_ns2 = std::env::var("VPANEL_DNS_SECONDARY_NS")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if let (Some(n1), Some(n2)) = (env_ns1, env_ns2) {
+        return (n1, n2);
+    }
+    // Derive base domain from host FQDN (e.g. `mail.vpanel.dev` -> `ns1.vpanel.dev` / `ns2.vpanel.dev`)
+    let fqdn = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|s| s.contains('.'));
+    if let Some(host) = fqdn {
+        let parts: Vec<&str> = host.split('.').collect();
+        let base = if parts.len() >= 3 {
+            parts[1..].join(".")
+        } else {
+            host
+        };
+        return (format!("ns1.{base}"), format!("ns2.{base}"));
+    }
+    ("ns1.localhost".to_string(), "ns2.localhost".to_string())
+}
+
 fn default_dns_state() -> PowerDnsData {
+    let (primary_ns, secondary_ns) = detect_default_nameservers();
     PowerDnsData {
         zones: Vec::new(),
         config: PowerDnsConfig {
-            primary_ns: "ns1.vpanel.test".to_string(),
-            secondary_ns: "ns2.vpanel.test".to_string(),
+            primary_ns,
+            secondary_ns,
             default_ttl: 300,
             axfr_allowed_ips: vec!["127.0.0.1".to_string()],
             dnssec_algorithm: "ECDSAP256SHA256".to_string(),
