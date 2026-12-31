@@ -148,6 +148,9 @@ export interface LivePluginActionResponse {
  */
 export function resolveLiveApiBase(): string | null {
 	if (typeof window === 'undefined') return null;
+	if ((window as unknown as { __VPANEL_FORCE_MOCK__?: boolean }).__VPANEL_FORCE_MOCK__) {
+		return null;
+	}
 	const configured = (import.meta.env.VITE_VPANEL_API_URL as string | undefined)?.trim();
 	if (configured) {
 		return configured.replace(/\/+$/, '');

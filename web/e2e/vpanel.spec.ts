@@ -21,6 +21,12 @@ const CORE_ROUTES = [
 ];
 
 test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
+	test.beforeEach(async ({ page }) => {
+		await page.addInitScript(() => {
+			(window as unknown as { __VPANEL_FORCE_MOCK__?: boolean }).__VPANEL_FORCE_MOCK__ = true;
+		});
+	});
+
 	test('all core & categorized settings routes load in English with zero console or 404 errors', async ({
 		page
 	}) => {
@@ -679,6 +685,24 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(page.getByText(/New API Key/i)).toBeVisible();
 		await page.getByRole('button', { name: /Test CreateAccount/i }).click();
 		await expect(page.getByText(/WHMCS Invoice #4902 Paid/)).toBeVisible();
+
+		expect(errors).toEqual([]);
+	});
+
+	test('Zero-Trust Webmail, Fleet mTLS Join, Self-Updates & Customer Portal isolation', async ({
+		page
+	}) => {
+		const errors: string[] = [];
+		page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+		page.on('console', (msg) => {
+			if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
+		});
+
+		await page.goto('/');
+		await page.evaluate(() => localStorage.clear());
+		await page.reload();
+		await page.getByLabel('Active server').selectOption('srv-full-04');
+		await expect(page.locator('aside')).toContainText('Active Plugins (13)');
 
 		// 4. Zero-Trust Standalone Encrypted Webmail (/webmail — isolated from Admin sidebar!)
 		await page.goto('/plugins/mail-suite/webmail');
