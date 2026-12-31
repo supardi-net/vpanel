@@ -348,6 +348,12 @@ if [ "$DO_MAIL" = "true" ]; then
   chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/installed \
             /var/lib/vpanel/plugins/installed/mail-suite "$MAIL_DATA" \
             "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot" "${MAIL_DATA}/maildirs"
+  chmod 644 "${MAIL_DATA}/postfix/virtual_mailbox_domains" \
+            "${MAIL_DATA}/postfix/virtual_mailbox_maps" \
+            "${MAIL_DATA}/postfix/virtual_alias_maps" \
+            "${MAIL_DATA}/opendkim/KeyTable" \
+            "${MAIL_DATA}/opendkim/SigningTable" \
+            "${MAIL_DATA}/opendkim/TrustedHosts"
   chown -R vmail:vmail "${MAIL_DATA}/maildirs"
   if getent group dovecot >/dev/null 2>&1; then
     chown root:dovecot "${MAIL_DATA}/dovecot/users"
@@ -365,12 +371,20 @@ if [ "$DO_MAIL" = "true" ]; then
   postconf -e "virtual_gid_maps = static:5000"
 
   # Wire Dovecot virtual passwd-file & Maildir (supports both Dovecot 2.3 and Debian 13 Dovecot 2.4)
+  # Disable Linux PAM lookup so virtual mailboxes don't hit 2s PAM auth-failure delay, and cache Argon2id auth in RAM
+  if [ -f /etc/dovecot/conf.d/10-auth.conf ]; then
+    sed -i 's|^!include auth-system.conf.ext|#!include auth-system.conf.ext|' /etc/dovecot/conf.d/10-auth.conf
+  fi
   DOVECOT_VER="$(dovecot --version 2>/dev/null | cut -d. -f1-2 || echo '2.3')"
   if [ "$DOVECOT_VER" = "2.4" ]; then
     cat > /etc/dovecot/conf.d/99-vpanel.conf <<EOF
 auth_allow_cleartext = yes
+auth_cache_size = 10M
+auth_cache_ttl = 1h
 mail_driver = maildir
+mail_home = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}
 mail_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
+mail_inbox_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
 mail_uid = vmail
 mail_gid = vmail
 passdb vpanel_users {
@@ -385,6 +399,8 @@ EOF
   else
     cat > /etc/dovecot/conf.d/99-vpanel.conf <<EOF
 disable_plaintext_auth = no
+auth_cache_size = 10M
+auth_cache_ttl = 1 hour
 mail_location = maildir:${MAIL_DATA}/maildirs/%d/%n/Maildir
 passdb {
   driver = passwd-file
@@ -415,6 +431,70 @@ EOF
   postconf -e "smtpd_milters = inet:127.0.0.1:8891"
   postconf -e "non_smtpd_milters = inet:127.0.0.1:8891"
 
+  # Enable SMTPS (:465 TLS wrapper mode) in Postfix master.cf
+  postconf -M smtps/inet="smtps inet n - y - - smtpd"
+  postconf -P "smtps/inet/syslog_name=postfix/smtps"
+  postconf -P "smtps/inet/smtpd_tls_wrappermode=yes"
+  postconf -P "smtps/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
+
+  # Optional Let's Encrypt TLS for mail.<domain> (Postfix :25/:465/:587 & Dovecot :993)
+  MAIL_CERT="/etc/letsencrypt/live/${MAIL_HOST}/fullchain.pem"
+  MAIL_KEY="/etc/letsencrypt/live/${MAIL_HOST}/privkey.pem"
+  if [ -n "$ACME_EMAIL" ] && [ ! -f "$MAIL_CERT" ]; then
+    log "Issuing Let's Encrypt TLS certificate for ${MAIL_HOST}..."
+    apt_install certbot
+    if systemctl is-active --quiet nginx 2>/dev/null; then
+      apt_install python3-certbot-nginx
+      mkdir -p /var/www/vpanel-acme
+      cat > "/etc/nginx/sites-available/vpanel-mail-acme.conf" <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${MAIL_HOST};
+    location ^~ /.well-known/acme-challenge/ { root /var/www/vpanel-acme; default_type text/plain; }
+    location / { return 444; }
+}
+EOF
+      ln -sf "/etc/nginx/sites-available/vpanel-mail-acme.conf" "/etc/nginx/sites-enabled/vpanel-mail-acme.conf"
+      nginx -t && systemctl reload nginx
+      certbot certonly --webroot -w /var/www/vpanel-acme --non-interactive --agree-tos --email "$ACME_EMAIL" -d "$MAIL_HOST" || \
+        warn "Certbot webroot failed for ${MAIL_HOST} — ensure A record ${MAIL_HOST} points to this VPS."
+    else
+      certbot certonly --standalone --non-interactive --agree-tos --email "$ACME_EMAIL" -d "$MAIL_HOST" || \
+        warn "Certbot standalone failed for ${MAIL_HOST} — ensure A record ${MAIL_HOST} points to this VPS and port 80 is free."
+    fi
+  fi
+
+  if [ -f "$MAIL_CERT" ] && [ -f "$MAIL_KEY" ]; then
+    log "Wiring Let's Encrypt TLS (${MAIL_HOST}) to Postfix & Dovecot..."
+    postconf -e "smtpd_tls_cert_file = ${MAIL_CERT}"
+    postconf -e "smtpd_tls_key_file = ${MAIL_KEY}"
+    postconf -e "smtpd_tls_security_level = may"
+    postconf -e "smtp_tls_security_level = may"
+    if [ "$DOVECOT_VER" = "2.4" ]; then
+      cat >> /etc/dovecot/conf.d/99-vpanel.conf <<EOF
+ssl = required
+ssl_server_cert_file = ${MAIL_CERT}
+ssl_server_key_file = ${MAIL_KEY}
+EOF
+    else
+      cat >> /etc/dovecot/conf.d/99-vpanel.conf <<EOF
+ssl = required
+ssl_cert = <${MAIL_CERT}
+ssl_key = <${MAIL_KEY}
+EOF
+    fi
+    mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+    cat > /etc/letsencrypt/renewal-hooks/deploy/vpanel-mail-reload.sh <<'EOF'
+#!/bin/sh
+systemctl reload postfix dovecot >/dev/null 2>&1 || true
+EOF
+    chmod 755 /etc/letsencrypt/renewal-hooks/deploy/vpanel-mail-reload.sh
+    ok "Let's Encrypt TLS wired to Postfix & Dovecot with auto-reload hook."
+  else
+    log "Tip: pass --email you@domain.com with --mail to auto-issue Let's Encrypt TLS for ${MAIL_HOST} (Outlook/Apple Mail/Thunderbird)."
+  fi
+
   if command -v ufw >/dev/null 2>&1; then
     ufw allow 25/tcp comment 'SMTP' >/dev/null 2>&1 || true
     ufw allow 465/tcp comment 'SMTPS' >/dev/null 2>&1 || true
@@ -424,7 +504,7 @@ EOF
 
   systemctl enable --now opendkim dovecot postfix
   systemctl restart opendkim dovecot postfix
-  ok "Mail Stack ready (${MAIL_HOST}: Postfix :25/:587, Dovecot :993, OpenDKIM :8891)."
+  ok "Mail Stack ready (${MAIL_HOST}: Postfix :25/:465/:587, Dovecot :993, OpenDKIM :8891)."
 fi
 
 if [ "$NEED_VPANELD_RESTART" = "true" ] && systemctl list-unit-files vpaneld.service >/dev/null 2>&1; then

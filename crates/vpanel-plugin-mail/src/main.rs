@@ -361,8 +361,10 @@ impl AppState {
         for d in &data.domains {
             domains_buf.push_str(&format!("{} OK\n", d.domain));
         }
-        fs::write(postfix_dir.join("virtual_mailbox_domains"), domains_buf)
+        let vdomains_path = postfix_dir.join("virtual_mailbox_domains");
+        fs::write(&vdomains_path, domains_buf)
             .map_err(|e| format!("write virtual_mailbox_domains failed: {e}"))?;
+        let _ = fs::set_permissions(&vdomains_path, fs::Permissions::from_mode(0o644));
 
         // 2. Postfix virtual_mailbox_maps & Dovecot virtual users (0640 root:dovecot or 0600)
         let mut vmaps_buf = String::from("# Managed by vpanel-plugin-mail\n");
@@ -403,8 +405,10 @@ impl AppState {
                 mb.quota_gb
             ));
         }
-        fs::write(postfix_dir.join("virtual_mailbox_maps"), vmaps_buf)
+        let vmaps_path = postfix_dir.join("virtual_mailbox_maps");
+        fs::write(&vmaps_path, vmaps_buf)
             .map_err(|e| format!("write virtual_mailbox_maps failed: {e}"))?;
+        let _ = fs::set_permissions(&vmaps_path, fs::Permissions::from_mode(0o644));
 
         let dovecot_users_path = dovecot_dir.join("users");
         fs::write(&dovecot_users_path, dovecot_users_buf)
@@ -426,8 +430,10 @@ impl AppState {
                 alias_buf.push_str(&format!("{} {}\n", al.source, al.destination));
             }
         }
-        fs::write(postfix_dir.join("virtual_alias_maps"), alias_buf)
+        let valias_path = postfix_dir.join("virtual_alias_maps");
+        fs::write(&valias_path, alias_buf)
             .map_err(|e| format!("write virtual_alias_maps failed: {e}"))?;
+        let _ = fs::set_permissions(&valias_path, fs::Permissions::from_mode(0o644));
 
         // 4. Postfix TLS / SMTP Security & Relay config
         let tls_proto = if data.smtp.enforce_tls13 {
