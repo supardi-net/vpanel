@@ -475,6 +475,16 @@
 				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '@', 'v=spf1')
 			},
 			{
+				label: 'TXT (SPF HELO)',
+				dnsType: 'TXT',
+				host: 'mail',
+				value: 'v=spf1 a -all',
+				dnsValue: 'v=spf1 a -all',
+				ok: mailDomain.dnsVerified.spf,
+				help: 'Publishes an SPF record for the SMTP HELO/EHLO hostname (mail.<domain>) to eliminate SPF_HELO_NONE.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', 'mail', 'v=spf1')
+			},
+			{
 				label: 'TXT (DKIM)',
 				dnsType: 'TXT',
 				host: dkimHost,

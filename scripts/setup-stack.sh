@@ -336,11 +336,66 @@ if [ "$DO_MAIL" = "true" ]; then
   postconf -P "submission/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
 
   MAIL_DATA="/var/lib/vpanel/plugins/installed/mail-suite/data"
-  mkdir -p "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot"
+  mkdir -p "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot" "${MAIL_DATA}/maildirs"
   touch "${MAIL_DATA}/opendkim/KeyTable" "${MAIL_DATA}/opendkim/SigningTable" "${MAIL_DATA}/opendkim/TrustedHosts"
+  touch "${MAIL_DATA}/postfix/virtual_mailbox_domains" "${MAIL_DATA}/postfix/virtual_mailbox_maps" "${MAIL_DATA}/postfix/virtual_alias_maps"
+  touch "${MAIL_DATA}/dovecot/users"
+
+  # Ensure vmail (UID/GID 5000) exists for virtual Maildir ownership
+  getent group vmail >/dev/null 2>&1 || groupadd -g 5000 vmail
+  id -u vmail >/dev/null 2>&1 || useradd -u 5000 -g vmail -s /usr/sbin/nologin -d "${MAIL_DATA}/maildirs" -M vmail
+
   chmod 755 /var/lib/vpanel /var/lib/vpanel/plugins /var/lib/vpanel/plugins/installed \
             /var/lib/vpanel/plugins/installed/mail-suite "$MAIL_DATA" \
-            "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot"
+            "${MAIL_DATA}/postfix" "${MAIL_DATA}/opendkim" "${MAIL_DATA}/dovecot" "${MAIL_DATA}/maildirs"
+  chown -R vmail:vmail "${MAIL_DATA}/maildirs"
+  if getent group dovecot >/dev/null 2>&1; then
+    chown root:dovecot "${MAIL_DATA}/dovecot/users"
+    chmod 640 "${MAIL_DATA}/dovecot/users"
+  fi
+
+  # Wire Postfix virtual domains, mailboxes & aliases directly to vPanel maps (texthash needs no postmap)
+  postconf -e "mydestination = localhost"
+  postconf -e "virtual_mailbox_domains = texthash:${MAIL_DATA}/postfix/virtual_mailbox_domains"
+  postconf -e "virtual_mailbox_maps = texthash:${MAIL_DATA}/postfix/virtual_mailbox_maps"
+  postconf -e "virtual_alias_maps = texthash:${MAIL_DATA}/postfix/virtual_alias_maps"
+  postconf -e "virtual_mailbox_base = ${MAIL_DATA}/maildirs"
+  postconf -e "virtual_minimum_uid = 5000"
+  postconf -e "virtual_uid_maps = static:5000"
+  postconf -e "virtual_gid_maps = static:5000"
+
+  # Wire Dovecot virtual passwd-file & Maildir (supports both Dovecot 2.3 and Debian 13 Dovecot 2.4)
+  DOVECOT_VER="$(dovecot --version 2>/dev/null | cut -d. -f1-2 || echo '2.3')"
+  if [ "$DOVECOT_VER" = "2.4" ]; then
+    cat > /etc/dovecot/conf.d/99-vpanel.conf <<EOF
+auth_allow_cleartext = yes
+mail_driver = maildir
+mail_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
+mail_uid = vmail
+mail_gid = vmail
+passdb vpanel_users {
+  driver = passwd-file
+  passwd_file_path = ${MAIL_DATA}/dovecot/users
+}
+userdb vpanel_users {
+  driver = passwd-file
+  passwd_file_path = ${MAIL_DATA}/dovecot/users
+}
+EOF
+  else
+    cat > /etc/dovecot/conf.d/99-vpanel.conf <<EOF
+disable_plaintext_auth = no
+mail_location = maildir:${MAIL_DATA}/maildirs/%d/%n/Maildir
+passdb {
+  driver = passwd-file
+  args = scheme=ARGON2ID username_format=%u ${MAIL_DATA}/dovecot/users
+}
+userdb {
+  driver = passwd-file
+  args = username_format=%u ${MAIL_DATA}/dovecot/users
+}
+EOF
+  fi
 
   cat > /etc/opendkim.conf <<EOF
 Syslog                  yes
