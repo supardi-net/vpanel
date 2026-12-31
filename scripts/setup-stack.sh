@@ -397,7 +397,7 @@ mail_uid = vmail
 mail_gid = vmail
 service imap-login {
   inet_listener imap {
-    address = 127.0.0.1
+    listen = 127.0.0.1
     port = 143
   }
   inet_listener imaps {
