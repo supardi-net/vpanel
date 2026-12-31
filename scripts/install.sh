@@ -173,6 +173,11 @@ NODE_REGION="${REGION:-$(hostname -s 2>/dev/null || echo 'vPanel Node')}"
 
 if [ "$MODE" = "agent" ]; then
   install -m 0755 "${TMP_DIR}/vpanel-agent" /usr/local/bin/vpanel-agent
+  for sidecar in vpanel-plugin-nginx vpanel-plugin-docker vpanel-plugin-postgres vpanel-plugin-backup vpanel-plugin-mail vpanel-plugin-dns vpanel-plugin-redis vpanel-plugin-fail2ban vpanel-plugin-mariadb vpanel-plugin-php vpanel-plugin-uptime vpanel-plugin-git-apps; do
+    if [ -f "${TMP_DIR}/${sidecar}" ]; then
+      install -m 0755 "${TMP_DIR}/${sidecar}" "/usr/local/bin/${sidecar}"
+    fi
+  done
   if [ -f "${TMP_DIR}/vpanel-agent.service" ]; then
     install -m 0644 "${TMP_DIR}/vpanel-agent.service" /etc/systemd/system/vpanel-agent.service
   fi

@@ -120,8 +120,9 @@ jobs:
           cp .env.example dist/control/
           tar -C dist/control -czf "dist/vpaneld-linux-${ARCH}.tar.gz" .
 
-          # Headless Target VPS Agent bundle (0 KB WebUI + systemd unit)
+          # Headless Target VPS Agent bundle (0 KB WebUI + official plugin sidecars + systemd unit)
           cp target/release/vpanel-agent dist/agent/
+          cp target/release/vpanel-plugin-* dist/agent/
           cp deploy/systemd/vpanel-agent.service dist/agent/
           tar -C dist/agent -czf "dist/vpanel-agent-linux-${ARCH}.tar.gz" .
 
