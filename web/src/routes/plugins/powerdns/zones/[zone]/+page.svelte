@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import {
+		addLiveDnsRecord,
 		exportLiveDnsZone,
 		queryLiveDnsRecord,
 		updateLiveDnsRecord
@@ -12,7 +13,17 @@
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { ArrowLeft, Copy, Download, Pencil, Plus, Save, Search, Trash2 } from '@lucide/svelte';
+	import {
+		ArrowLeft,
+		Copy,
+		Download,
+		Pencil,
+		Plus,
+		Save,
+		Search,
+		Trash2,
+		Upload
+	} from '@lucide/svelte';
 
 	const zoneParam = $derived(decodeURIComponent(page.params.zone ?? ''));
 	const zone = $derived(panelStore.powerdns.zones.find((z) => z.domain === zoneParam) ?? null);
@@ -38,6 +49,190 @@
 	let digType = $state<DnsRecord['type']>('A');
 	let digLoading = $state(false);
 	let digResult = $state<{ server: string; answers: string[]; message?: string } | null>(null);
+
+	// Import BIND (.zone / .txt / Cloudflare Export) Modal
+	let importOpen = $state(false);
+	let importRaw = $state('');
+	let importingBind = $state(false);
+
+	const SUPPORTED_BIND_TYPES = new Set<DnsRecord['type']>([
+		'A',
+		'AAAA',
+		'CNAME',
+		'MX',
+		'TXT',
+		'SRV',
+		'CAA',
+		'NS'
+	]);
+
+	function parseBindRecords(raw: string, zoneDomain: string): Array<Omit<DnsRecord, 'id'>> {
+		const out: Array<Omit<DnsRecord, 'id'>> = [];
+		const origin = zoneDomain.toLowerCase().replace(/\.$/, '');
+		let defaultTtl = 300;
+
+		// Join multi-line parenthesized records like TXT ( "..." "..." )
+		const normalizedLines: string[] = [];
+		let buf = '';
+		let parenDepth = 0;
+		for (const rawLine of raw.split(/\r?\n/)) {
+			// Strip trailing `;` comments outside double quotes
+			let inQuote = false;
+			let clean = '';
+			for (let i = 0; i < rawLine.length; i += 1) {
+				const ch = rawLine[i];
+				if (ch === '"' && rawLine[i - 1] !== '\\') inQuote = !inQuote;
+				if (ch === ';' && !inQuote) break;
+				clean += ch;
+			}
+			const trimmed = clean.trim();
+			if (!trimmed) continue;
+			if (parenDepth > 0) {
+				buf += ' ' + trimmed;
+			} else {
+				buf = trimmed;
+			}
+			for (const ch of trimmed) {
+				if (ch === '(') parenDepth += 1;
+				else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+			}
+			if (parenDepth === 0 && buf) {
+				normalizedLines.push(buf);
+				buf = '';
+			}
+		}
+
+		for (const line of normalizedLines) {
+			if (line.startsWith('$TTL')) {
+				const t = Number(line.split(/\s+/)[1]);
+				if (Number.isFinite(t) && t > 0) defaultTtl = t;
+				continue;
+			}
+			if (line.startsWith('$ORIGIN') || line.startsWith('$INCLUDE')) continue;
+
+			const parts = line.split(/\s+/);
+			if (parts.length < 3) continue;
+
+			let idx = 0;
+			let rawName = parts[idx++];
+			let ttl = defaultTtl;
+
+			if (idx < parts.length && /^\d+$/.test(parts[idx])) {
+				ttl = Number(parts[idx++]) || defaultTtl;
+			}
+			if (idx < parts.length && parts[idx].toUpperCase() === 'IN') {
+				idx += 1;
+			}
+			if (idx < parts.length && /^\d+$/.test(parts[idx])) {
+				ttl = Number(parts[idx++]) || defaultTtl;
+			}
+			if (idx >= parts.length) continue;
+
+			const typeToken = parts[idx++].toUpperCase() as DnsRecord['type'];
+			if (!SUPPORTED_BIND_TYPES.has(typeToken)) continue;
+			if (idx >= parts.length) continue;
+
+			// Normalize host name relative to zone origin
+			let name = rawName.trim();
+			const lower = name.toLowerCase().replace(/\.$/, '');
+			if (lower === origin || name === '@') {
+				name = '@';
+			} else if (lower.endsWith(`.${origin}`)) {
+				name = lower.slice(0, -(origin.length + 1));
+			} else if (name.endsWith('.')) {
+				name = name.slice(0, -1);
+			}
+
+			let priority: number | undefined;
+			let content = '';
+			if (typeToken === 'MX') {
+				priority = Number(parts[idx++]) || 10;
+				content = parts.slice(idx).join(' ').replace(/\.$/, '').trim();
+			} else if (typeToken === 'SRV') {
+				priority = Number(parts[idx++]) || 10;
+				content = parts.slice(idx).join(' ').trim();
+			} else if (typeToken === 'TXT') {
+				const rest = parts.slice(idx).join(' ').replace(/^\(\s*|\s*\)$/g, '').trim();
+				const quoted = [...rest.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+					m[1].replace(/\\"/g, '"')
+				);
+				content = quoted.length > 0 ? quoted.join('') : rest.replace(/^"|"$/g, '');
+			} else {
+				content = parts.slice(idx).join(' ').trim();
+				if (typeToken === 'CNAME' || typeToken === 'NS') {
+					content = content.replace(/\.$/, '');
+				}
+			}
+
+			if (!name || !content) continue;
+			out.push({ type: typeToken, name, content, ttl, priority });
+		}
+		return out;
+	}
+
+	const parsedImportRecords = $derived(
+		zone && importRaw.trim() ? parseBindRecords(importRaw, zone.domain) : []
+	);
+
+	async function handleBindFileSelect(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+		importRaw = await file.text();
+		input.value = '';
+	}
+
+	async function handleImportBind(e: SubmitEvent) {
+		e.preventDefault();
+		if (!zone || parsedImportRecords.length === 0 || importingBind) return;
+		importingBind = true;
+		let added = 0;
+		let skipped = 0;
+		let failed = 0;
+		try {
+			const existing = zone.records;
+			for (const rec of parsedImportRecords) {
+				const dup = existing.some(
+					(r) =>
+						r.type === rec.type &&
+						r.name.toLowerCase() === rec.name.toLowerCase() &&
+						r.content.toLowerCase().replace(/^"|"$/g, '') ===
+							rec.content.toLowerCase().replace(/^"|"$/g, '')
+				);
+				if (dup) {
+					skipped += 1;
+					continue;
+				}
+				if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+					const res = await addLiveDnsRecord(
+						panelStore.liveApiBase,
+						zone.id,
+						rec,
+						panelStore.liveNodeId()
+					);
+					if (res.ok) added += 1;
+					else failed += 1;
+				} else {
+					panelStore.addDnsRecord(zone.id, rec);
+					added += 1;
+				}
+			}
+			if (panelStore.backendMode === 'live') {
+				await panelStore.ensurePluginData('powerdns', { force: true });
+			}
+			toastStore.push(
+				`Imported ${added} DNS record(s)${skipped > 0 ? ` (${skipped} duplicates skipped)` : ''}`,
+				{
+					description: failed > 0 ? `${failed} record(s) rejected by BIND validator` : undefined,
+					tone: failed > 0 ? 'warn' : 'ok'
+				}
+			);
+			importRaw = '';
+			importOpen = false;
+		} finally {
+			importingBind = false;
+		}
+	}
 
 	function openEditRecord(rec: DnsRecord) {
 		editingRec = rec;
@@ -199,6 +394,14 @@
 			</div>
 
 			<div class="flex flex-wrap items-center gap-2">
+				<button
+					type="button"
+					class="vp-btn vp-btn-secondary"
+					onclick={() => (importOpen = true)}
+				>
+					<Upload size={14} />
+					Import BIND
+				</button>
 				<button
 					type="button"
 					class="vp-btn vp-btn-secondary"
@@ -461,6 +664,77 @@
 			<button type="submit" form="edit-dns-rec-form" class="vp-btn vp-btn-primary" disabled={savingEdit}>
 				<Save size={14} />
 				{savingEdit ? 'Validating…' : 'Update Record'}
+			</button>
+		{/snippet}
+	</Modal>
+
+	<Modal
+		open={importOpen}
+		title={`Import BIND Zone Records — ${zone.domain}`}
+		subtitle="Upload a .txt / .zone BIND file (from Cloudflare, Route53, cPanel, or vPanel Mail) or paste records below."
+		onclose={() => (importOpen = false)}
+	>
+		<form id="import-bind-form" onsubmit={handleImportBind} class="space-y-4">
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<label class="vp-btn vp-btn-secondary cursor-pointer text-xs">
+					<Upload size={13} />
+					Choose .txt / .zone File
+					<input
+						type="file"
+						accept=".txt,.zone,.bind,text/plain"
+						class="hidden"
+						onchange={handleBindFileSelect}
+					/>
+				</label>
+				{#if parsedImportRecords.length > 0}
+					<Badge tone="ok">{parsedImportRecords.length} record(s) ready to import</Badge>
+				{/if}
+			</div>
+
+			<label class="block space-y-1.5 text-xs font-medium">
+				<span>BIND Zone Content (RFC 1035)</span>
+				<textarea
+					rows="9"
+					bind:value={importRaw}
+					placeholder={`$ORIGIN ${zone.domain}.\n@ 300 IN A 203.0.113.10\n@ 300 IN MX 10 mail.${zone.domain}.\n@ 300 IN TXT "v=spf1 mx -all"`}
+					class="vp-input w-full font-mono text-[11px]"
+				></textarea>
+			</label>
+
+			{#if parsedImportRecords.length > 0}
+				<div
+					class="max-h-36 overflow-y-auto rounded-lg border p-2.5 text-[11px] font-mono space-y-1"
+					style="border-color: var(--border-subtle); background: var(--bg-surface-subtle);"
+				>
+					{#each parsedImportRecords.slice(0, 12) as rec, idx (idx)}
+						<div class="truncate">
+							<span class="font-semibold">{rec.type}</span>
+							<span class="mx-1.5" style="color: var(--text-muted);">{rec.name}</span>
+							<span>{rec.priority !== undefined ? `${rec.priority} ` : ''}{rec.content}</span>
+						</div>
+					{/each}
+					{#if parsedImportRecords.length > 12}
+						<div style="color: var(--text-muted);">
+							... and {parsedImportRecords.length - 12} more record(s)
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</form>
+		{#snippet footer()}
+			<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (importOpen = false)}>
+				{t('common.cancel')}
+			</button>
+			<button
+				type="submit"
+				form="import-bind-form"
+				class="vp-btn vp-btn-primary"
+				disabled={parsedImportRecords.length === 0 || importingBind}
+			>
+				<Upload size={14} />
+				{importingBind
+					? 'Importing...'
+					: `Import ${parsedImportRecords.length} Record(s)`}
 			</button>
 		{/snippet}
 	</Modal>

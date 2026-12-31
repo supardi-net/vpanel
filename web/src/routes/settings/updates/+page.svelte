@@ -29,7 +29,7 @@
 
 	let status = $state<SystemUpdateStatus>({
 		ok: true,
-		currentVersion: '0.6.0',
+		currentVersion: '0.6.1',
 		targetBinary: 'vpaneld',
 		arch: 'amd64',
 		binaryPath: '/usr/local/bin/vpaneld',
@@ -38,7 +38,7 @@
 		channel: 'stable',
 		autoCheckEnabled: true,
 		lastCheckedAt: null,
-		latestVersion: '0.6.0',
+		latestVersion: '0.6.1',
 		updateAvailable: false,
 		releaseNotes: 'Verified SHA-256 atomic self-update engine ready.',
 		releaseUrl: 'https://github.com/supardi-net/vpanel/releases',

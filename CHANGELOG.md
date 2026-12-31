@@ -6,6 +6,15 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+### Added
+- **Mail Server <-> DNS Plugin 1-Click Auto-Sync & Cloudflare BIND Export (`/plugins/mail-suite/domains/[domain]`)**:
+  - Tab **DNS & DKIM** kini otomatis mendeteksi plugin DNS (`powerdns`) & zone domain yang cocok, menampilkan badge **`Connected to vPanel DNS`**, badge **`In vPanel DNS`** per record, serta tombol **`Auto-Sync to vPanel DNS`** untuk mempublikasikan seluruh record (`MX`, `A mail`, `SPF`, `DKIM`, `DMARC`, `MTA-STS`, `TLS-RPT`) dan langsung memverifikasinya.
+  - Menambahkan tombol **`Export Cloudflare / BIND (.txt)`** (RFC 1035 dengan auto-split DKIM >255 karakter), **`Copy All (BIND)`**, serta tombol **`Copy Host`** dan **`Copy Value`** di setiap kartu record untuk penyedia DNS eksternal (Cloudflare, Route53, DigitalOcean, Hostinger).
+- **BIND Zone Importer di Plugin DNS (`/plugins/powerdns/zones/[zone]`)**:
+  - Menambahkan tombol **`Import BIND`** (upload file `.txt`/`.zone` maupun paste langsung) dengan live preview parser RFC 1035 (multi-line TXT, `$TTL`, `$ORIGIN`, normalisasi FQDN) dan auto-skip record duplikat.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

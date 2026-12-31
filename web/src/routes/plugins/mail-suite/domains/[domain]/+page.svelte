@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
+		addLiveDnsRecord,
 		changeLiveMailMailboxPassword,
 		createLiveMailboxSieveRule,
 		deleteLiveMailboxSieveRule,
@@ -11,6 +12,7 @@
 		updateLiveMailMailboxQuota,
 		type LiveMailSieveRule
 	} from '#lib/api/client';
+	import type { DnsRecord } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
@@ -21,9 +23,11 @@
 		ArrowLeft,
 		CheckCircle2,
 		Copy,
+		Download,
 		ExternalLink,
 		Filter,
 		Forward,
+		Globe,
 		KeyRound,
 		Mail,
 		Plus,
@@ -32,7 +36,8 @@
 		Save,
 		ShieldCheck,
 		SlidersHorizontal,
-		Trash2
+		Trash2,
+		Zap
 	} from '@lucide/svelte';
 
 	const domainParam = $derived(decodeURIComponent(page.params.domain ?? ''));
@@ -362,6 +367,244 @@
 		const v = mailDomain.dnsVerified;
 		return [v.mx, v.spf, v.dkim, v.dmarc].filter(Boolean).length;
 	});
+
+	// --- Mail <-> DNS Plugin Auto-Connection & Cloudflare/BIND Export ---
+	const dnsPluginActive = $derived(panelStore.activePlugins.some((p) => p.id === 'powerdns'));
+	const matchedDnsZone = $derived(
+		mailDomain
+			? (panelStore.powerdns.zones.find(
+					(z) => z.domain.toLowerCase() === mailDomain.domain.toLowerCase()
+				) ?? null)
+			: null
+	);
+	let syncingToDns = $state(false);
+
+	$effect(() => {
+		if (activeTab === 'dns' && dnsPluginActive) {
+			void panelStore.ensurePluginData('powerdns');
+		}
+	});
+
+	interface MailDnsSpec {
+		label: string;
+		dnsType: DnsRecord['type'];
+		host: string;
+		value: string;
+		dnsValue: string;
+		priority?: number;
+		ok: boolean;
+		help: string;
+		inLocalDns: boolean;
+	}
+
+	function quoteBindTxt(val: string): string {
+		const clean = val.replace(/"/g, '\\"');
+		if (clean.length <= 250) return `"${clean}"`;
+		const chunks: string[] = [];
+		for (let i = 0; i < clean.length; i += 250) {
+			chunks.push(`"${clean.slice(i, i + 250)}"`);
+		}
+		return `( ${chunks.join(' ')} )`;
+	}
+
+	function hasDnsRecord(
+		zoneRecords: DnsRecord[],
+		type: DnsRecord['type'],
+		host: string,
+		valueSnippet: string
+	): boolean {
+		const normHost = host.toLowerCase();
+		const normVal = valueSnippet.toLowerCase().replace(/^"|"$/g, '').replace(/\.$/, '');
+		return zoneRecords.some((r) => {
+			if (r.type !== type) return false;
+			const rName = r.name.toLowerCase();
+			if (rName !== normHost && !(normHost === '@' && rName === mailDomain?.domain.toLowerCase())) {
+				return false;
+			}
+			const rVal = r.content.toLowerCase().replace(/^"|"$/g, '').replace(/\.$/, '');
+			return rVal === normVal || rVal.includes(normVal.slice(0, 32));
+		});
+	}
+
+	const mailDnsRecords = $derived.by((): MailDnsSpec[] => {
+		if (!mailDomain) return [];
+		const ipv4 = panelStore.system.ipv4 || '127.0.0.1';
+		const zoneRecs = matchedDnsZone?.records ?? [];
+		const mxTarget = `mail.${mailDomain.domain}`;
+		const spfVal = `v=spf1 mx ip4:${ipv4} -all`;
+		const dkimHost = `${mailDomain.dkimSelector}._domainkey`;
+		const dkimVal = mailDomain.dkimPublicKey;
+		const dmarcVal = `v=DMARC1; p=quarantine; rua=mailto:postmaster@${mailDomain.domain}`;
+		const mtaStsVal = `v=STSv1; id=${mailDomain.mtaStsId ?? '2026122901'}`;
+		const tlsRptVal = `v=TLSRPTv1; rua=mailto:postmaster@${mailDomain.domain}`;
+
+		return [
+			{
+				label: 'MX',
+				dnsType: 'MX',
+				host: '@',
+				value: `10 ${mxTarget}`,
+				dnsValue: mxTarget,
+				priority: 10,
+				ok: mailDomain.dnsVerified.mx,
+				help: 'Routes incoming emails for your domain to this VPS.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'MX', '@', mxTarget)
+			},
+			{
+				label: 'A',
+				dnsType: 'A',
+				host: 'mail',
+				value: ipv4,
+				dnsValue: ipv4,
+				ok: mailDomain.dnsVerified.mx,
+				help: 'Points mail hostname to this server IPv4 address.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'A', 'mail', ipv4)
+			},
+			{
+				label: 'TXT (SPF)',
+				dnsType: 'TXT',
+				host: '@',
+				value: spfVal,
+				dnsValue: spfVal,
+				ok: mailDomain.dnsVerified.spf,
+				help: 'Authorizes only this server IP to send email for this domain.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '@', 'v=spf1')
+			},
+			{
+				label: 'TXT (DKIM)',
+				dnsType: 'TXT',
+				host: dkimHost,
+				value: dkimVal,
+				dnsValue: dkimVal,
+				ok: mailDomain.dnsVerified.dkim,
+				help: 'Cryptographically signs every outgoing email to prevent spoofing.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', dkimHost, 'v=DKIM1')
+			},
+			{
+				label: 'TXT (DMARC)',
+				dnsType: 'TXT',
+				host: '_dmarc',
+				value: dmarcVal,
+				dnsValue: dmarcVal,
+				ok: mailDomain.dnsVerified.dmarc,
+				help: 'Tells Gmail/Outlook to quarantine spoofed emails failing SPF/DKIM.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_dmarc', 'v=DMARC1')
+			},
+			{
+				label: 'TXT (MTA-STS · RFC 8461)',
+				dnsType: 'TXT',
+				host: '_mta-sts',
+				value: mtaStsVal,
+				dnsValue: mtaStsVal,
+				ok: panelStore.mail.smtp.mtaStsEnabled,
+				help: `Pairs with https://mta-sts.${mailDomain.domain}/.well-known/mta-sts.txt to enforce TLS against MITM downgrade.`,
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_mta-sts', 'v=STSv1')
+			},
+			{
+				label: 'TXT (TLS-RPT · RFC 8460)',
+				dnsType: 'TXT',
+				host: '_smtp._tls',
+				value: tlsRptVal,
+				dnsValue: tlsRptVal,
+				ok: panelStore.mail.smtp.mtaStsEnabled,
+				help: 'Receives daily JSON TLS delivery failure reports from remote mail providers.',
+				inLocalDns: hasDnsRecord(zoneRecs, 'TXT', '_smtp._tls', 'v=TLSRPTv1')
+			}
+		];
+	});
+
+	const missingLocalDnsCount = $derived(
+		mailDnsRecords.filter((r) => !r.inLocalDns).length
+	);
+
+	function buildBindZoneExport(): string {
+		if (!mailDomain) return '';
+		const lines: string[] = [
+			`; Mail DNS & DKIM Records for ${mailDomain.domain}`,
+			`; Generated by vPanel — Compatible with Cloudflare (Import BIND), Route53, DigitalOcean & BIND9`,
+			`$ORIGIN ${mailDomain.domain}.`,
+			`$TTL 300`,
+			''
+		];
+		for (const rec of mailDnsRecords) {
+			const nameCol = rec.host === '@' ? '@' : rec.host;
+			if (rec.dnsType === 'MX') {
+				lines.push(`${nameCol}\t300\tIN\tMX\t${rec.priority ?? 10}\t${rec.dnsValue}.`);
+			} else if (rec.dnsType === 'A') {
+				lines.push(`${nameCol}\t300\tIN\tA\t${rec.dnsValue}`);
+			} else {
+				lines.push(`${nameCol}\t300\tIN\tTXT\t${quoteBindTxt(rec.dnsValue)}`);
+			}
+		}
+		return `${lines.join('\n')}\n`;
+	}
+
+	function downloadBindZoneExport() {
+		if (!mailDomain) return;
+		const content = buildBindZoneExport();
+		const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `${mailDomain.domain}-mail-dns-cloudflare.txt`;
+		document.body.appendChild(a);
+		a.click();
+		a.remove();
+		URL.revokeObjectURL(url);
+		toastStore.push('Exported Cloudflare / BIND zone file', {
+			description: `${mailDomain.domain}-mail-dns-cloudflare.txt`,
+			tone: 'ok'
+		});
+	}
+
+	async function syncMailRecordsToDns() {
+		if (!mailDomain || !matchedDnsZone || syncingToDns) return;
+		const missing = mailDnsRecords.filter((r) => !r.inLocalDns);
+		if (missing.length === 0) {
+			toastStore.push('All mail DNS records already exist in vPanel DNS', { tone: 'ok' });
+			panelStore.verifyMailDomainDns(mailDomain.id);
+			return;
+		}
+		syncingToDns = true;
+		let added = 0;
+		let failed = 0;
+		try {
+			for (const rec of missing) {
+				const payload: Omit<DnsRecord, 'id'> = {
+					type: rec.dnsType,
+					name: rec.host,
+					content: rec.dnsValue,
+					ttl: 300,
+					priority: rec.priority
+				};
+				if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+					const res = await addLiveDnsRecord(
+						panelStore.liveApiBase,
+						matchedDnsZone.id,
+						payload,
+						panelStore.liveNodeId()
+					);
+					if (res.ok) added += 1;
+					else failed += 1;
+				} else {
+					panelStore.addDnsRecord(matchedDnsZone.id, payload);
+					added += 1;
+				}
+			}
+			if (panelStore.backendMode === 'live') {
+				await panelStore.ensurePluginData('powerdns', { force: true });
+			}
+			panelStore.verifyMailDomainDns(mailDomain.id);
+			toastStore.push(
+				failed === 0
+					? `Synced ${added} mail DNS record(s) to ${matchedDnsZone.domain}`
+					: `Synced ${added} record(s), ${failed} failed`,
+				{ tone: failed === 0 ? 'ok' : 'warn' }
+			);
+		} finally {
+			syncingToDns = false;
+		}
+	}
 
 	function openAddMailbox() {
 		mbLocalPart = '';
@@ -767,6 +1010,82 @@
 		<!-- TAB 3: DNS & DKIM DELIVERABILITY -->
 		{:else if activeTab === 'dns'}
 			<div class="space-y-4">
+				<!-- Auto-Connect DNS Plugin & External DNS Export Bar -->
+				<div
+					class="vp-card p-4 space-y-3"
+					style={matchedDnsZone
+						? 'border-color: color-mix(in srgb, var(--ok) 35%, var(--border-subtle));'
+						: ''}
+				>
+					<div class="flex flex-col justify-between gap-3 lg:flex-row lg:items-center">
+						<div class="space-y-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<Globe size={15} style="color: var(--accent);" />
+								<h4 class="text-sm font-semibold">DNS Integration &amp; External Export</h4>
+								{#if dnsPluginActive && matchedDnsZone}
+									<Badge tone="ok" dot>Connected to vPanel DNS ({matchedDnsZone.domain})</Badge>
+								{:else if dnsPluginActive}
+									<Badge tone="warn">vPanel DNS Active · Zone Not Found</Badge>
+								{:else}
+									<Badge tone="neutral">External DNS (Cloudflare / Route53 / Other)</Badge>
+								{/if}
+							</div>
+							<p class="text-xs" style="color: var(--text-secondary);">
+								{#if dnsPluginActive && matchedDnsZone}
+									{#if missingLocalDnsCount > 0}
+										Found matching zone <code class="font-mono font-semibold">{matchedDnsZone.domain}</code> with {missingLocalDnsCount} missing mail record(s). Sync all records in 1 click.
+									{:else}
+										All mail DNS records (MX, A, SPF, DKIM, DMARC, MTA-STS, TLS-RPT) are already published in your vPanel DNS zone.
+									{/if}
+								{:else if dnsPluginActive}
+									Create zone <code class="font-mono font-semibold">{mailDomain.domain}</code> in the DNS plugin to enable 1-click auto-sync, or export the BIND file below for Cloudflare.
+								{:else}
+									Use 1-click Copy or export the RFC 1035 BIND file (<code class="font-mono">.txt</code>) to import directly into Cloudflare DNS, Route53, DigitalOcean, or Hostinger.
+								{/if}
+							</p>
+						</div>
+
+						<div class="flex flex-wrap items-center gap-2 shrink-0">
+							{#if dnsPluginActive && matchedDnsZone}
+								<button
+									type="button"
+									class="vp-btn vp-btn-primary text-xs"
+									disabled={syncingToDns}
+									onclick={() => void syncMailRecordsToDns()}
+								>
+									<Zap size={13} />
+									{syncingToDns
+										? 'Syncing...'
+										: missingLocalDnsCount > 0
+											? `Auto-Sync ${missingLocalDnsCount} to vPanel DNS`
+											: 'Re-Verify in vPanel DNS'}
+								</button>
+							{:else if dnsPluginActive}
+								<a href="/plugins/powerdns" class="vp-btn vp-btn-primary text-xs">
+									<Plus size={13} />
+									Create Zone in DNS Plugin
+								</a>
+							{/if}
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs"
+								onclick={() => void copyText(buildBindZoneExport(), 'All Mail DNS (BIND format)')}
+							>
+								<Copy size={13} />
+								Copy All (BIND)
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary text-xs"
+								onclick={downloadBindZoneExport}
+							>
+								<Download size={13} />
+								Export Cloudflare / BIND (.txt)
+							</button>
+						</div>
+					</div>
+				</div>
+
 				<div class="vp-card p-4">
 					<div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
 						<div>
@@ -799,74 +1118,35 @@
 				</div>
 
 				<div class="space-y-2.5 text-xs">
-					{#each [
-						{
-							type: 'MX',
-							host: '@',
-							value: `10 mail.${mailDomain.domain}`,
-							ok: mailDomain.dnsVerified.mx,
-							help: 'Routes incoming emails for your domain to this VPS.'
-						},
-						{
-							type: 'A',
-							host: 'mail',
-							value: panelStore.system.ipv4,
-							ok: mailDomain.dnsVerified.mx,
-							help: 'Points mail hostname to this server IPv4 address.'
-						},
-						{
-							type: 'TXT (SPF)',
-							host: '@',
-							value: `v=spf1 mx ip4:${panelStore.system.ipv4} -all`,
-							ok: mailDomain.dnsVerified.spf,
-							help: 'Authorizes only this server IP to send email for this domain.'
-						},
-						{
-							type: 'TXT (DKIM)',
-							host: `${mailDomain.dkimSelector}._domainkey`,
-							value: mailDomain.dkimPublicKey,
-							ok: mailDomain.dnsVerified.dkim,
-							help: 'Cryptographically signs every outgoing email to prevent spoofing.'
-						},
-						{
-							type: 'TXT (DMARC)',
-							host: '_dmarc',
-							value: `v=DMARC1; p=quarantine; rua=mailto:postmaster@${mailDomain.domain}`,
-							ok: mailDomain.dnsVerified.dmarc,
-							help: 'Tells Gmail/Outlook to quarantine spoofed emails failing SPF/DKIM.'
-						},
-						{
-							type: 'TXT (MTA-STS · RFC 8461)',
-							host: '_mta-sts',
-							value: `v=STSv1; id=${mailDomain.mtaStsId ?? '2026122901'}`,
-							ok: panelStore.mail.smtp.mtaStsEnabled,
-							help: `Pairs with https://mta-sts.${mailDomain.domain}/.well-known/mta-sts.txt to enforce TLS against MITM downgrade.`
-						},
-						{
-							type: 'TXT (TLS-RPT · RFC 8460)',
-							host: '_smtp._tls',
-							value: `v=TLSRPTv1; rua=mailto:postmaster@${mailDomain.domain}`,
-							ok: panelStore.mail.smtp.mtaStsEnabled,
-							help: 'Receives daily JSON TLS delivery failure reports from remote mail providers.'
-						}
-					] as rec (rec.type)}
+					{#each mailDnsRecords as rec (rec.label)}
 						<div class="vp-card space-y-2 p-4">
 							<div class="flex flex-wrap items-center justify-between gap-2">
-								<div class="flex items-center gap-2">
-									<span class="font-mono font-semibold">{rec.type}</span>
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-mono font-semibold">{rec.label}</span>
 									<span class="font-mono" style="color: var(--text-muted);">
 										Host: {rec.host}
 									</span>
+									{#if matchedDnsZone && rec.inLocalDns}
+										<Badge tone="ok">In vPanel DNS</Badge>
+									{/if}
 								</div>
-								<div class="flex items-center gap-1.5">
+								<div class="flex flex-wrap items-center gap-1.5">
 									<Badge tone={rec.ok ? 'ok' : 'warn'}>{rec.ok ? 'Verified' : 'Pending'}</Badge>
 									<button
 										type="button"
 										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
-										onclick={() => void copyText(rec.value, rec.type)}
+										onclick={() => void copyText(rec.host, `${rec.label} Host`)}
 									>
 										<Copy size={12} />
-										Copy
+										Host
+									</button>
+									<button
+										type="button"
+										class="vp-btn vp-btn-ghost px-2 py-1 text-xs"
+										onclick={() => void copyText(rec.value, `${rec.label} Value`)}
+									>
+										<Copy size={12} />
+										Value
 									</button>
 								</div>
 							</div>
