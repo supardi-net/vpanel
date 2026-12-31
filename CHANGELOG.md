@@ -6,6 +6,14 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-31
+
+### Added
+- **Multi-Domain Mail Auto-Discovery (RFC 6186 SRV + Mozilla/Hyperbox Autoconfig XML)**:
+  - Menambahkan **3 SRV record RFC 6186** (`_imaps._tcp`, `_submissions._tcp`, `_submission._tcp`) dan **`A autoconfig`** ke tab **DNS & DKIM**, 1-klik **Auto-Sync ke Plugin DNS**, dan **Export BIND / Cloudflare** di Mail Server Suite (`/plugins/mail-suite/domains/[domain]`).
+  - Otomatis mendeteksi **Primary Mail Hostname** (`mail.<domain-utama>`) dan menampilkan badge **`Primary Mail Host`** / **`Shared Mail Host`** di UI — untuk domain tambahan, `MX` & `SRV` otomatis diarahkan ke host TLS utama agar Hyperbox, Thunderbird, Apple Mail, dan K-9 Mail terkoneksi tanpa peringatan sertifikat.
+  - Menambahkan vhost Nginx wildcard universal `/etc/nginx/sites-available/vpanel-autoconfig.conf` di `scripts/setup-stack.sh --mail` untuk melayani `http://autoconfig.<domain-apa-saja>/mail/config-v1.1.xml` bagi seluruh domain di server.
+
 ## [0.6.2] - 2026-12-31
 
 ### Added
