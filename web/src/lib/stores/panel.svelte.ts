@@ -6519,6 +6519,7 @@ class PanelStore {
 	async toggleUser2FA(userId: string): Promise<{
 		ok: boolean;
 		enabled: boolean;
+		pending?: boolean;
 		totpSecret?: string;
 		otpauthUri?: string;
 		message?: string;
@@ -6533,15 +6534,21 @@ class PanelStore {
 			}
 			if (res.ok) {
 				const enabled = Boolean(res.user.twoFactorEnabled);
+				const pending = !enabled && Boolean(res.otpauthUri);
 				toastStore.push(
-					enabled ? '2FA TOTP enabled — scan the QR code to pair' : '2FA TOTP disabled',
+					pending
+						? 'Scan the QR code & verify a 6-digit OTP to activate 2FA'
+						: enabled
+							? '2FA TOTP enabled'
+							: '2FA TOTP disabled',
 					{
-						tone: enabled ? 'ok' : 'warn'
+						tone: pending ? 'info' : enabled ? 'ok' : 'warn'
 					}
 				);
 				return {
 					ok: true,
 					enabled,
+					pending,
 					totpSecret: res.totpSecret,
 					otpauthUri: res.otpauthUri
 				};
@@ -6551,39 +6558,55 @@ class PanelStore {
 		}
 
 		const target = this.users.find((u) => u.id === userId);
-		const nextEnabled = target ? !target.twoFactorEnabled : true;
-		this.updateActive((srv) => ({
-			...srv,
-			users: srv.users.map((u) =>
-				u.id === userId ? { ...u, twoFactorEnabled: nextEnabled } : u
-			)
-		}));
-		this.logActivity(this.activeServerId, 'security', 'Updated user 2FA enforcement status', 'ok');
-		this.persist();
-		toastStore.push(nextEnabled ? '2FA TOTP enabled' : '2FA TOTP disabled', {
-			tone: nextEnabled ? 'ok' : 'warn'
-		});
-		if (nextEnabled) {
-			const mockSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
-			const uname = encodeURIComponent(target?.username ?? 'admin');
-			return {
-				ok: true,
-				enabled: true,
-				totpSecret: mockSecret,
-				otpauthUri: `otpauth://totp/vPanel:${uname}?secret=${mockSecret}&issuer=vPanel&algorithm=SHA1&digits=6&period=30`
-			};
+		const currentlyEnabled = Boolean(target?.twoFactorEnabled);
+		if (currentlyEnabled) {
+			this.updateActive((srv) => ({
+				...srv,
+				users: srv.users.map((u) =>
+					u.id === userId ? { ...u, twoFactorEnabled: false } : u
+				)
+			}));
+			this.logActivity(this.activeServerId, 'security', 'Disabled user 2FA TOTP', 'warn');
+			this.persist();
+			toastStore.push('2FA TOTP disabled', { tone: 'warn' });
+			return { ok: true, enabled: false };
 		}
-		return { ok: true, enabled: false };
+		// Two-step activation in mock mode too: do not flip twoFactorEnabled until 6-digit OTP verified
+		const mockSecret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+		const uname = encodeURIComponent(target?.username ?? 'admin');
+		return {
+			ok: true,
+			enabled: false,
+			pending: true,
+			totpSecret: mockSecret,
+			otpauthUri: `otpauth://totp/vPanel:${uname}?secret=${mockSecret}&issuer=vPanel&algorithm=SHA1&digits=6&period=30`
+		};
 	}
 
 	async verifyUser2FA(userId: string, code: string): Promise<{ ok: boolean; message: string }> {
 		const clean = code.replace(/\s+/g, '');
 		if (this.backendMode === 'live' && this.liveApiBase !== null) {
-			const res = await verifyLiveUserTotp(this.liveApiBase, userId, clean, this.liveNodeId());
+			const base = this.liveApiBase;
+			const serverId = this.activeServerId;
+			const res = await verifyLiveUserTotp(base, userId, clean, this.liveNodeId());
+			if (res.ok) {
+				const fresh = await fetchLiveUsers(base);
+				if (fresh) {
+					this.updateServer(serverId, (srv) => ({ ...srv, users: fresh }));
+				}
+			}
 			return { ok: res.ok, message: res.message };
 		}
 		if (/^\d{6}$/.test(clean)) {
-			return { ok: true, message: '2FA TOTP code verified! Authenticator app is synced.' };
+			this.updateActive((srv) => ({
+				...srv,
+				users: srv.users.map((u) =>
+					u.id === userId ? { ...u, twoFactorEnabled: true } : u
+				)
+			}));
+			this.logActivity(this.activeServerId, 'security', 'Activated user 2FA TOTP after OTP verification', 'ok');
+			this.persist();
+			return { ok: true, message: '2FA TOTP verified & activated! Authenticator app is synced.' };
 		}
 		return { ok: false, message: 'Please enter a valid 6-digit numeric code.' };
 	}

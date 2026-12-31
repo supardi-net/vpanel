@@ -61,7 +61,7 @@
 		totpBusyUserId = user.id;
 		try {
 			const res = await panelStore.toggleUser2FA(user.id);
-			if (res.ok && res.enabled && res.otpauthUri) {
+			if (res.ok && res.otpauthUri) {
 				totpUser = user;
 				totpSecret = res.totpSecret ?? '';
 				totpCode = '';
@@ -786,6 +786,14 @@
 >
 	<div class="space-y-4">
 		<div class="flex flex-col items-center gap-3 rounded-xl border p-4" style="background: var(--bg-surface-subtle); border-color: var(--border-subtle);">
+			{#if !totpVerified}
+				<div
+					class="w-full rounded-lg px-3 py-2 text-center text-[11px] font-medium"
+					style="background: var(--warn-soft); color: var(--warn);"
+				>
+					2FA is NOT active yet — scan the QR code and verify your 6-digit OTP code below to activate.
+				</div>
+			{/if}
 			{#if totpQrSvg}
 				<div
 					class="rounded-xl border bg-white p-3 shadow-xs [&>svg]:block [&>svg]:h-[210px] [&>svg]:w-[210px]"

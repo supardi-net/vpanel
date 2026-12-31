@@ -53,6 +53,8 @@ struct StoredPanelUser {
     view: PanelUserView,
     password_hash: String,
     totp_secret_base32: Option<String>,
+    #[serde(default)]
+    pending_totp_secret_base32: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,6 +239,7 @@ fn seed_owner_user(
         },
         password_hash: admin_password_hash.to_string(),
         totp_secret_base32: totp_secret_base32.map(ToString::to_string),
+        pending_totp_secret_base32: None,
     }
 }
 
@@ -608,6 +611,7 @@ impl AuthManager {
             view: view.clone(),
             password_hash,
             totp_secret_base32: None,
+            pending_totp_secret_base32: None,
         });
         drop(guard);
         self.persist_users();
@@ -656,8 +660,11 @@ impl AuthManager {
         let (totp_secret, otpauth_uri) = if user.view.two_factor_enabled {
             user.view.two_factor_enabled = false;
             user.totp_secret_base32 = None;
+            user.pending_totp_secret_base32 = None;
             (None, None)
         } else {
+            // Two-step activation (anti-lockout): generate a pending secret WITHOUT activating 2FA yet.
+            // 2FA only becomes active after `verify_user_totp` succeeds with a valid 6-digit OTP code.
             let mut secret = [0u8; 20];
             OsRng.fill_bytes(&mut secret);
             let b32 = encode_base32(&secret);
@@ -665,8 +672,7 @@ impl AuthManager {
                 "otpauth://totp/vPanel:{}?secret={b32}&issuer=vPanel",
                 user.view.username
             );
-            user.view.two_factor_enabled = true;
-            user.totp_secret_base32 = Some(b32.clone());
+            user.pending_totp_secret_base32 = Some(b32.clone());
             (Some(b32), Some(uri))
         };
 
@@ -681,18 +687,33 @@ impl AuthManager {
         })
     }
 
-    /// Verifies a 6-digit RFC 6238 TOTP code against a user's active secret so the
-    /// admin can confirm their authenticator app scan works BEFORE closing the QR modal.
+    /// Verifies a 6-digit RFC 6238 TOTP code. If the user has a pending enrollment secret,
+    /// a valid 6-digit code promotes it to active and enables 2FA (`two_factor_enabled = true`).
     pub fn verify_user_totp(&self, id: &str, code: &str) -> Result<bool, &'static str> {
-        let guard = self
+        let mut guard = self
             .inner
             .users
-            .read()
+            .write()
             .map_err(|_| "Users lock poisoned")?;
         let user = guard
-            .iter()
+            .iter_mut()
             .find(|u| u.view.id == id)
             .ok_or("User not found")?;
+
+        if let Some(pending_b32) = user.pending_totp_secret_base32.clone() {
+            let secret_bytes = decode_base32(&pending_b32)
+                .ok_or("Pending 2FA TOTP secret is invalid")?;
+            if verify_totp_now(&secret_bytes, code.trim()) {
+                user.totp_secret_base32 = Some(pending_b32);
+                user.pending_totp_secret_base32 = None;
+                user.view.two_factor_enabled = true;
+                drop(guard);
+                self.persist_users();
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
         let secret_bytes = user
             .totp_secret_base32
             .as_deref()
@@ -704,7 +725,7 @@ impl AuthManager {
                     None
                 }
             })
-            .ok_or("2FA TOTP is not enabled for this user")?;
+            .ok_or("2FA TOTP is not enabled or pending for this user")?;
         Ok(verify_totp_now(&secret_bytes, code.trim()))
     }
 

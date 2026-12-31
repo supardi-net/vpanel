@@ -186,19 +186,20 @@ pub async fn delete_firewall_rule(rule_number: &str) -> Result<ApiMessage, Strin
 
 pub async fn toggle_firewall_global(enable: bool) -> Result<ApiMessage, String> {
     if enable {
-        // Anti-Lockout Guard: always guarantee SSH (22) & vPanel Admin (8443) stay open before enabling UFW
-        let _ = Command::new("ufw")
-            .args(["allow", "22/tcp", "comment", "vPanel Anti-Lockout SSH"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        let _ = Command::new("ufw")
-            .args(["allow", "8443/tcp", "comment", "vPanel Anti-Lockout Admin"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        // Anti-Lockout Guard: always guarantee SSH (22), HTTPS (443), HTTP (80), & vPanel Admin (8443) stay open before enabling UFW
+        for (port, comment) in [
+            ("22/tcp", "vPanel Anti-Lockout SSH"),
+            ("80/tcp", "vPanel Anti-Lockout HTTP"),
+            ("443/tcp", "vPanel Anti-Lockout HTTPS"),
+            ("8443/tcp", "vPanel Anti-Lockout Admin"),
+        ] {
+            let _ = Command::new("ufw")
+                .args(["allow", port, "comment", comment])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
     }
 
     let action = if enable { "enable" } else { "disable" };

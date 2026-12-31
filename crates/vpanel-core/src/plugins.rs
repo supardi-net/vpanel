@@ -1510,7 +1510,7 @@ fn load_or_seed_local_registry(registry_dir: &Path) -> (VerifyingKey, RegistryIn
         category: "mail".into(),
         description: "Full mail stack with Postfix, Dovecot, Rspamd, DKIM/SPF/DMARC & Webmail SSO.".into(),
         verified: true,
-        default_install_version: "1.4.2".into(),
+        default_install_version: "1.5.0".into(),
         latest_version: "1.5.0".into(),
         releases: vec![mail_142, mail_150],
     });
@@ -1653,8 +1653,8 @@ mod tests {
         let list = engine.list_plugins();
         assert_eq!(list.len(), 13);
 
-        // 2. Install mail-suite (default v1.4.2) with Ed25519 + SHA-256 verification
-        let installed = engine.install_plugin("mail-suite", None).unwrap();
+        // 2. Explicitly install mail-suite v1.4.2 to test 1.4.2 -> 1.5.0 Permission Diff & Rollback
+        let installed = engine.install_plugin("mail-suite", Some("1.4.2")).unwrap();
         assert_eq!(installed.version.as_deref(), Some("1.4.2"));
         assert!(installed.verified_ed25519);
 
