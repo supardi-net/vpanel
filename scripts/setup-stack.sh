@@ -328,11 +328,19 @@ if [ "$DO_MAIL" = "true" ]; then
   postconf -e "inet_interfaces = all"
   postconf -e "inet_protocols = ipv4"
   postconf -e "mynetworks = 127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+  postconf -e "disable_vrfy_command = yes"
+  postconf -e "smtpd_helo_required = yes"
+  postconf -e "smtpd_tls_auth_only = yes"
+  postconf -e "smtpd_sasl_type = dovecot"
+  postconf -e "smtpd_sasl_path = private/auth"
 
-  # Enable Submission (:587) & SMTPS (:465)
+  # Enable Submission (:587 STARTTLS) & SMTPS (:465 implicit TLS) with Dovecot SASL auth for remote mail clients
   postconf -M submission/inet="submission inet n - y - - smtpd"
   postconf -P "submission/inet/syslog_name=postfix/submission"
   postconf -P "submission/inet/smtpd_tls_security_level=may"
+  postconf -P "submission/inet/smtpd_sasl_auth_enable=yes"
+  postconf -P "submission/inet/smtpd_sasl_type=dovecot"
+  postconf -P "submission/inet/smtpd_sasl_path=private/auth"
   postconf -P "submission/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
 
   MAIL_DATA="/var/lib/vpanel/plugins/installed/mail-suite/data"
@@ -387,6 +395,23 @@ mail_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
 mail_inbox_path = ${MAIL_DATA}/maildirs/%{user | domain}/%{user | username}/Maildir
 mail_uid = vmail
 mail_gid = vmail
+service imap-login {
+  inet_listener imap {
+    address = 127.0.0.1
+    port = 143
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
 passdb vpanel_users {
   driver = passwd-file
   passwd_file_path = ${MAIL_DATA}/dovecot/users
@@ -402,6 +427,23 @@ disable_plaintext_auth = no
 auth_cache_size = 10M
 auth_cache_ttl = 1 hour
 mail_location = maildir:${MAIL_DATA}/maildirs/%d/%n/Maildir
+service imap-login {
+  inet_listener imap {
+    address = 127.0.0.1
+    port = 143
+  }
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+service auth {
+  unix_listener /var/spool/postfix/private/auth {
+    mode = 0660
+    user = postfix
+    group = postfix
+  }
+}
 passdb {
   driver = passwd-file
   args = scheme=ARGON2ID username_format=%u ${MAIL_DATA}/dovecot/users
@@ -431,11 +473,16 @@ EOF
   postconf -e "smtpd_milters = inet:127.0.0.1:8891"
   postconf -e "non_smtpd_milters = inet:127.0.0.1:8891"
 
-  # Enable SMTPS (:465 TLS wrapper mode) in Postfix master.cf
-  postconf -M smtps/inet="smtps inet n - y - - smtpd"
-  postconf -P "smtps/inet/syslog_name=postfix/smtps"
-  postconf -P "smtps/inet/smtpd_tls_wrappermode=yes"
-  postconf -P "smtps/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
+  # Enable SMTPS (:465 TLS wrapper mode) in Postfix master.cf with Dovecot SASL auth
+  # Use numeric port 465 (Debian 13 /etc/services uses 'submissions' instead of legacy 'smtps')
+  postconf -X smtps/inet >/dev/null 2>&1 || true
+  postconf -M 465/inet="465 inet n - y - - smtpd"
+  postconf -P "465/inet/syslog_name=postfix/smtps"
+  postconf -P "465/inet/smtpd_tls_wrappermode=yes"
+  postconf -P "465/inet/smtpd_sasl_auth_enable=yes"
+  postconf -P "465/inet/smtpd_sasl_type=dovecot"
+  postconf -P "465/inet/smtpd_sasl_path=private/auth"
+  postconf -P "465/inet/smtpd_recipient_restrictions=permit_mynetworks,permit_sasl_authenticated,reject_unauth_destination"
 
   # Optional Let's Encrypt TLS for mail.<domain> (Postfix :25/:465/:587 & Dovecot :993)
   MAIL_CERT="/etc/letsencrypt/live/${MAIL_HOST}/fullchain.pem"
@@ -505,6 +552,27 @@ EOF
 
   systemctl enable --now opendkim dovecot postfix
   systemctl restart opendkim dovecot postfix
+
+  # Auto-enable Fail2Ban brute-force jails for Postfix SASL & Dovecot when Fail2Ban is installed
+  if [ -d /etc/fail2ban/jail.d ]; then
+    cat > /etc/fail2ban/jail.d/vpanel-mail.local <<EOF
+[postfix-sasl]
+enabled = true
+backend = systemd
+maxretry = 5
+findtime = 10m
+bantime = 1h
+
+[dovecot]
+enabled = true
+backend = systemd
+maxretry = 5
+findtime = 10m
+bantime = 1h
+EOF
+    systemctl reload fail2ban >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1 || true
+    ok "Fail2Ban mail brute-force jails enabled (postfix-sasl, dovecot)."
+  fi
 
   # Universal Multi-Domain Mozilla/Hyperbox/Thunderbird Autoconfig XML (http://autoconfig.<any-domain>/mail/config-v1.1.xml)
   if systemctl is-active --quiet nginx 2>/dev/null; then
