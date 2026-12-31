@@ -89,6 +89,7 @@ vpanel/
 │   ├── ARCHITECTURE.md           # System architecture, dual-port & API contracts (EN)
 │   ├── PLUGIN_SPEC.md            # .vpkg format, Ed25519 signing, permissions & UI slots (EN)
 │   ├── DOCKER_SANDBOX.md         # Local 3-node Docker sandbox + wildcard *.test TLS guide (EN)
+│   ├── plugins/                  # Feature docs for all 12 official vPanel plugins
 │   └── id/                       # Full Bahasa Indonesia documentation mirrors
 ├── scripts/
 │   ├── demo-docker.sh            # Start/stop/status/test helper for 3-node Docker sandbox
@@ -227,6 +228,7 @@ cargo check --no-default-features -p vpaneld
 | **Roadmap & Plan** | [docs/PLAN.md](docs/PLAN.md) | [docs/id/PLAN.md](docs/id/PLAN.md) |
 | **System Architecture** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/id/ARCHITECTURE.md](docs/id/ARCHITECTURE.md) |
 | **Plugin Specification (`.vpkg`)** | [docs/PLUGIN_SPEC.md](docs/PLUGIN_SPEC.md) | [docs/id/PLUGIN_SPEC.md](docs/id/PLUGIN_SPEC.md) |
+| **Official Plugins Catalog (12)** | [docs/plugins/README.md](docs/plugins/README.md) | [docs/plugins/README.md](docs/plugins/README.md) |
 | **Multi-VPS Docker Sandbox** | [docs/DOCKER_SANDBOX.md](docs/DOCKER_SANDBOX.md) | [docs/id/DOCKER_SANDBOX.md](docs/id/DOCKER_SANDBOX.md) |
 | **Changelog** | [CHANGELOG.md](CHANGELOG.md) | — |
 | **AI Coding Agent Guide** | [AGENTS.md](AGENTS.md) | — |

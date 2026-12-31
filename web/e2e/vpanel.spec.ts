@@ -750,12 +750,12 @@ test.describe('vPanel WebUI — E2E & Smoke Suite', () => {
 		await expect(adminLogoutDialog).toContainText('Confirm Sign Out');
 		await adminLogoutDialog.getByRole('button', { name: /^Sign Out$/i }).click();
 		await expect(page).toHaveURL(/\/login$/);
-		await expect(page.getByText(':8443')).toBeVisible();
+		await expect(page.getByRole('heading', { name: /Sign in to vPanel/i })).toBeVisible();
 
 		await page.getByRole('link', { name: /Customer Portal/i }).click();
 		await expect(page).toHaveURL(/\/portal\/login$/);
-		await expect(page.getByText(':2083')).toBeVisible();
-		await page.getByLabel(/Hosting Username, Domain, or Email/i).fill('tokobagus');
+		await expect(page.getByRole('heading', { name: /Customer Portal/i })).toBeVisible();
+		await page.getByLabel(/Username, Domain, or Email/i).fill('tokobagus');
 		await page.getByLabel(/^Password$/i).fill('customer-secret');
 		await page.getByRole('button', { name: /Sign In/i }).click();
 		await expect(page).toHaveURL(/\/portal\?tenant=tokobagus$/);
