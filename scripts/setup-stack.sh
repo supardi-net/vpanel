@@ -704,7 +704,7 @@ from radicale.auth import BaseAuth
 
 
 class Auth(BaseAuth):
-    def login(self, login: str, password: str) -> str:
+    def _login(self, login: str, password: str) -> str:
         user = (login or "").strip().lower()
         if not user or not password or "@" not in user:
             return ""
@@ -776,8 +776,9 @@ server {
 }
 
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     server_name ${MAIL_HOST};
 
     ssl_certificate ${MAIL_CERT};
@@ -797,7 +798,7 @@ server {
     }
 
     location /dav/ {
-        proxy_pass http://127.0.0.1:5232/;
+        proxy_pass http://127.0.0.1:5232;
         proxy_set_header X-Script-Name /dav;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
@@ -811,7 +812,7 @@ server {
 }
 EOF
       ln -sf /etc/nginx/sites-available/vpanel-caldav.conf /etc/nginx/sites-enabled/vpanel-caldav.conf
-      nginx -t >/dev/null 2>&1 && systemctl reload nginx || warn "Nginx reload failed for vpanel-caldav.conf"
+      nginx -t >/dev/null 2>&1 && systemctl restart nginx || warn "Nginx restart failed for vpanel-caldav.conf"
       ok "CalDAV & CardDAV HTTPS ready at https://${MAIL_HOST}/dav/ (auto-discovery: /.well-known/caldav & /.well-known/carddav)"
     else
       warn "Let's Encrypt cert for ${MAIL_HOST} not found yet — run with --mail --mail-domain ${MAIL_DOMAIN} --email you@${MAIL_DOMAIN} first."
