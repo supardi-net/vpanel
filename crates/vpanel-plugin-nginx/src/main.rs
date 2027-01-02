@@ -1080,101 +1080,278 @@ fn discover_external_plugin_vhosts(
         found.push(site);
     }
 
-    // Also discover protected vPanel system reverse proxies (vpanel-admin.conf & vpanel-portal.conf)
-    // in conf_dir and /etc/nginx/sites-enabled so panel.* & portal.* appear read-only in Sites & SSL tabs.
+    // Discover protected vPanel system reverse proxies (vpanel.conf, vpanel-caldav.conf,
+    // vpanel-admin.conf, vpanel-portal.conf) AND external/manual Nginx vhosts in conf_dir,
+    // /etc/nginx/sites-enabled, and /etc/nginx/conf.d so non-vPanel sites & Let's Encrypt certs
+    // appear read-only in Sites & SSL tabs without ever overwriting manual configs.
     let mut scan_dirs = vec![conf_dir.to_path_buf()];
-    let sites_enabled = PathBuf::from("/etc/nginx/sites-enabled");
-    if sites_enabled != conf_dir && sites_enabled.is_dir() {
-        scan_dirs.push(sites_enabled);
+    if !cfg!(test) {
+        for extra_dir in ["/etc/nginx/sites-enabled", "/etc/nginx/conf.d"] {
+            let p = PathBuf::from(extra_dir);
+            if p != conf_dir && p.is_dir() && !scan_dirs.contains(&p) {
+                scan_dirs.push(p);
+            }
+        }
     }
+
+    #[derive(Default)]
+    struct DiscoveredVhostAgg {
+        file_name: String,
+        is_vpanel_core: bool,
+        ssl_enabled: bool,
+        hsts: bool,
+        http3: bool,
+        sec_headers: bool,
+        proxy_pass: Option<String>,
+        fastcgi_pass: Option<String>,
+        doc_root: Option<String>,
+        cert_path: Option<String>,
+    }
+
+    let mut external_map: std::collections::BTreeMap<String, DiscoveredVhostAgg> =
+        std::collections::BTreeMap::new();
+
     for dir in scan_dirs {
-        for (file_name, label, id_prefix) in [
-            ("vpanel-admin.conf", "vPanel Admin", "vpanel-sys-admin"),
-            ("vpanel-portal.conf", "Customer Portal", "vpanel-sys-portal"),
-        ] {
-            let path = dir.join(file_name);
-            let Ok(body) = fs::read_to_string(&path) else {
+        let Ok(dir_entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in dir_entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
                 continue;
-            };
-            let Some(domain) = body.lines().find_map(|l| {
-                let t = l.trim();
-                t.strip_prefix("server_name ")
-                    .map(|rest| {
-                        rest.trim_end_matches(';')
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string()
-                    })
-                    .filter(|d| !d.is_empty() && d != "_")
-            }) else {
-                continue;
-            };
-            if existing.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
-                || found.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            if file_name.starts_with('.')
+                || file_name.ends_with(".bak")
+                || file_name.ends_with(".disabled")
+                || file_name == "default"
+                || file_name == "00-vpanel-global.conf"
+                || file_name.starts_with("vpanel-site-")
+                || file_name.starts_with("vpanel-php-")
+                || file_name.starts_with("vpanel-tenant-")
+                || file_name.starts_with("vpanel-git-")
+                || file_name.starts_with("vpanel-autoconfig")
+                || file_name.starts_with("vpanel-mail-acme")
             {
                 continue;
             }
-            let ssl_enabled = body.contains("listen 443") || body.contains("ssl_certificate ");
-            let hsts = body.contains("Strict-Transport-Security");
-            let upstream = body
-                .lines()
-                .find_map(|l| {
-                    let t = l.trim();
-                    t.strip_prefix("proxy_pass ")
-                        .map(|rest| rest.trim_end_matches(';').trim().to_string())
-                })
-                .unwrap_or_else(|| "http://127.0.0.1:8443".to_string());
-            let cert_path = body.lines().find_map(|l| {
-                let t = l.trim();
-                t.strip_prefix("ssl_certificate ")
-                    .map(|rest| rest.trim_end_matches(';').trim().to_string())
-                    .filter(|p| !p.is_empty())
-            });
-            let mut site = NginxSite {
-                id: format!("{id_prefix}-{domain}"),
-                domain: domain.clone(),
-                site_type: "proxy".to_string(),
-                upstream,
-                ssl: NginxSslConfig {
-                    enabled: ssl_enabled,
-                    provider: if ssl_enabled {
-                        "letsencrypt".to_string()
-                    } else {
-                        "none".to_string()
-                    },
-                    expires_days: if ssl_enabled { 90 } else { 0 },
-                    force_https: ssl_enabled,
-                    hsts,
-                    http3: body.contains("http3"),
-                    issuer: None,
-                    tls_status: None,
-                    tls_error: None,
-                    matched_san: None,
-                    cert_path,
-                    checked_at: None,
-                },
-                security: NginxSiteSecurity {
-                    waf_enabled: false,
-                    rate_limit_rps: 0,
-                    security_headers: body.contains("X-Content-Type-Options") || hsts,
-                    block_bad_bots: false,
-                },
-                status: "active".to_string(),
-                traffic24h: label.to_string(),
-                custom_directives: String::new(),
-                basic_auth: Vec::new(),
-                redirects: Vec::new(),
-                managed_by: Some("vpanel-core".to_string()),
+            let Ok(body) = fs::read_to_string(&path) else {
+                continue;
             };
-            inspect_site_tls(certs_dir, &mut site);
-            found.push(site);
+            let is_vpanel_core = file_name.starts_with("vpanel");
+            for block in extract_nginx_server_blocks(&body) {
+                let Some(domain) = extract_primary_server_name(&block) else {
+                    continue;
+                };
+                if existing.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
+                    || found.iter().any(|s| s.domain.eq_ignore_ascii_case(&domain))
+                {
+                    continue;
+                }
+                let agg = external_map.entry(domain.clone()).or_insert_with(|| {
+                    DiscoveredVhostAgg {
+                        file_name: file_name.clone(),
+                        is_vpanel_core,
+                        ..Default::default()
+                    }
+                });
+                if is_vpanel_core {
+                    agg.is_vpanel_core = true;
+                }
+                if block.contains("listen 443")
+                    || block.contains("listen [::]:443")
+                    || block.contains("ssl_certificate ")
+                {
+                    agg.ssl_enabled = true;
+                }
+                if block.contains("Strict-Transport-Security") {
+                    agg.hsts = true;
+                }
+                if block.contains("http3") {
+                    agg.http3 = true;
+                }
+                if block.contains("X-Content-Type-Options") || agg.hsts {
+                    agg.sec_headers = true;
+                }
+                if agg.proxy_pass.is_none() {
+                    agg.proxy_pass = extract_nginx_directive(&block, "proxy_pass");
+                }
+                if agg.fastcgi_pass.is_none() {
+                    agg.fastcgi_pass = extract_nginx_directive(&block, "fastcgi_pass");
+                }
+                if agg.doc_root.is_none() {
+                    agg.doc_root = extract_nginx_directive(&block, "root")
+                        .filter(|r| !r.contains("vpanel-acme"));
+                }
+                if agg.cert_path.is_none() {
+                    agg.cert_path = extract_nginx_directive(&block, "ssl_certificate");
+                }
+            }
         }
+    }
+
+    for (domain, agg) in external_map {
+        let (site_type, upstream) = if let Some(proxy) = agg.proxy_pass {
+            ("proxy".to_string(), proxy)
+        } else if let Some(fpm) = agg.fastcgi_pass {
+            (
+                "php-fpm".to_string(),
+                match agg.doc_root {
+                    Some(r) => format!("{fpm} ({r})"),
+                    None => fpm,
+                },
+            )
+        } else {
+            (
+                "static".to_string(),
+                agg.doc_root.unwrap_or_else(|| format!("/var/www/{domain}")),
+            )
+        };
+        let is_letsencrypt = agg
+            .cert_path
+            .as_deref()
+            .map(|p| p.contains("letsencrypt"))
+            .unwrap_or(false);
+        let (id_prefix, managed_by, traffic_label) = if agg.is_vpanel_core {
+            let label = if domain.starts_with("panel.") {
+                "vPanel Admin"
+            } else if domain.starts_with("portal.") {
+                "Customer Portal"
+            } else if domain.starts_with("mail.") {
+                "Mail / CalDAV"
+            } else {
+                "vPanel System"
+            };
+            ("vpanel-sys", "vpanel-core", label.to_string())
+        } else {
+            ("ext-vhost", "external", format!("External ({})", agg.file_name))
+        };
+
+        let mut site = NginxSite {
+            id: format!("{id_prefix}-{domain}"),
+            domain: domain.clone(),
+            site_type,
+            upstream,
+            ssl: NginxSslConfig {
+                enabled: agg.ssl_enabled,
+                provider: if !agg.ssl_enabled {
+                    "none".to_string()
+                } else if is_letsencrypt {
+                    "letsencrypt".to_string()
+                } else {
+                    "custom".to_string()
+                },
+                expires_days: if agg.ssl_enabled { 90 } else { 0 },
+                force_https: agg.ssl_enabled,
+                hsts: agg.hsts,
+                http3: agg.http3,
+                issuer: None,
+                tls_status: None,
+                tls_error: None,
+                matched_san: None,
+                cert_path: agg.cert_path,
+                checked_at: None,
+            },
+            security: NginxSiteSecurity {
+                waf_enabled: false,
+                rate_limit_rps: 0,
+                security_headers: agg.sec_headers,
+                block_bad_bots: false,
+            },
+            status: "active".to_string(),
+            traffic24h: traffic_label,
+            custom_directives: String::new(),
+            basic_auth: Vec::new(),
+            redirects: Vec::new(),
+            managed_by: Some(managed_by.to_string()),
+        };
+        inspect_site_tls(certs_dir, &mut site);
+        found.push(site);
     }
 
     found.sort_by(|a, b| a.domain.cmp(&b.domain));
     found
+}
+
+fn extract_nginx_server_blocks(body: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut in_block = false;
+    let mut depth: i32 = 0;
+    let mut current = String::new();
+
+    for raw_line in body.lines() {
+        let code = raw_line.split('#').next().unwrap_or("");
+        let trimmed = code.trim();
+        if !in_block {
+            if (trimmed == "server{" || trimmed.starts_with("server ") || trimmed == "server")
+                && trimmed.contains('{')
+            {
+                in_block = true;
+                depth = 0;
+                current.clear();
+            } else {
+                continue;
+            }
+        }
+        if in_block {
+            current.push_str(raw_line);
+            current.push('\n');
+            for ch in code.chars() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if depth <= 0 {
+                in_block = false;
+                blocks.push(current.clone());
+                current.clear();
+            }
+        }
+    }
+    blocks
+}
+
+fn extract_primary_server_name(block: &str) -> Option<String> {
+    for raw in block.lines() {
+        let t = raw.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = t.strip_prefix("server_name ") {
+            for token in rest.trim_end_matches(';').split_whitespace() {
+                let d = token.trim().trim_end_matches(';').to_lowercase();
+                if d.is_empty()
+                    || d == "_"
+                    || d == "localhost"
+                    || d.starts_with('~')
+                    || d.starts_with('*')
+                    || !d.contains('.')
+                {
+                    continue;
+                }
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+fn extract_nginx_directive(block: &str, key: &str) -> Option<String> {
+    let prefix = format!("{key} ");
+    for raw in block.lines() {
+        let t = raw.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = t.strip_prefix(&prefix) {
+            let val = rest
+                .trim_end_matches(';')
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
 }
 
 async fn health_handler(State(state): State<AppState>) -> Json<HealthReply> {

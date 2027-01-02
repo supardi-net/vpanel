@@ -59,6 +59,8 @@ pub struct DockerStack {
     pub services_count: usize,
     pub updated_at: String,
     pub compose_yaml: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +289,13 @@ impl AppState {
         let mut used_images: HashSet<String> = HashSet::new();
         let mut used_volumes: HashSet<String> = HashSet::new();
         let mut stack_counts: HashMap<String, (usize, usize)> = HashMap::new();
+        let mut stack_config_files: HashMap<String, String> = HashMap::new();
+        let mut stack_working_dirs: HashMap<String, String> = HashMap::new();
+        let live_stats = if !cfg!(test) && !raw_containers.is_empty() {
+            collect_docker_live_stats().await
+        } else {
+            HashMap::new()
+        };
         let mut containers = Vec::new();
 
         for item in &raw_containers {
@@ -328,8 +337,8 @@ impl AppState {
             }
             .to_string();
 
-            let stack_name = item
-                .get("Labels")
+            let labels = item.get("Labels");
+            let stack_name = labels
                 .and_then(|l| l.get("com.docker.compose.project"))
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string);
@@ -339,6 +348,24 @@ impl AppState {
                 entry.0 += 1;
                 if status == "running" {
                     entry.1 += 1;
+                }
+                if !stack_config_files.contains_key(st) {
+                    if let Some(cf) = labels
+                        .and_then(|l| l.get("com.docker.compose.project.config_files"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        stack_config_files.insert(st.clone(), cf.to_string());
+                    }
+                }
+                if !stack_working_dirs.contains_key(st) {
+                    if let Some(wd) = labels
+                        .and_then(|l| l.get("com.docker.compose.project.working_dir"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        stack_working_dirs.insert(st.clone(), wd.to_string());
+                    }
                 }
             }
 
@@ -351,6 +378,10 @@ impl AppState {
             }
 
             let ports = format_docker_ports(item.get("Ports").and_then(|p| p.as_array()));
+            let (cpu_percent, memory_mb, memory_limit_mb) = live_stats
+                .get(&short_id)
+                .copied()
+                .unwrap_or((0.0, 0, 512));
 
             containers.push(DockerContainer {
                 id: short_id,
@@ -359,9 +390,9 @@ impl AppState {
                 stack_name,
                 status,
                 ports,
-                cpu_percent: 0.0,
-                memory_mb: 0,
-                memory_limit_mb: 512,
+                cpu_percent,
+                memory_mb,
+                memory_limit_mb,
                 restart_policy: "unless-stopped".to_string(),
                 read_only_root_fs: false,
                 non_root_user: false,
@@ -370,22 +401,32 @@ impl AppState {
             });
         }
 
-        // 2. Compose Stacks discovered from live containers + custom stacks
+        // 2. Compose Stacks discovered from live containers (reading real YAML from disk via labels) + custom stacks
         let mut stacks: Vec<DockerStack> = stack_counts
             .into_iter()
-            .map(|(name, (total, running))| DockerStack {
-                id: format!("stk-{name}"),
-                name: name.clone(),
-                status: if running == total {
-                    "running".to_string()
-                } else if running > 0 {
-                    "partial".to_string()
-                } else {
-                    "stopped".to_string()
-                },
-                services_count: total,
-                updated_at: Utc::now().format("%Y-%m-%d %H:%M").to_string(),
-                compose_yaml: format!("# Live Docker Compose project '{name}' ({total} services)\n"),
+            .map(|(name, (total, running))| {
+                let (compose_yaml, source_path) = read_compose_yaml_for_stack(
+                    &name,
+                    stack_config_files.get(&name).map(String::as_str),
+                    stack_working_dirs.get(&name).map(String::as_str),
+                    &custom_stacks,
+                    total,
+                );
+                DockerStack {
+                    id: format!("stk-{name}"),
+                    name: name.clone(),
+                    status: if running == total {
+                        "running".to_string()
+                    } else if running > 0 {
+                        "partial".to_string()
+                    } else {
+                        "stopped".to_string()
+                    },
+                    services_count: total,
+                    updated_at: Utc::now().format("%Y-%m-%d %H:%M").to_string(),
+                    compose_yaml,
+                    source_path,
+                }
             })
             .collect();
         stacks.sort_by(|a, b| a.name.cmp(&b.name));
@@ -577,6 +618,134 @@ impl AppState {
     }
 }
 
+async fn collect_docker_live_stats() -> HashMap<String, (f64, u64, u64)> {
+    let mut map = HashMap::new();
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        tokio::process::Command::new("docker")
+            .args([
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}",
+            ])
+            .output(),
+    )
+    .await;
+
+    let Ok(Ok(output)) = out else {
+        return map;
+    };
+    if !output.status.success() {
+        return map;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let mut parts = line.split('\t');
+        let Some(raw_id) = parts.next() else { continue };
+        let Some(raw_cpu) = parts.next() else { continue };
+        let Some(raw_mem) = parts.next() else { continue };
+        let short_id: String = raw_id.trim().chars().take(12).collect();
+        if short_id.is_empty() {
+            continue;
+        }
+        let cpu = raw_cpu
+            .trim()
+            .trim_end_matches('%')
+            .parse::<f64>()
+            .unwrap_or(0.0);
+        let cpu_rounded = (cpu * 10.0).round() / 10.0;
+        let (used_mb, limit_mb) = match raw_mem.split_once('/') {
+            Some((u, l)) => (parse_docker_mem_mb(u), parse_docker_mem_mb(l).max(1)),
+            None => (0, 512),
+        };
+        map.insert(short_id, (cpu_rounded, used_mb, limit_mb));
+    }
+    map
+}
+
+fn parse_docker_mem_mb(raw: &str) -> u64 {
+    let s = raw.trim();
+    let split_idx = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    let num: f64 = s[..split_idx].parse().unwrap_or(0.0);
+    let unit = s[split_idx..].trim().to_ascii_lowercase();
+    let mb = match unit.as_str() {
+        "gib" | "gb" | "g" => num * 1024.0,
+        "mib" | "mb" | "m" => num,
+        "kib" | "kb" | "k" => num / 1024.0,
+        "tib" | "tb" | "t" => num * 1024.0 * 1024.0,
+        "b" => num / (1024.0 * 1024.0),
+        _ => num,
+    };
+    mb.round().max(0.0) as u64
+}
+
+fn read_compose_yaml_for_stack(
+    name: &str,
+    config_files: Option<&str>,
+    working_dir: Option<&str>,
+    custom_stacks: &[DockerStack],
+    total: usize,
+) -> (String, Option<String>) {
+    const MAX_COMPOSE_BYTES: u64 = 256 * 1024;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(files) = config_files {
+        for raw in files.split(',') {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                candidates.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Some(dir) = working_dir {
+        let base = Path::new(dir.trim());
+        for fname in [
+            "compose.yaml",
+            "compose.yml",
+            "docker-compose.yml",
+            "docker-compose.yaml",
+        ] {
+            let p = base.join(fname);
+            if !candidates.contains(&p) {
+                candidates.push(p);
+            }
+        }
+    }
+
+    for path in candidates {
+        if let Ok(meta) = fs::metadata(&path) {
+            if meta.is_file() && meta.len() <= MAX_COMPOSE_BYTES {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if !content.trim().is_empty() {
+                        return (content, Some(path.display().to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(saved) = custom_stacks.iter().find(|s| s.name == name) {
+        if !saved.compose_yaml.trim().is_empty() {
+            return (saved.compose_yaml.clone(), saved.source_path.clone());
+        }
+    }
+
+    let fallback_path = config_files
+        .and_then(|f| f.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| working_dir.map(str::trim).filter(|s| !s.is_empty()))
+        .map(ToString::to_string);
+
+    (
+        format!("# Live Docker Compose project '{name}' ({total} services)\n"),
+        fallback_path,
+    )
+}
+
 fn format_docker_ports(ports: Option<&Vec<Value>>) -> String {
     let Some(list) = ports else {
         return "internal".to_string();
@@ -761,6 +930,10 @@ fn build_router(state: AppState) -> Router {
         .route(
             "/stacks/{id}",
             put(update_stack_handler).delete(delete_stack_handler),
+        )
+        .route(
+            "/stacks/{id}/env",
+            get(get_stack_env_handler).put(update_stack_env_handler),
         )
         .route("/stacks/{id}/action", post(control_stack_handler))
         .route("/prune", post(prune_handler))
@@ -1491,6 +1664,7 @@ async fn deploy_stack_handler(
         status: status.to_string(),
         updated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
         compose_yaml: req.compose_yaml,
+        source_path: Some(compose_path.display().to_string()),
     };
 
     if let Ok(mut guard) = state.meta.write() {
@@ -1516,6 +1690,153 @@ async fn deploy_stack_handler(
         .into_response()
 }
 
+async fn resolve_stack_compose_path(state: &AppState, id: &str) -> Option<(String, PathBuf, bool)> {
+    if let Some(saved) = state.meta.read().ok().and_then(|g| {
+        g.custom_stacks
+            .iter()
+            .find(|s| s.id == id || s.name == id)
+            .cloned()
+    }) {
+        let path = saved
+            .source_path
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state.data_dir.join("stacks").join(&saved.name).join("compose.yml"));
+        return Some((saved.name, path, true));
+    }
+
+    let live = state.collect_live_state().await;
+    if let Some(st) = live.stacks.into_iter().find(|s| s.id == id || s.name == id) {
+        if let Some(src) = st.source_path {
+            let p = PathBuf::from(&src);
+            if p.is_file() {
+                return Some((st.name, p, false));
+            }
+            if p.is_dir() {
+                for fname in [
+                    "compose.yaml",
+                    "compose.yml",
+                    "docker-compose.yml",
+                    "docker-compose.yaml",
+                ] {
+                    let cand = p.join(fname);
+                    if cand.is_file() {
+                        return Some((st.name, cand, false));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn get_stack_env_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some((name, compose_path, _)) = resolve_stack_compose_path(&state, &id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Compose stack '{id}' not found on disk"),
+            }),
+        )
+            .into_response();
+    };
+    let env_path = compose_path
+        .parent()
+        .map(|p| p.join(".env"))
+        .unwrap_or_else(|| state.data_dir.join("stacks").join(&name).join(".env"));
+    let exists = env_path.is_file();
+    let content = fs::read_to_string(&env_path).unwrap_or_default();
+    Json(serde_json::json!({
+        "ok": true,
+        "stack": name,
+        "envPath": env_path.display().to_string(),
+        "exists": exists,
+        "envContent": content
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateStackEnvRequest {
+    env_content: String,
+    #[serde(default)]
+    redeploy: bool,
+}
+
+async fn update_stack_env_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateStackEnvRequest>,
+) -> Response {
+    if req.env_content.len() > 256 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiMessage {
+                ok: false,
+                message: ".env file exceeds 256 KB limit".into(),
+            }),
+        )
+            .into_response();
+    }
+    let Some((name, compose_path, _)) = resolve_stack_compose_path(&state, &id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Compose stack '{id}' not found on disk"),
+            }),
+        )
+            .into_response();
+    };
+    let Some(stack_dir) = compose_path.parent() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage {
+                ok: false,
+                message: "Cannot resolve stack directory".into(),
+            }),
+        )
+            .into_response();
+    };
+    let _ = fs::create_dir_all(stack_dir);
+    let env_path = stack_dir.join(".env");
+    if let Err(e) = fs::write(&env_path, &req.env_content) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Failed writing {}: {e}", env_path.display()),
+            }),
+        )
+            .into_response();
+    }
+    let _ = fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600));
+
+    let (ran_ok, output) = if req.redeploy {
+        run_docker_compose_cmd(&compose_path, &name, &["up", "-d"]).await
+    } else {
+        (false, format!("Saved {} (mode 0600)", env_path.display()))
+    };
+
+    Json(serde_json::json!({
+        "ok": true,
+        "stack": name,
+        "envPath": env_path.display().to_string(),
+        "composeExecuted": ran_ok,
+        "output": output,
+        "message": if req.redeploy && ran_ok {
+            format!("Saved .env (0600) and redeployed '{name}'")
+        } else {
+            format!("Saved .env (0600) for '{name}'")
+        }
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateStackRequest {
@@ -1538,13 +1859,8 @@ async fn update_stack_handler(
         return (code, Json(ApiMessage { ok: false, message: msg.into() })).into_response();
     }
 
-    let existing = state.meta.read().ok().and_then(|g| {
-        g.custom_stacks
-            .iter()
-            .find(|s| s.id == id || s.name == id)
-            .cloned()
-    });
-    let Some(mut stack) = existing else {
+    let Some((stack_name, compose_path, is_custom)) = resolve_stack_compose_path(&state, &id).await
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(ApiMessage { ok: false, message: format!("Compose stack '{id}' not found") }),
@@ -1552,9 +1868,9 @@ async fn update_stack_handler(
             .into_response();
     };
 
-    let stack_dir = state.data_dir.join("stacks").join(&stack.name);
-    let _ = fs::create_dir_all(&stack_dir);
-    let compose_path = stack_dir.join("compose.yml");
+    if let Some(dir) = compose_path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
     if let Err(e) = fs::write(&compose_path, &req.compose_yaml) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1564,26 +1880,35 @@ async fn update_stack_handler(
     }
 
     let (ran_ok, output) = if req.redeploy {
-        run_docker_compose_cmd(&compose_path, &stack.name, &["up", "-d"]).await
+        run_docker_compose_cmd(&compose_path, &stack_name, &["up", "-d"]).await
     } else {
         (false, "Saved compose.yml without redeploy".to_string())
     };
 
-    stack.compose_yaml = req.compose_yaml;
-    stack.services_count = count_compose_services(&stack.compose_yaml);
-    stack.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
-    if req.redeploy && ran_ok {
-        stack.status = "running".to_string();
-    }
+    let stack = DockerStack {
+        id: format!("stk-{stack_name}"),
+        name: stack_name.clone(),
+        services_count: count_compose_services(&req.compose_yaml),
+        status: if req.redeploy && ran_ok {
+            "running".to_string()
+        } else {
+            "saved".to_string()
+        },
+        updated_at: Utc::now().format("%Y-%m-%d %H:%M UTC").to_string(),
+        compose_yaml: req.compose_yaml,
+        source_path: Some(compose_path.display().to_string()),
+    };
 
-    if let Ok(mut guard) = state.meta.write() {
-        for s in &mut guard.custom_stacks {
-            if s.id == stack.id {
-                *s = stack.clone();
+    if is_custom {
+        if let Ok(mut guard) = state.meta.write() {
+            for s in &mut guard.custom_stacks {
+                if s.id == stack.id || s.name == stack.name {
+                    *s = stack.clone();
+                }
             }
         }
+        state.persist();
     }
-    state.persist();
 
     Json(serde_json::json!({
         "ok": true,
@@ -1605,32 +1930,22 @@ async fn control_stack_handler(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<StackActionRequest>,
 ) -> Response {
-    let existing = state.meta.read().ok().and_then(|g| {
-        g.custom_stacks
-            .iter()
-            .find(|s| s.id == id || s.name == id)
-            .cloned()
-    });
-    let Some(mut stack) = existing else {
+    let Some((stack_name, compose_path, is_custom)) = resolve_stack_compose_path(&state, &id).await
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(ApiMessage { ok: false, message: format!("Compose stack '{id}' not found") }),
         )
             .into_response();
     };
-    let compose_path = state.data_dir.join("stacks").join(&stack.name).join("compose.yml");
-    let _ = fs::create_dir_all(compose_path.parent().unwrap());
-    if !compose_path.is_file() {
-        let _ = fs::write(&compose_path, &stack.compose_yaml);
-    }
 
     let (ran_ok, output, next_status) = match req.action.as_str() {
         "up" => {
-            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack.name, &["up", "-d"]).await;
+            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack_name, &["up", "-d"]).await;
             (ok, out, if ok { "running" } else { "saved" })
         }
         "down" => {
-            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack.name, &["down"]).await;
+            let (ok, out) = run_docker_compose_cmd(&compose_path, &stack_name, &["down"]).await;
             (ok, out, "stopped")
         }
         _ => {
@@ -1642,23 +1957,25 @@ async fn control_stack_handler(
         }
     };
 
-    stack.status = next_status.to_string();
-    stack.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
-    if let Ok(mut guard) = state.meta.write() {
-        for s in &mut guard.custom_stacks {
-            if s.id == stack.id {
-                *s = stack.clone();
+    if is_custom {
+        if let Ok(mut guard) = state.meta.write() {
+            for s in &mut guard.custom_stacks {
+                if s.id == id || s.name == stack_name {
+                    s.status = next_status.to_string();
+                    s.updated_at = Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+                }
             }
         }
+        state.persist();
     }
-    state.persist();
 
     Json(serde_json::json!({
         "ok": true,
-        "stack": stack,
+        "stack": stack_name,
+        "status": next_status,
         "composeExecuted": ran_ok,
         "output": output,
-        "message": format!("Stack '{}' -> {} ({output})", stack.name, stack.status)
+        "message": format!("Stack '{}' -> {} ({output})", stack_name, next_status)
     }))
     .into_response()
 }

@@ -63,7 +63,11 @@ impl NodeSettingsStore {
 
     pub fn load(&self) -> PersistedNodeSettings {
         if let Ok(raw) = fs::read_to_string(&self.path) {
-            if let Ok(saved) = serde_json::from_str::<PersistedNodeSettings>(&raw) {
+            if let Ok(mut saved) = serde_json::from_str::<PersistedNodeSettings>(&raw) {
+                if saved.registry_url == "https://registry.vpanel.dev/v1/index.json" {
+                    saved.registry_url =
+                        crate::plugins::DEFAULT_REMOTE_REGISTRY_URL.to_string();
+                }
                 return saved;
             }
         }
@@ -212,7 +216,7 @@ fn default_node_settings() -> PersistedNodeSettings {
         timezone,
         panel_port,
         customer_portal_port,
-        registry_url: "https://registry.vpanel.dev/v1/index.json".to_string(),
+        registry_url: crate::plugins::DEFAULT_REMOTE_REGISTRY_URL.to_string(),
         registry_channel: "stable".to_string(),
         auto_verify_signatures: true,
         auto_clean_plugin_cache: true,

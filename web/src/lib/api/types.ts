@@ -637,6 +637,7 @@ export interface DockerStack {
 	servicesCount: number;
 	updatedAt: string;
 	composeYaml: string;
+	sourcePath?: string;
 }
 
 export interface DockerImageCve {

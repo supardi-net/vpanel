@@ -6,6 +6,19 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-02
+
+### Added
+- **External Nginx & SSL Auto-Discovery (Read-Only) (`vpanel-plugin-nginx`)**: Memindai seluruh vhost manual di `/etc/nginx/sites-enabled/*` dan `/etc/nginx/conf.d/*` (termasuk multi-blok `server { ... }` pada `vpanel.conf`, `vpanel-caldav.conf`, dan site non-vPanel) dengan inspeksi sertifikat X.509 asli (`inspect_site_tls`) tanpa pernah menimpa konfigurasi manual.
+- **External Docker Compose YAML, Path, `.env` Editor & Live Container CPU/RAM (`vpanel-plugin-docker`, WebUI)**:
+  - Membaca file `docker-compose.yml` / `compose.yaml` asli dari disk melalui label `com.docker.compose.project.config_files` & `working_dir`, menampilkan lokasi file (`sourcePath`) pada tiap kartu stack, serta membuka fitur **Edit `.env` (`chmod 0600`)**, **Edit YAML**, dan **Start/Stop (`up -d` / `down`)** untuk stack eksternal.
+  - Mengganti placeholder `CPU 0% / RAM 0/512 MB` pada daftar container menjadi statistik **live real-time** via `docker stats --no-stream`.
+  - Menambahkan tombol **Pull latest image** langsung pada setiap baris container di `/plugins/docker-engine`.
+
+### Fixed
+- **Default Plugin Registry URL (`vpanel-core/src/settings.rs`)**: Mengalihkan default `registry_url` dari placeholder `registry.vpanel.dev` ke katalog resmi bertanda tangan Ed25519 di GitHub (`https://raw.githubusercontent.com/supardi-net/vpanel/main/registry/index.json`) beserta auto-migrasi untuk VPS yang sudah berjalan.
+- **Multi-Node Agent Bundle & Public IPv4 Auto-Detect (`.github/workflows/release.yml`, `scripts/install.sh`)**: Menyertakan seluruh 12 binary sidecar `vpanel-plugin-*` ke dalam rilis `vpanel-agent-linux-*.tar.gz` (tetap 0 KB WebUI) serta mendeteksi Public IPv4 otomatis saat `--agent --join` di belakang NAT/VPC.
+
 ## [0.7.1] - 2026-12-31
 
 ### Added

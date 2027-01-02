@@ -1,14 +1,27 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { pullLiveDockerImage } from '#lib/api/client';
 	import type { DockerContainer } from '#lib/api/types';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Modal from '#lib/components/ui/Modal.svelte';
 	import { t } from '#lib/i18n/index.svelte';
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
-	import { Box, ChevronRight, Play, Plus, RotateCw, ShieldCheck, Square, Trash2 } from '@lucide/svelte';
+	import { toastStore } from '#lib/stores/toast.svelte';
+	import {
+		Box,
+		ChevronRight,
+		Download,
+		Play,
+		Plus,
+		RotateCw,
+		ShieldCheck,
+		Square,
+		Trash2
+	} from '@lucide/svelte';
 
 	let addOpen = $state(false);
+	let pullingId = $state<string | null>(null);
 	let name = $state('');
 	let image = $state('nginx:alpine');
 	let ports = $state('127.0.0.1:8088->80/tcp');
@@ -23,6 +36,33 @@
 	const totalRamMb = $derived(
 		panelStore.docker.containers.reduce((sum, c) => sum + c.memoryMb, 0)
 	);
+
+	async function handlePullImage(c: DockerContainer) {
+		if (pullingId) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			pullingId = c.id;
+			const res = await pullLiveDockerImage(
+				panelStore.liveApiBase,
+				c.image,
+				panelStore.liveNodeId()
+			);
+			pullingId = null;
+			if (!res.ok) {
+				toastStore.push(`Pull failed for ${c.image}`, {
+					description: res.message,
+					tone: 'danger'
+				});
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(`Pulled latest image ${c.image}`, {
+				description: `Restart or redeploy "${c.name}" to apply the updated image.`,
+				tone: 'ok'
+			});
+			return;
+		}
+		toastStore.push(`Pulled latest image ${c.image}`, { tone: 'ok' });
+	}
 
 	async function handleDeploy(e: SubmitEvent) {
 		e.preventDefault();
@@ -149,6 +189,16 @@
 						</div>
 
 						<div class="flex shrink-0 items-center gap-1">
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
+								aria-label="Pull latest image for {c.name}"
+								title="Pull latest image ({c.image})"
+								disabled={pullingId === c.id}
+								onclick={() => void handlePullImage(c)}
+							>
+								<Download size={14} class={pullingId === c.id ? 'animate-pulse' : ''} />
+							</button>
 							{#if c.status === 'running'}
 								<button
 									type="button"

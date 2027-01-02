@@ -5007,6 +5007,64 @@ export async function updateLiveDockerStack(
 	}
 }
 
+export async function fetchLiveDockerStackEnv(
+	base: string,
+	id: string,
+	nodeId?: string
+): Promise<{ ok: boolean; envPath?: string; exists?: boolean; envContent: string; message?: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks/${encodeURIComponent(id)}/env`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		const data = (await res.json()) as {
+			ok?: boolean;
+			envPath?: string;
+			exists?: boolean;
+			envContent?: string;
+			message?: string;
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			envPath: data.envPath,
+			exists: data.exists,
+			envContent: data.envContent ?? '',
+			message: data.message
+		};
+	} catch (e) {
+		return { ok: false, envContent: '', message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
+export async function saveLiveDockerStackEnv(
+	base: string,
+	id: string,
+	payload: { envContent: string; redeploy: boolean },
+	nodeId?: string
+): Promise<{ ok: boolean; message: string }> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/stacks/${encodeURIComponent(id)}/env`,
+			{
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+				credentials: 'include',
+				body: JSON.stringify(payload)
+			}
+		);
+		const data = (await res.json()) as { ok?: boolean; message?: string };
+		return {
+			ok: res.ok && Boolean(data.ok),
+			message: data.message ?? (res.ok ? 'Saved .env' : 'Failed saving .env')
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
 export async function controlLiveDockerStack(
 	base: string,
 	id: string,

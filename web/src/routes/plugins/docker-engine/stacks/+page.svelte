@@ -3,6 +3,8 @@
 		controlLiveDockerStack,
 		deleteLiveDockerStack,
 		deployLiveDockerStack,
+		fetchLiveDockerStackEnv,
+		saveLiveDockerStackEnv,
 		updateLiveDockerStack
 	} from '#lib/api/client';
 	import type { DockerStack } from '#lib/api/types';
@@ -12,7 +14,7 @@
 	import { confirmStore } from '#lib/stores/confirm.svelte';
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
-	import { Layers, Pencil, Play, Plus, Save, Square, Trash2 } from '@lucide/svelte';
+	import { FolderOpen, KeyRound, Layers, Pencil, Play, Plus, Save, Square, Trash2 } from '@lucide/svelte';
 
 	let addOpen = $state(false);
 	let stackName = $state('');
@@ -23,6 +25,12 @@
 	let editYaml = $state('');
 	let savingEdit = $state(false);
 	let busyStackId = $state<string | null>(null);
+
+	let envStack = $state<DockerStack | null>(null);
+	let envPath = $state('');
+	let envContent = $state('');
+	let loadingEnv = $state(false);
+	let savingEnv = $state(false);
 
 	const templates = [
 		{
@@ -95,6 +103,55 @@
 		editingStack = null;
 	}
 
+	async function openEnvEditor(stack: DockerStack) {
+		envStack = stack;
+		envPath = stack.sourcePath
+			? stack.sourcePath.replace(/[^/]+$/, '.env')
+			: `/var/lib/vpanel/plugins/installed/docker-engine/data/stacks/${stack.name}/.env`;
+		envContent = '';
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			loadingEnv = true;
+			const res = await fetchLiveDockerStackEnv(
+				panelStore.liveApiBase,
+				stack.id,
+				panelStore.liveNodeId()
+			);
+			loadingEnv = false;
+			if (res.ok) {
+				if (res.envPath) envPath = res.envPath;
+				envContent = res.envContent;
+			} else if (res.message) {
+				toastStore.push('Could not load .env', { description: res.message, tone: 'warn' });
+			}
+		} else {
+			envContent = `# Environment variables for ${stack.name}\nNODE_ENV=production\n`;
+		}
+	}
+
+	async function handleSaveStackEnv(redeploy: boolean) {
+		if (!envStack) return;
+		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
+			savingEnv = true;
+			const res = await saveLiveDockerStackEnv(
+				panelStore.liveApiBase,
+				envStack.id,
+				{ envContent, redeploy },
+				panelStore.liveNodeId()
+			);
+			savingEnv = false;
+			if (!res.ok) {
+				toastStore.push('Failed saving .env', { description: res.message, tone: 'danger' });
+				return;
+			}
+			await panelStore.refreshLiveServer(panelStore.activeServerId);
+			toastStore.push(res.message, { tone: 'ok' });
+			envStack = null;
+			return;
+		}
+		toastStore.push(`Saved .env for ${envStack.name}`, { tone: 'ok' });
+		envStack = null;
+	}
+
 	async function handleStackAction(stack: DockerStack, action: 'up' | 'down') {
 		if (panelStore.backendMode === 'live' && panelStore.liveApiBase !== null) {
 			busyStackId = stack.id;
@@ -160,6 +217,15 @@
 							<button
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"
+								aria-label="Edit .env for {stack.name}"
+								title="Edit .env (0600)"
+								onclick={() => void openEnvEditor(stack)}
+							>
+								<KeyRound size={14} />
+							</button>
+							<button
+								type="button"
+								class="vp-btn vp-btn-ghost p-1.5"
 								aria-label="Edit YAML for {stack.name}"
 								title="Edit compose.yml"
 								onclick={() => {
@@ -203,6 +269,16 @@
 					<p class="font-mono text-[11px]" style="color: var(--text-muted);">
 						{stack.servicesCount} service(s) · Updated {stack.updatedAt}
 					</p>
+					{#if stack.sourcePath}
+						<p
+							class="flex items-center gap-1.5 truncate font-mono text-[11px]"
+							style="color: var(--text-secondary);"
+							title={stack.sourcePath}
+						>
+							<FolderOpen size={12} class="shrink-0" style="color: var(--text-muted);" />
+							<span class="truncate">{stack.sourcePath}</span>
+						</p>
+					{/if}
 					<pre
 						class="max-h-40 overflow-auto rounded-lg border p-3 font-mono text-[11px]"
 						style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
@@ -305,6 +381,50 @@
 		>
 			<Play size={13} />
 			{savingEdit ? 'Deploying…' : 'Save & Redeploy (up -d)'}
+		</button>
+	{/snippet}
+</Modal>
+
+<Modal
+	open={envStack !== null}
+	title={envStack ? `Edit .env — ${envStack.name}` : 'Edit Stack .env'}
+	subtitle={envPath ? `File: ${envPath} (saved with chmod 0600)` : 'Saved with chmod 0600 next to compose.yml'}
+	size="lg"
+	onclose={() => (envStack = null)}
+>
+	{#if loadingEnv}
+		<p class="py-8 text-center text-xs" style="color: var(--text-muted);">Loading .env…</p>
+	{:else}
+		<textarea
+			rows="12"
+			spellcheck="false"
+			placeholder="KEY=value"
+			bind:value={envContent}
+			class="w-full rounded-lg border p-3 font-mono text-xs leading-relaxed"
+			style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+		></textarea>
+	{/if}
+	{#snippet footer()}
+		<button type="button" class="vp-btn vp-btn-secondary" onclick={() => (envStack = null)}>
+			{t('common.cancel')}
+		</button>
+		<button
+			type="button"
+			class="vp-btn vp-btn-secondary"
+			disabled={savingEnv || loadingEnv}
+			onclick={() => void handleSaveStackEnv(false)}
+		>
+			<Save size={13} />
+			Save .env
+		</button>
+		<button
+			type="button"
+			class="vp-btn vp-btn-primary"
+			disabled={savingEnv || loadingEnv}
+			onclick={() => void handleSaveStackEnv(true)}
+		>
+			<Play size={13} />
+			{savingEnv ? 'Deploying…' : 'Save & Redeploy (up -d)'}
 		</button>
 	{/snippet}
 </Modal>
