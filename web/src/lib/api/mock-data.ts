@@ -2380,7 +2380,7 @@ export const INITIAL_SETTINGS: PanelSettings = {
 	timezone: 'Asia/Jakarta',
 	panelPort: 8443,
 	customerPortalPort: 2083,
-	registryUrl: 'https://registry.vpanel.dev/v1/index.json',
+	registryUrl: 'https://raw.githubusercontent.com/supardi-net/vpanel/main/registry/index.json',
 	registryChannel: 'stable',
 	autoVerifySignatures: true,
 	autoCleanPluginCache: true,

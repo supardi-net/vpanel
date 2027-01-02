@@ -350,6 +350,9 @@ impl PluginEngine {
                 public_key_fingerprint: pk_fp.clone(),
                 last_error: None,
             });
+        if meta.registry_url == "https://registry.vpanel.dev/v1/index.json" {
+            meta.registry_url = DEFAULT_REMOTE_REGISTRY_URL.to_string();
+        }
         if let Ok(raw) = fs::read_to_string(&remote_cache_path) {
             if let Ok(cached) = serde_json::from_str::<RemoteRegistryIndex>(&raw) {
                 merge_remote_catalog(&mut index, &cached.plugins);
@@ -404,6 +407,11 @@ impl PluginEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&current.registry_url);
+        let raw_url = if raw_url == "https://registry.vpanel.dev/v1/index.json" {
+            DEFAULT_REMOTE_REGISTRY_URL
+        } else {
+            raw_url
+        };
         let target_url = if raw_url.ends_with(".json") {
             raw_url.to_string()
         } else {
