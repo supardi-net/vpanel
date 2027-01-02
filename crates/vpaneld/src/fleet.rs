@@ -141,6 +141,7 @@ pub fn build_fleet_router(state: FleetState) -> Router {
     Router::new()
         .route("/api/v1/fleet/nodes", get(list_nodes).post(register_node))
         .route("/api/v1/fleet/nodes/{id}", delete(remove_node))
+        .route("/api/v1/fleet/nodes/{id}/update", post(update_remote_node))
         .route("/api/v1/fleet/nodes/{id}/proxy/{*rest}", any(proxy_to_node))
         .route("/api/v1/fleet/ca", get(fleet_ca_info_handler))
         .route("/api/v1/fleet/join-tokens", post(create_join_token_handler))
@@ -309,6 +310,101 @@ async fn remove_node(
             format!("Node {id} not found")
         },
     }))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct UpdateNodeRequest {
+    version: Option<String>,
+}
+
+async fn update_remote_node(
+    State(state): State<FleetState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Option<Json<UpdateNodeRequest>>,
+) -> Result<Response, StatusCode> {
+    let actor = state.authorize(&headers)?;
+
+    let node = {
+        let guard = state
+            .nodes
+            .read()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        guard.get(&id).cloned()
+    };
+    let Some(node) = node else {
+        return Ok((
+            StatusCode::NOT_FOUND,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Fleet node '{id}' is not registered"),
+            }),
+        )
+            .into_response());
+    };
+
+    let target_version = body
+        .and_then(|Json(b)| b.version)
+        .unwrap_or_else(|| "latest".to_string());
+    let target_url = format!("{}/api/v1/agent/self-update", node.endpoint);
+    let mut upstream = state
+        .client
+        .post(&target_url)
+        .timeout(Duration::from_secs(300))
+        .json(&serde_json::json!({ "version": target_version }));
+
+    if let Some(token) = &node.bearer_token {
+        upstream = upstream.bearer_auth(token);
+    }
+
+    match upstream.send().await {
+        Ok(resp) => {
+            let status_u16 = resp.status().as_u16();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            if status_u16 == 404 {
+                return Ok((
+                    StatusCode::NOT_IMPLEMENTED,
+                    Json(ApiMessage {
+                        ok: false,
+                        message: format!(
+                            "Agent '{}' is running an older version without 1-click self-update. Run the 1-line install.sh --agent command once on that VPS to enable remote updates.",
+                            node.name
+                        ),
+                    }),
+                )
+                    .into_response());
+            }
+            let ok = status_u16 < 400;
+            state.db.append_audit(
+                &actor,
+                "control-plane",
+                "fleet",
+                if ok {
+                    "Triggered remote agent self-update"
+                } else {
+                    "Remote agent self-update failed"
+                },
+                &format!("{} ({})", node.name, target_version),
+                if ok { "ok" } else { "error" },
+            );
+            let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::BAD_GATEWAY);
+            let mut out = (status, bytes).into_response();
+            out.headers_mut().insert(
+                header::CONTENT_TYPE,
+                header::HeaderValue::from_static("application/json"),
+            );
+            Ok(out)
+        }
+        Err(e) => Ok((
+            StatusCode::BAD_GATEWAY,
+            Json(ApiMessage {
+                ok: false,
+                message: format!("Could not reach agent '{}': {e}", node.name),
+            }),
+        )
+            .into_response()),
+    }
 }
 
 async fn proxy_to_node(

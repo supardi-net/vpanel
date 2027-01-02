@@ -6,6 +6,16 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.7.3] - 2027-01-02
+
+### Added
+- **1-Click Remote Agent Update tanpa SSH (`/servers`, `vpanel-agent`, `vpaneld`)**:
+  - Menambahkan endpoint `POST /api/v1/agent/self-update` pada `vpanel-agent` (dilindungi Bearer token & mTLS) yang mengunduh tarball rilis `vpanel-agent-linux-{arch}.tar.gz`, memverifikasi checksum **SHA-256** (`SHA256SUMS.txt`), menukar binary `vpanel-agent` + seluruh **12 sidecar `vpanel-plugin-*`** secara atomic (dengan backup `.bak`), lalu merestart `vpanel-agent.service` secara detached (`systemd-run --no-block --collect`).
+  - Menambahkan proxy Fleet `POST /api/v1/fleet/nodes/{id}/update` di `vpaneld` (timeout 300s + Audit Log) serta badge versi `v{coreVersion}` dan tombol 1-klik **`Update`** pada tiap kartu server target di halaman `/servers`.
+
+### Fixed
+- **Auto-Rewrite Legacy Registry URL (`vpanel-core/src/plugins.rs`, `web/src/lib/api/mock-data.ts`)**: Otomatis mengalihkan URL sisa `https://registry.vpanel.dev/v1/index.json` (dari `remote-sync-meta.json` maupun cache `localStorage` browser) ke katalog signed Ed25519 resmi di GitHub (`https://raw.githubusercontent.com/supardi-net/vpanel/main/registry/index.json`).
+
 ## [0.7.2] - 2027-01-02
 
 ### Added

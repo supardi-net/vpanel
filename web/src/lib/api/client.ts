@@ -8872,6 +8872,43 @@ export interface LiveAdminPasskey {
 	lastUsedAt?: string | null;
 }
 
+export async function updateLiveFleetNode(
+	base: string,
+	nodeId: string,
+	version?: string
+): Promise<{
+	ok: boolean;
+	message: string;
+	previousVersion?: string;
+	targetVersion?: string;
+	sidecarsUpdated?: number;
+}> {
+	try {
+		const res = await fetch(`${base}/api/v1/fleet/nodes/${encodeURIComponent(nodeId)}/update`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+			credentials: 'include',
+			body: JSON.stringify({ version: version ?? 'latest' })
+		});
+		const data = (await res.json()) as {
+			ok?: boolean;
+			message?: string;
+			previousVersion?: string;
+			targetVersion?: string;
+			sidecarsUpdated?: number;
+		};
+		return {
+			ok: res.ok && Boolean(data.ok),
+			message: data.message ?? (res.ok ? 'Agent updated' : `Update failed (HTTP ${res.status})`),
+			previousVersion: data.previousVersion,
+			targetVersion: data.targetVersion,
+			sidecarsUpdated: data.sidecarsUpdated
+		};
+	} catch (e) {
+		return { ok: false, message: e instanceof Error ? e.message : 'Network error' };
+	}
+}
+
 export async function fetchLivePasskeyStatus(
 	base: string
 ): Promise<{ available: boolean; registeredCount: number }> {

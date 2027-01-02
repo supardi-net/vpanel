@@ -1,3 +1,5 @@
+mod updater;
+
 use std::path::PathBuf;
 
 use axum::{middleware, Router};
@@ -20,6 +22,9 @@ pub fn build_agent_router(
     let security = SecurityAuditor::new(&plugins_dir, false);
     let settings = NodeSettingsStore::new(&plugins_dir);
     let sftp_accounts = SftpAccountManager::new(&plugins_dir);
+    let updater_router = updater::build_agent_updater_router(updater::AgentUpdaterState::new(
+        auth_token.clone(),
+    ));
     let state = CoreApiState {
         collector,
         safe_fs: SafeFs::new(files_root),
@@ -36,6 +41,7 @@ pub fn build_agent_router(
     };
 
     build_core_api_router(state)
+        .merge(updater_router)
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())

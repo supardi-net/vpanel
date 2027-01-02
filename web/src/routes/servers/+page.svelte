@@ -4,6 +4,7 @@
 		createLiveFleetJoinToken,
 		fetchLiveFleetCa,
 		revokeLiveFleetJoinToken,
+		updateLiveFleetNode,
 		type FleetCaInfo,
 		type IssuedJoinTokenResponse
 	} from '#lib/api/client';
@@ -17,6 +18,7 @@
 	import { panelStore } from '#lib/stores/panel.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte';
 	import {
+		ArrowUpCircle,
 		Check,
 		Clock,
 		Copy,
@@ -43,6 +45,47 @@
 	// Phase 5: Internal Fleet mTLS CA & 1-Click Join Command
 	let caInfo = $state<FleetCaInfo | null>(null);
 	let loadingCa = $state(false);
+	let updatingNodeId = $state<string | null>(null);
+
+	const controlPlaneVersion = $derived(
+		panelStore.servers.find((s) => s.connectionMode === 'local')?.system.coreVersion ?? ''
+	);
+
+	async function handleUpdateRemoteNode(srv: (typeof panelStore.servers)[number]) {
+		if (updatingNodeId) return;
+		const ok = await confirmStore.ask({
+			title: `Update Agent on "${srv.name}"?`,
+			description:
+				'Downloads the latest verified vpanel-agent + 12 sidecars tarball from GitHub Releases, verifies SHA-256, swaps binaries atomically, and restarts vpanel-agent.service (zero SSH required).',
+			target: `${srv.name} (${srv.system.hostname}) · current v${srv.system.coreVersion}`,
+			confirmLabel: 'Update Agent Now',
+			tone: 'warn'
+		});
+		if (!ok) return;
+
+		if (panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) {
+			toastStore.push(`Updated agent on ${srv.name} (demo)`, { tone: 'ok' });
+			return;
+		}
+		updatingNodeId = srv.id;
+		const res = await updateLiveFleetNode(panelStore.liveApiBase, srv.id, 'latest');
+		if (!res.ok) {
+			updatingNodeId = null;
+			toastStore.push(`Agent update failed on ${srv.name}`, {
+				description: res.message,
+				tone: 'danger'
+			});
+			return;
+		}
+		toastStore.push(`Agent updated on ${srv.name}`, {
+			description: res.message,
+			tone: 'ok'
+		});
+		// Wait briefly for detached systemd restart, then refresh fleet node metadata
+		await new Promise((r) => setTimeout(r, 4000));
+		await panelStore.refreshLiveServer(srv.id);
+		updatingNodeId = null;
+	}
 	let joinLabel = $state('Edge VPS Node');
 	let joinRegion = $state('Singapore (sg-sin-1)');
 	let joinControlUrl = $state(typeof window !== 'undefined' ? window.location.origin : 'https://panel.example.com:8443');
@@ -327,6 +370,17 @@
 							{srv.system.region}
 						</span>
 						<Badge tone="neutral">{connectionLabel(srv.connectionMode)}</Badge>
+						{#if srv.system.coreVersion}
+							<Badge
+								tone={srv.connectionMode !== 'local' &&
+								controlPlaneVersion &&
+								srv.system.coreVersion !== controlPlaneVersion
+									? 'warn'
+									: 'neutral'}
+							>
+								v{srv.system.coreVersion}
+							</Badge>
+						{/if}
 					</div>
 
 					<!-- Node Specs & Live Load -->
@@ -388,6 +442,16 @@
 
 					<div class="flex items-center gap-1.5">
 						{#if srv.connectionMode !== 'local'}
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+								disabled={updatingNodeId === srv.id}
+								title="Verify SHA-256 & update vpanel-agent + 12 sidecars remotely without SSH"
+								onclick={() => void handleUpdateRemoteNode(srv)}
+							>
+								<ArrowUpCircle size={13} class={updatingNodeId === srv.id ? 'animate-pulse' : ''} />
+								{updatingNodeId === srv.id ? 'Updating…' : 'Update'}
+							</button>
 							<button
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"
