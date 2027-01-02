@@ -6,6 +6,12 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan p
 
 ## [Unreleased]
 
+## [0.7.4] - 2027-01-02
+
+### Fixed
+- **Live Docker Container Logs (`/plugins/docker-engine/containers/[name]`)**: Menyambungkan tab **Live Logs** ke endpoint live sidecar `GET /containers/{id}/logs` lengkap dengan **Auto-refresh (3 detik)**, tombol **Refresh**, area scroll `520px`, dan empty state.
+- **Smart Visibility & Hold-to-Confirm pada Remote Agent Update (`/servers`)**: Menyembunyikan tombol **`Update`** untuk node yang sudah berada di versi terbaru (`semver` check terhadap Control Plane) dan mengubah dialog konfirmasi update agent menjadi **Hold-to-Confirm** (`Hold to Update Agent`).
+
 ## [0.7.3] - 2027-01-02
 
 ### Added

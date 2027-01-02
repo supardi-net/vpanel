@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import {
+		fetchLiveDockerContainerLogs,
 		inspectLiveDockerContainer,
 		type LiveDockerContainerInspect
 	} from '#lib/api/client';
@@ -32,6 +33,23 @@
 	let revealSecrets = $state(false);
 	let inspectData = $state<LiveDockerContainerInspect | null>(null);
 	let loadingInspect = $state(false);
+	let liveLogs = $state<string[]>([]);
+	let loadingLogs = $state(false);
+	let autoRefreshLogs = $state(true);
+	const displayedLogs = $derived(
+		panelStore.backendMode === 'live' ? liveLogs : (container?.logs ?? [])
+	);
+
+	async function loadLiveLogs() {
+		if (!container || panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
+		loadingLogs = true;
+		liveLogs = await fetchLiveDockerContainerLogs(
+			panelStore.liveApiBase,
+			container.id,
+			untrack(() => panelStore.liveNodeId())
+		);
+		loadingLogs = false;
+	}
 
 	async function loadLiveInspect() {
 		if (!container || panelStore.backendMode !== 'live' || panelStore.liveApiBase === null) return;
@@ -43,6 +61,18 @@
 		);
 		loadingInspect = false;
 	}
+
+	$effect(() => {
+		if (activeTab === 'logs' && container && panelStore.backendMode === 'live') {
+			untrack(() => void loadLiveLogs());
+			if (autoRefreshLogs) {
+				const timer = setInterval(() => {
+					void loadLiveLogs();
+				}, 3000);
+				return () => clearInterval(timer);
+			}
+		}
+	});
 
 	$effect(() => {
 		if ((activeTab === 'mounts' || activeTab === 'env') && container && panelStore.backendMode === 'live') {
@@ -157,13 +187,43 @@
 		</div>
 
 		{#if activeTab === 'logs'}
-			<div
-				class="rounded-xl border p-4 font-mono text-xs leading-relaxed"
-				style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
-			>
-				{#each container.logs as line, idx (idx)}
-					<div class="py-0.5">{line}</div>
-				{/each}
+			<div class="space-y-2.5">
+				{#if panelStore.backendMode === 'live'}
+					<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+						<span style="color: var(--text-muted);">
+							Showing last {displayedLogs.length} line(s) from Docker daemon
+						</span>
+						<div class="flex items-center gap-3">
+							<label class="inline-flex items-center gap-1.5 cursor-pointer" style="color: var(--text-secondary);">
+								<input type="checkbox" bind:checked={autoRefreshLogs} />
+								Auto-refresh (3s)
+							</label>
+							<button
+								type="button"
+								class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+								disabled={loadingLogs}
+								onclick={() => void loadLiveLogs()}
+							>
+								<RotateCw size={12} class={loadingLogs ? 'animate-spin' : ''} />
+								Refresh
+							</button>
+						</div>
+					</div>
+				{/if}
+				<div
+					class="max-h-[520px] overflow-auto rounded-xl border p-4 font-mono text-xs leading-relaxed"
+					style="background: var(--bg-terminal); color: #e4e4e7; border-color: #27272a; color-scheme: dark;"
+				>
+					{#if loadingLogs && displayedLogs.length === 0}
+						<div class="py-4 text-center" style="color: #a1a1aa;">Loading container logs…</div>
+					{:else if displayedLogs.length === 0}
+						<div class="py-4 text-center" style="color: #a1a1aa;">No log output yet.</div>
+					{:else}
+						{#each displayedLogs as line, idx (idx)}
+							<div class="whitespace-pre-wrap break-all py-0.5">{line}</div>
+						{/each}
+					{/if}
+				</div>
 			</div>
 		{:else if activeTab === 'mounts'}
 			<div class="space-y-4">

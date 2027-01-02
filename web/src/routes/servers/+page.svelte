@@ -51,15 +51,37 @@
 		panelStore.servers.find((s) => s.connectionMode === 'local')?.system.coreVersion ?? ''
 	);
 
+	function parseSemver(raw: string): [number, number, number] | null {
+		const parts = raw.trim().replace(/^v/i, '').split('-')[0].split('.');
+		if (parts.length !== 3) return null;
+		const nums = parts.map((p) => Number.parseInt(p, 10));
+		if (nums.some((n) => Number.isNaN(n))) return null;
+		return [nums[0], nums[1], nums[2]];
+	}
+
+	function agentNeedsUpdate(srv: (typeof panelStore.servers)[number]): boolean {
+		if (srv.connectionMode === 'local') return false;
+		const cur = parseSemver(srv.system.coreVersion ?? '');
+		const target = parseSemver(controlPlaneVersion);
+		if (!cur || !target) return false;
+		for (let i = 0; i < 3; i++) {
+			if (cur[i] < target[i]) return true;
+			if (cur[i] > target[i]) return false;
+		}
+		return false;
+	}
+
 	async function handleUpdateRemoteNode(srv: (typeof panelStore.servers)[number]) {
 		if (updatingNodeId) return;
 		const ok = await confirmStore.ask({
 			title: `Update Agent on "${srv.name}"?`,
 			description:
 				'Downloads the latest verified vpanel-agent + 12 sidecars tarball from GitHub Releases, verifies SHA-256, swaps binaries atomically, and restarts vpanel-agent.service (zero SSH required).',
-			target: `${srv.name} (${srv.system.hostname}) · current v${srv.system.coreVersion}`,
-			confirmLabel: 'Update Agent Now',
-			tone: 'warn'
+			target: `${srv.name} (${srv.system.hostname}) · v${srv.system.coreVersion} → v${controlPlaneVersion}`,
+			consequence: 'vpanel-agent.service will briefly restart (~2 seconds). Running workloads are unaffected.',
+			confirmLabel: 'Hold to Update Agent',
+			tone: 'warn',
+			mode: 'hold'
 		});
 		if (!ok) return;
 
@@ -371,13 +393,7 @@
 						</span>
 						<Badge tone="neutral">{connectionLabel(srv.connectionMode)}</Badge>
 						{#if srv.system.coreVersion}
-							<Badge
-								tone={srv.connectionMode !== 'local' &&
-								controlPlaneVersion &&
-								srv.system.coreVersion !== controlPlaneVersion
-									? 'warn'
-									: 'neutral'}
-							>
+							<Badge tone={agentNeedsUpdate(srv) ? 'warn' : 'neutral'}>
 								v{srv.system.coreVersion}
 							</Badge>
 						{/if}
@@ -442,16 +458,18 @@
 
 					<div class="flex items-center gap-1.5">
 						{#if srv.connectionMode !== 'local'}
-							<button
-								type="button"
-								class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
-								disabled={updatingNodeId === srv.id}
-								title="Verify SHA-256 & update vpanel-agent + 12 sidecars remotely without SSH"
-								onclick={() => void handleUpdateRemoteNode(srv)}
-							>
-								<ArrowUpCircle size={13} class={updatingNodeId === srv.id ? 'animate-pulse' : ''} />
-								{updatingNodeId === srv.id ? 'Updating…' : 'Update'}
-							</button>
+							{#if agentNeedsUpdate(srv)}
+								<button
+									type="button"
+									class="vp-btn vp-btn-secondary px-2.5 py-1 text-xs"
+									disabled={updatingNodeId === srv.id}
+									title="Verify SHA-256 & update vpanel-agent + 12 sidecars remotely without SSH"
+									onclick={() => void handleUpdateRemoteNode(srv)}
+								>
+									<ArrowUpCircle size={13} class={updatingNodeId === srv.id ? 'animate-pulse' : ''} />
+									{updatingNodeId === srv.id ? 'Updating…' : `Update to v${controlPlaneVersion}`}
+								</button>
+							{/if}
 							<button
 								type="button"
 								class="vp-btn vp-btn-ghost p-1.5"

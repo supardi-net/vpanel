@@ -4471,6 +4471,27 @@ export interface LiveDockerContainerInspect {
 	networks: string[];
 }
 
+export async function fetchLiveDockerContainerLogs(
+	base: string,
+	containerId: string,
+	nodeId?: string
+): Promise<string[]> {
+	try {
+		const res = await fetch(
+			`${nodeApiPrefix(base, nodeId)}/plugins/docker-engine/proxy/containers/${encodeURIComponent(containerId)}/logs`,
+			{
+				headers: { Accept: 'application/json' },
+				credentials: 'include'
+			}
+		);
+		if (!res.ok) return [];
+		const data = (await res.json()) as unknown;
+		return Array.isArray(data) ? data.map(String) : [];
+	} catch {
+		return [];
+	}
+}
+
 export async function inspectLiveDockerContainer(
 	base: string,
 	id: string,

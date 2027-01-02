@@ -2663,7 +2663,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpanel-agent"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "flate2",
@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "argon2",
  "axum",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-backup"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-dns"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-docker"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-fail2ban"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-git-apps"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-mail"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-mariadb"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-nginx"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-php"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-postgres"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-redis"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "vpanel-plugin-uptime"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "axum",
  "chrono",
@@ -2904,7 +2904,7 @@ dependencies = [
 
 [[package]]
 name = "vpaneld"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "aes-gcm",
  "argon2",
